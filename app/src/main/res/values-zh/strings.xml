@@ -378,4 +378,22 @@
     <string name="schedule_start_failed_text">系统拦住了后台启动，点此立即开启</string>
     <string name="schedule_start_consent_text">还差一步 VPN 授权，打开应用点一次开启就行</string>
     <string name="schedule_start_now">立即开启</string>
+    <string name="paywall_title">流量监控是付费功能</string>
+    <string name="paywall_desc">免费每月 800GiB 流量；买断 120 TCPay 币，开全部功能</string>
+    <string name="paywall_download_label">下载 TuxunChat</string>
+    <string name="paywall_download_hint">去 TuxunChat 的 TCPay 里填码或扫码付 120 币</string>
+    <string name="paywall_order_code_label">订单码</string>
+    <string name="paywall_copy_code">复制订单码</string>
+    <string name="paywall_code_copied">已复制</string>
+    <string name="paywall_close">关闭</string>
+    <string name="paywall_trial">试用</string>
+    <string name="paywall_open_releases">跳转</string>
+    <string name="paywall_channel_not_ready">支付通道还没通，先领试用</string>
+    <string name="paywall_checking">正在确认支付…</string>
+    <string name="paywall_trial_title">免费试用 365 天</string>
+    <string name="paywall_trial_body">我们这个是公益项目，领取可以获得 365 天，到期之后还可以继续试用；如果感兴趣，真的希望可以来我们 TuxunChat，哪怕只是一个 star</string>
+    <string name="paywall_trial_star">去点个 star</string>
+    <string name="paywall_trial_got_it">知道了</string>
+    <string name="paywall_trial_expire_soon">试用还剩 %1$d 天，到期后流量监控会重新上锁</string>
+    <string name="paywall_trial_expired">试用已到期，领一次可再用 365 天</string>
 </resources>

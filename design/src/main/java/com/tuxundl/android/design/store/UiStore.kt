@@ -437,6 +437,50 @@ class UiStore(context: Context) {
         defaultValue = true
     )
 
+    /**
+     * TCPay paywall unlock keys (1.7.5, design card
+     * docs/design/tcpay-free-paid.md "定案五"). Key names are literal.
+     *
+     * Honest note (do not pretend otherwise): first release stores
+     * [paidUnlocked] in plain SharedPreferences (this UiStore). The
+     * design card already records that encrypted storage moves to the
+     * second release (add security-crypto, migrate paidUnlocked to
+     * EncryptedSharedPreferences or equivalent). trialUntilMillis is
+     * only a timestamp, so plain storage is fine for it.
+     */
+    var paidUnlocked: Boolean by store.boolean(
+        key = "paid_unlocked",
+        defaultValue = false
+    )
+
+    /** Trial expiry epoch millis; 0 = never claimed, <= now = expired. */
+    var trialUntilMillis: Long by store.long(
+        key = "trial_until_millis",
+        defaultValue = 0L
+    )
+
+    /**
+     * Last 8 hex chars of the paid order code's hash, for reconciliation
+     * only. Never the full code.
+     */
+    var paidOrderHash: String by store.string(
+        key = "paid_order_hash",
+        defaultValue = ""
+    )
+
+    /**
+     * Pending (unpaid) order code, so the app can ask the server whether
+     * it was paid when the user comes back ("下次打开 App 再查"). This is
+     * the user-visible order number itself, not a secret; it is cleared
+     * once the order is paid or expires. Empty = no pending order.
+     * While the TuxunChat order channel is not live yet (see
+     * PaywallOrders.PAYWALL_ORDER_CHANNEL_READY), this stays empty.
+     */
+    var pendingOrderCode: String by store.string(
+        key = "pending_order_code",
+        defaultValue = ""
+    )
+
     companion object {
         private const val PREFERENCE_NAME = "ui"
 
