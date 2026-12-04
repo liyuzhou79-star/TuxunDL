@@ -17,6 +17,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -43,6 +44,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -81,6 +83,7 @@ import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
+import kotlinx.coroutines.flow.first
 import com.tuxundl.android.design.R as DesignR
 
 /** The five chart windows (1.4.0), shortest first. */
@@ -247,11 +250,15 @@ fun TrafficChartDialog(
                         modifier = Modifier.fillMaxWidth(),
                     )
 
-                    // Legend: series colours + health marks.
-                    Row(
+                    // Legend: series colours + health marks. A FlowRow
+                    // (1.7.4, audit #123): the eight items wrap onto a
+                    // second line on narrow screens / large fonts
+                    // instead of the last one being pushed off-screen.
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        itemVerticalAlignment = Alignment.CenterVertically,
                     ) {
                         LegendDot(color = MaterialTheme.colorScheme.primary)
                         Text(
@@ -898,27 +905,36 @@ private fun InteractiveChart(
     // the whole window can be crossed in a single press — no lift,
     // no zoom-out shuffle. The selection re-pins every frame, so the
     // info card tracks the moment sliding under the finger.
+    //
+    // 1.7.4 (audit #74): the loop only runs while there is edge
+    // velocity to consume. At rest the coroutine suspends on
+    // snapshotFlow instead of waking every frame — the old
+    // while(true) + withFrameMillis loop idled at full frame rate
+    // even with the finger up and the velocity at 0.
     LaunchedEffect(Unit) {
-        var lastFrameMs = 0L
         while (true) {
-            withFrameMillis { frameMs ->
-                val velocity = edgePanVelocity.value
-                if (velocity != 0f && lastFrameMs > 0L) {
-                    val dtSec = (frameMs - lastFrameMs) / 1000f
-                    if (dtSec in 0.001f..0.1f) {
-                        val span = viewSpanRef.value
-                        val shift = (velocity * span * dtSec).roundToLong()
-                        if (shift != 0L) {
-                            val end = viewStartRef.value + span
-                            val newEnd = clampEnd(end + shift, span)
-                            if (newEnd != end) {
-                                onTransformRef.value(newEnd, span)
+            snapshotFlow { edgePanVelocity.value }.first { it != 0f }
+            var lastFrameMs = 0L
+            while (edgePanVelocity.value != 0f) {
+                withFrameMillis { frameMs ->
+                    val velocity = edgePanVelocity.value
+                    if (velocity != 0f && lastFrameMs > 0L) {
+                        val dtSec = (frameMs - lastFrameMs) / 1000f
+                        if (dtSec in 0.001f..0.1f) {
+                            val span = viewSpanRef.value
+                            val shift = (velocity * span * dtSec).roundToLong()
+                            if (shift != 0L) {
+                                val end = viewStartRef.value + span
+                                val newEnd = clampEnd(end + shift, span)
+                                if (newEnd != end) {
+                                    onTransformRef.value(newEnd, span)
+                                }
+                                selectAt(scrubXPx.value)
                             }
-                            selectAt(scrubXPx.value)
                         }
                     }
+                    lastFrameMs = frameMs
                 }
-                lastFrameMs = frameMs
             }
         }
     }

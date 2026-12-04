@@ -120,6 +120,14 @@ object TrafficSampler {
     /** Ticks at most this late still record as one real-duration point. */
     private const val GAP_LIMIT_MS = 3_000L
 
+    /**
+     * Late-tick fill-in is capped at this many per-second points
+     * (1.7.4, audit #140): 2 hours, exactly the longest window the
+     * chart can show — per-second points older than that are never
+     * visible. Any excess is a single aggregated point instead.
+     */
+    private const val MAX_FILL_SECONDS = 7_200L
+
     /** Process-name suffix of the tunnel's (:background) process. */
     private const val BACKGROUND_PROCESS_SUFFIX = ":background"
 
@@ -392,6 +400,12 @@ object TrafficSampler {
         return if (index < total % parts) base + 1L else base
     }
 
+    /** Sum of the first [count] of [parts] near-equal shares of [total]. */
+    private fun shareSum(total: Long, parts: Long, count: Long): Long {
+        val base = total / parts
+        return base * count + minOf(count, total % parts)
+    }
+
     private fun onTotal(total: Long) {
         val up = trafficUploadBytes(total)
         val down = trafficDownloadBytes(total)
@@ -445,15 +459,36 @@ object TrafficSampler {
             // rate instead of a hole or one smeared spike. A counter
             // reset hidden inside the span is not stamped as a
             // disconnect — its moment is unknowable.
+            //
+            // 1.7.4 (audit #140): the fill-in is capped at
+            // MAX_FILL_SECONDS per-second points. A longer freeze
+            // (e.g. overnight) used to run tens of thousands of
+            // history.record calls on the sampler thread; the excess
+            // is now a single aggregated point over the oldest part
+            // of the span — same bytes, same average rate, totals
+            // unchanged. The capped part still covers the chart's
+            // whole 2-hour window, so the visible curve is identical.
             val seconds = (elapsedMs / 1000L).coerceAtLeast(1L)
             val spanStart = wallNow - seconds * 1000L
-            val newSamples = ArrayList<TrafficRatePoint>(seconds.toInt())
-
-            for (i in 0L until seconds) {
-                val upShare = share(deltaUp, seconds, i)
-                val downShare = share(deltaDown, seconds, i)
+            val fillSeconds = seconds.coerceAtMost(MAX_FILL_SECONDS)
+            val overflowSeconds = seconds - fillSeconds
+            if (overflowSeconds > 0L) {
                 history.record(
-                    startMillis = spanStart + i * 1000L,
+                    startMillis = spanStart,
+                    durationMillis = overflowSeconds * 1000L,
+                    upBytes = shareSum(deltaUp, seconds, overflowSeconds),
+                    downBytes = shareSum(deltaDown, seconds, overflowSeconds),
+                )
+            }
+            val fillStart = spanStart + overflowSeconds * 1000L
+            val newSamples = ArrayList<TrafficRatePoint>(fillSeconds.toInt())
+
+            for (i in 0L until fillSeconds) {
+                val index = overflowSeconds + i
+                val upShare = share(deltaUp, seconds, index)
+                val downShare = share(deltaDown, seconds, index)
+                history.record(
+                    startMillis = fillStart + i * 1000L,
                     durationMillis = 1000L,
                     upBytes = upShare,
                     downBytes = downShare,
