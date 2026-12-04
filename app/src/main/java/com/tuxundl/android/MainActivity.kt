@@ -46,7 +46,6 @@ import com.tuxundl.android.util.DailyTrafficStore
 import com.tuxundl.android.util.ExitInfoLookup
 import com.tuxundl.android.util.TestSource
 import com.tuxundl.android.util.ProxyScheduler
-import com.tuxundl.android.util.DelaySample
 import com.tuxundl.android.util.SavedConnection
 import com.tuxundl.android.util.SavedConnectionStore
 import com.tuxundl.android.util.TrafficSampler
@@ -89,11 +88,6 @@ class MainActivity : BaseActivity<MainDesign>() {
 
     // User-saved connection snapshots (filesDir/saved-connections.json).
     private lateinit var savedConnections: SavedConnectionStore
-
-    // Periodic quality probe of the main group (every 15 ticks while
-    // running): healthCheck + read back the current node's delay.
-    private var qualityTickCount = 0
-    private var qualityProbing = false
 
     // Exit-IP lookup for the home exit info card: one lookup per
     // connection session, re-run when the current node changes. The
@@ -480,7 +474,6 @@ class MainActivity : BaseActivity<MainDesign>() {
      * history on the same transitions; these are the UI mirrors.)
      */
     private fun resetSessionStats() {
-        qualityTickCount = 0
         uiState.sessionUpBytes = 0L
         uiState.sessionDownBytes = 0L
         uiState.stallCount = 0
@@ -789,51 +782,16 @@ class MainActivity : BaseActivity<MainDesign>() {
     }
 
     /**
-     * One quality probe: run the existing group health check, then read
-     * the current node's fresh delay back through [fetchCurrentNode].
-     * The core reports a failed/untested node as 65535, which the panel
-     * counts as a failed probe (-1). Results stay in memory (last 40).
-     */
-    private fun launchQualityProbe() {
-        val group = uiState.mainGroupName ?: return
-        if (qualityProbing) return
-
-        qualityProbing = true
-
-        launch {
-            try {
-                withClash {
-                    healthCheck(group, TestSource.effectiveUrl(uiStore.testSourceUrl))
-                }
-                fetchCurrentNode()
-
-                val delay = uiState.currentNodeDelay
-                val sample = DelaySample(
-                    atMillis = System.currentTimeMillis(),
-                    delayMs = if (delay in 1..65534) delay else -1,
-                )
-                uiState.delaySamples = (uiState.delaySamples + sample).takeLast(40)
-                uiState.delayHistory = (uiState.delayHistory + sample).takeLast(480)
-            } catch (e: Exception) {
-                // Core stopped mid-probe: count it as a failed probe.
-                val sample = DelaySample(System.currentTimeMillis(), -1)
-                uiState.delaySamples = (uiState.delaySamples + sample).takeLast(40)
-                uiState.delayHistory = (uiState.delayHistory + sample).takeLast(480)
-            } finally {
-                qualityProbing = false
-            }
-        }
-    }
-
-    /**
      * Per-second UI sync while the tunnel runs (1.5.3): mirror the
      * TrafficSampler's latest snapshot into the UI state — the same
      * recorded points feed the rates, both charts and the totals, so
      * the numbers can never disagree — and run the cadences that are
-     * UI concerns (quality probes, the traffic alert, the week view).
-     * The sampling itself no longer happens here: the sampler ticks
-     * at application scope, so the recording continues while this
-     * activity is in the background or destroyed.
+     * UI concerns (the traffic alert, the week view). The sampling
+     * itself no longer happens here: the sampler ticks at application
+     * scope, so the recording continues while this activity is in the
+     * background or destroyed. The delay probe moved there too
+     * (1.7.8, item 1); the fullscreen chart reads its persisted
+     * probes back from the sampler's file when it opens.
      */
     private suspend fun syncTraffic() {
         val snap = TrafficSampler.snapshot
@@ -861,12 +819,6 @@ class MainActivity : BaseActivity<MainDesign>() {
         // A node switch mid-session produces no dedicated event;
         // the per-second sync catches it through the lookup key.
         refreshExitInfo()
-
-        // Quality probe of the current group every 15 seconds.
-        qualityTickCount++
-        if (qualityTickCount % 15 == 0) {
-            launchQualityProbe()
-        }
 
         // Traffic alert: refresh the subscription figures every
         // 30 seconds, then re-evaluate (cheap local Binder reads).

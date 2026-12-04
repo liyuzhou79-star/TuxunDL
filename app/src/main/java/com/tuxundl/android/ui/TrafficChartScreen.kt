@@ -74,6 +74,7 @@ import com.tuxundl.android.util.HealthKind
 import com.tuxundl.android.util.HealthSegment
 import com.tuxundl.android.util.Haptics
 import com.tuxundl.android.util.TrafficPoint
+import com.tuxundl.android.util.TrafficSampler
 import com.tuxundl.android.util.analyzeHealth
 import com.tuxundl.android.util.averageDelayIn
 import com.tuxundl.android.util.connectionStateAt
@@ -146,6 +147,16 @@ fun TrafficChartDialog(
     val probes = state.delayHistory
     val segments = remember(probes) {
         analyzeHealth(probes, System.currentTimeMillis())
+    }
+
+    // Delay probes now live in the sampler's file (1.7.8, item 1):
+    // the activity no longer probes, so read the persisted probes
+    // back when the chart opens — otherwise the in-memory list
+    // would stay empty and every moment would read "no data".
+    LaunchedEffect(Unit) {
+        val loaded = TrafficSampler.readDelayHistory()
+        state.delayHistory = loaded
+        state.delaySamples = loaded.takeLast(40)
     }
 
     // Viewport: in follow mode the right edge tracks the newest data;
