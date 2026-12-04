@@ -24,6 +24,9 @@ const val PAYWALL_REPO_URL = "https://github.com/liyuzhou79-star/TuxunChat"
 /** Buyout price, locked at order time on the server. */
 const val PAYWALL_AMOUNT_COINS = 120
 
+/** Free monthly traffic quota: 800 GiB, resets on the 1st of the month. */
+const val PAYWALL_FREE_MONTHLY_BYTES = 800L * 1024L * 1024L * 1024L
+
 /** Trial length in days: claim once, usable for 365 days, re-claimable. */
 const val PAYWALL_TRIAL_DAYS = 365L
 
