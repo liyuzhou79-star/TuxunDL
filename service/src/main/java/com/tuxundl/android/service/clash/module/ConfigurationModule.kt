@@ -5,12 +5,14 @@ import com.tuxundl.android.common.constants.Intents
 import com.tuxundl.android.common.log.Log
 import com.tuxundl.android.core.Clash
 import com.tuxundl.android.service.StatusProvider
+import com.tuxundl.android.service.data.AgeKeyStore
 import com.tuxundl.android.service.data.ImportedDao
 import com.tuxundl.android.service.data.SelectionDao
 import com.tuxundl.android.service.store.ServiceStore
 import com.tuxundl.android.service.util.importedDir
 import com.tuxundl.android.service.util.injectCustomDns
 import com.tuxundl.android.service.util.injectCustomRules
+import com.tuxundl.android.service.util.scrubUrl
 import com.tuxundl.android.service.util.sendProfileLoadFailed
 import com.tuxundl.android.service.util.sendProfileLoaded
 import kotlinx.coroutines.CancellationException
@@ -73,7 +75,17 @@ class ConfigurationModule(service: Service) : Module<ConfigurationModule.ConfigE
                 val active = ImportedDao().queryByUUID(current)
                     ?: throw NullPointerException("No profile selected")
 
-                Clash.setAgeSecretKey(active.ageSecretKey?.takeIf { it.isNotBlank() })
+                // #21: active is a raw Imported row, NOT a Profile from
+                // resolveProfile() — its ageSecretKey column is NULL
+                // after migration, so the key must be read from the
+                // encrypted store by UUID. (The design card's "no
+                // change needed here" assumed resolveProfile output;
+                // the code reads the DAO row directly.) Room value is
+                // only the pre-migration / API 21-22 fallback.
+                Clash.setAgeSecretKey(
+                    (AgeKeyStore.get(service, active.uuid) ?: active.ageSecretKey)
+                        ?.takeIf { it.isNotBlank() }
+                )
 
                 val profileDir = service.importedDir.resolve(active.uuid.toString())
 
@@ -114,18 +126,26 @@ class ConfigurationModule(service: Service) : Module<ConfigurationModule.ConfigE
                 // failure and must propagate.
                 throw e
             } catch (e: Exception) {
+                // #12 (beyond the design card's two scrubber points:
+                // this reason also reaches the user — first-load
+                // failure via sendClashStopped -> toast, reload failure
+                // via sendProfileLoadFailed -> toast — and a config
+                // load error can name a remote provider URL, so scrub
+                // it once here instead of trusting the raw message).
+                val reason = scrubUrl(e.message ?: "Unknown")
+
                 if (loaded == null) {
                     // First load failed: nothing to fall back to, the
                     // service stops and the reason reaches the user.
-                    return enqueueEvent(ConfigEvent.LoadFailed(e.message ?: "Unknown"))
+                    return enqueueEvent(ConfigEvent.LoadFailed(reason))
                 }
 
                 // Reload failed: keep the old config running, tell the
                 // user this change did not take effect, and wait for the
                 // next change instead of killing the service (#7).
-                Log.e("Profile reload failed, keeping previous config: ${e.message}", e)
+                Log.e("Profile reload failed, keeping previous config: $reason", e)
 
-                service.sendProfileLoadFailed(e.message ?: "Unknown")
+                service.sendProfileLoadFailed(reason)
             }
         }
     }

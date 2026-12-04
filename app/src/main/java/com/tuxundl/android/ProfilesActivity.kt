@@ -1,18 +1,12 @@
 package com.tuxundl.android
 
 import android.content.res.Configuration
-import android.graphics.Bitmap
-import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.compose.setContent
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
-import com.google.zxing.BarcodeFormat
-import com.google.zxing.EncodeHintType
-import com.google.zxing.WriterException
-import com.google.zxing.qrcode.QRCodeWriter
 import com.tuxundl.android.common.util.intent
 import com.tuxundl.android.common.util.setUUID
 import com.tuxundl.android.common.util.ticker
@@ -25,12 +19,10 @@ import com.tuxundl.android.ui.theme.TuxunDLTheme
 import com.tuxundl.android.ui.theme.customSeedColor
 import com.tuxundl.android.util.UpdateAllTracker
 import com.tuxundl.android.util.withProfile
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
-import kotlinx.coroutines.withContext
 import java.util.*
 import java.util.concurrent.TimeUnit
 import com.tuxundl.android.design.R
@@ -132,8 +124,6 @@ class ProfilesActivity : BaseActivity<ProfilesDesign>() {
 
                             startActivity(PropertiesActivity::class.intent.setUUID(uuid))
                         }
-                        is ProfilesDesign.Request.ShareQrCode ->
-                            showProfileQrCode(it.profile)
                     }
                 }
                 if (activityStarted) {
@@ -176,32 +166,6 @@ class ProfilesActivity : BaseActivity<ProfilesDesign>() {
         if (result == SnackbarResult.ActionPerformed) {
             uiRequests.trySend(ProfilesDesign.Request.Edit(profile))
         }
-    }
-
-    private suspend fun showProfileQrCode(profile: Profile) {
-        if (profile.type != Profile.Type.Url || profile.source.isBlank()) return
-
-        val bitmap = try {
-            withContext(Dispatchers.Default) {
-                val matrix = QRCodeWriter().encode(
-                    profile.source, BarcodeFormat.QR_CODE, 768, 768,
-                    mapOf(EncodeHintType.CHARACTER_SET to "UTF-8")
-                )
-                val pixels = IntArray(matrix.width * matrix.height) { index ->
-                    if (matrix[index % matrix.width, index / matrix.width]) Color.BLACK else Color.WHITE
-                }
-                Bitmap.createBitmap(pixels, matrix.width, matrix.height, Bitmap.Config.ARGB_8888)
-            }
-        } catch (_: WriterException) {
-            uiState.snackbarHostState.showSnackbar(
-                message = getString(R.string.qr_code_generation_failed),
-                duration = SnackbarDuration.Long,
-            )
-            return
-        }
-
-        uiState.qrBitmap = bitmap
-        uiState.qrProfile = profile
     }
 
     override fun onProfileUpdateCompleted(uuid: UUID?) {

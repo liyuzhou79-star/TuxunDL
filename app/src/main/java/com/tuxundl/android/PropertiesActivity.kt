@@ -13,6 +13,7 @@ import com.tuxundl.android.core.model.FetchStatus
 import com.tuxundl.android.design.PropertiesDesign
 import com.tuxundl.android.design.model.DarkMode
 import com.tuxundl.android.service.model.Profile
+import com.tuxundl.android.service.util.scrubUrl
 import com.tuxundl.android.ui.PropertiesScreen
 import com.tuxundl.android.ui.PropertiesUiState
 import com.tuxundl.android.ui.theme.TuxunDLTheme
@@ -133,8 +134,12 @@ class PropertiesActivity : BaseActivity<PropertiesDesign>() {
 
                     finish()
                 } catch (e: Exception) {
+                    // #12: the error may carry the full subscription
+                    // URL (unsupported-scheme and Go HTTP errors); show
+                    // the scrubbed text in the snackbar, never the raw
+                    // link.
                     uiState.snackbarHostState.showSnackbar(
-                        message = e.message ?: e.toString(),
+                        message = scrubUrl(e.message ?: e.toString()),
                         duration = SnackbarDuration.Long,
                     )
                 }

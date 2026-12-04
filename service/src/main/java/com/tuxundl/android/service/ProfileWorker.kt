@@ -16,6 +16,7 @@ import com.tuxundl.android.common.id.UndefinedIds
 import com.tuxundl.android.common.util.setUUID
 import com.tuxundl.android.common.util.uuid
 import com.tuxundl.android.service.data.ImportedDao
+import com.tuxundl.android.service.util.scrubUrl
 import com.tuxundl.android.service.util.sendProfileUpdateCompleted
 import com.tuxundl.android.service.util.sendProfileUpdateFailed
 import kotlinx.coroutines.*
@@ -91,7 +92,11 @@ class ProfileWorker : BaseService() {
 
             ProfileReceiver.scheduleNext(this, imported)
         } catch (e: Exception) {
-            failed(imported.uuid, imported.name, e.message ?: "Unknown")
+            // #12: the Go HTTP error text can carry the full
+            // subscription URL (with token). Scrub once here: this
+            // covers both the failure notification and the broadcast
+            // reason that ProfilesActivity shows in a snackbar.
+            failed(imported.uuid, imported.name, scrubUrl(e.message ?: "Unknown"))
         }
     }
 
