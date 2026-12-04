@@ -44,8 +44,8 @@ import kotlinx.coroutines.launch
  * three seconds pops this dialog in with a spring. It shows the big
  * mascot, three lifetime stats (traffic carried, time connected, days
  * used — all fed by MainActivity into [MainUiState]) and a "pat my
- * head" button: the mascot squishes, turns happy-eyed and, from the
- * third pat on, answers with a cheeky line.
+ * head" button: the mascot squishes, turns happy-eyed and answers
+ * each pat in turn with one of fourteen cheeky lines.
  */
 @Composable
 fun EasterEggDialog(
@@ -72,12 +72,26 @@ fun EasterEggDialog(
     val scope = rememberCoroutineScope()
     var patCount by remember { mutableIntStateOf(0) }
 
-    val patLine = when {
-        patCount <= 0 -> null
-        patCount < 3 -> stringResource(R.string.egg_pat_line_1)
-        patCount % 2 == 1 -> stringResource(R.string.egg_pat_line_2)
-        else -> stringResource(R.string.egg_pat_line_3)
-    }
+    // Fourteen pat lines in order (1.7.8 item 8): pat n shows line
+    // ((n - 1) % 14) + 1, so the 15th pat wraps back to line 1.
+    // Empty until the first pat, as before.
+    val patLines = listOf(
+        stringResource(R.string.egg_pat_line_1),
+        stringResource(R.string.egg_pat_line_2),
+        stringResource(R.string.egg_pat_line_3),
+        stringResource(R.string.egg_pat_line_4),
+        stringResource(R.string.egg_pat_line_5),
+        stringResource(R.string.egg_pat_line_6),
+        stringResource(R.string.egg_pat_line_7),
+        stringResource(R.string.egg_pat_line_8),
+        stringResource(R.string.egg_pat_line_9),
+        stringResource(R.string.egg_pat_line_10),
+        stringResource(R.string.egg_pat_line_11),
+        stringResource(R.string.egg_pat_line_12),
+        stringResource(R.string.egg_pat_line_13),
+        stringResource(R.string.egg_pat_line_14),
+    )
+    val patLine = if (patCount <= 0) null else patLines[(patCount - 1) % patLines.size]
 
     Dialog(onDismissRequest = onClose) {
         Surface(

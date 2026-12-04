@@ -173,6 +173,17 @@
     <string name="egg_pat_line_1">嘿嘿，有點癢。</string>
     <string name="egg_pat_line_2">好啦，再摸要收費了。</string>
     <string name="egg_pat_line_3">充滿電了，隨時待命。</string>
+    <string name="egg_pat_line_4">摸得我都快睡著了，呼……</string>
+    <string name="egg_pat_line_5">今天搬了這麼多流量，也讓我歇會兒。</string>
+    <string name="egg_pat_line_6">別摸了別摸了，頭都要禿了。</string>
+    <string name="egg_pat_line_7">再摸一下，我就給你變個小彩蛋。</string>
+    <string name="egg_pat_line_8">訊號滿格，心情也滿格。</string>
+    <string name="egg_pat_line_9">摸頭殺生效，延遲減 10ms（騙你的）。</string>
+    <string name="egg_pat_line_10">你今天都摸我好多次了，我全記著呢。</string>
+    <string name="egg_pat_line_11">電充滿了，今晚繼續搬流量。</string>
+    <string name="egg_pat_line_12">摸我可以，順手去給 TuxunChat 點個 star 哦。</string>
+    <string name="egg_pat_line_13">頭頂的天線收到你的喜歡了。</string>
+    <string name="egg_pat_line_14">好了，十四句都摸完了，咱們從頭再來一遍。</string>
     <string name="egg_got_it">知道了</string>
     <string name="power_connecting">正在連接</string>
     <string name="power_handshaking">正在握手</string>
