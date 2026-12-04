@@ -2,6 +2,11 @@
 
 每個版本的詳細說明與下載見 [Releases](https://github.com/liyuzhou79-star/TuxunDL/releases)。所有版本都同時發布標準版（arm64）與老機型版（armeabi-v7a），同版本號、同一發布頁。自 Windows 版起，每個發布頁都同時附上 Android 與 Windows 兩個平台的最新安裝包。
 
+## 1.7.4 — 流量分析圖優化（待發布）
+- 流量大圖圖例由單行 Row 改成 FlowRow 自動換行：小螢幕／字體放大時 8 個圖例項自動折到第二行，「斷開」一項不再被擠出螢幕；順序與顏色不變
+- 邊緣滑動幀循環改按需啟動：靜置時協程掛在 snapshotFlow 上等速度，不再每幀空轉；速度非 0 時才進幀循環，歸 0 即退出重掛起；滑動位移、緩動與選點重釘邏輯不變
+- 凍結補點加 cap：MAX_FILL_SECONDS = 7200（= 圖表最長窗口 2 小時），超出的最老一段記一次匯總點（字節總數與平均速率與逐秒攤分一致），其餘仍逐秒補；ArrayList 改按封頂後點數分配，極端時長不再有 Int 溢出風險；採樣間隔、GAP 上限、分層與數據口徑一律不動
+
 ## 1.7.3 — 內置 Tor：洋蔥路由模式（已發布）
 - Tor 引擎進主 App（僅 alpha／meta 手機 flavor）：Tor 0.4.9.17 本體（Guardian Project tor-android 二進位）以 libtor.so 形式放 app/src/tor/jniLibs（隨 APK 既有 .so 壓縮方式解壓到 nativeLibraryDir 執行，不走 asset 落地執行，避開 Android 10+ W^X 限制）；IPtProxy 5.8.0（lyrebird 0.10.0：obfs4／meek／Snowflake／WebTunnel）與 androidx.webkit 1.12.0 只以 alphaImplementation／metaImplementation 引入；全部 Tor 程式碼、資源、世界地圖數據（約 160KB）收在 app/src/tor，經 sourceSets 只掛進 alpha／meta；tv flavor 只有 TorEntry stub（available=false），電視版不含 Tor、不含 libtor／libgojni
 - 出口切換的不外洩順序（TorEgress 狀態機）：點連接後先啟 Tor 進程→等 bootstrap 100%→經 Tor SOCKS 向 check.torproject.org 自檢 IsTor=true（最多 3 次）→全部通過才把標記寫進 Session override 並確認核心已切到 global 模式，任一步失敗即拆標記＋停 Tor，原出口全程不動；斷開先拆標記再停 Tor；Tor 進程連通後意外死亡經 onUnexpectedExit 立即拆標記切回；UI 進程被殺時隧道指向已死的 SOCKS 端口只會連接失敗（GLOBAL 已被改寫為只剩 Tor 一個成員，沒有第二個出口可落），且 service 進程 ClashManager 新增心跳看門狗：TorManager 運行中每 4 秒寫 filesDir/tor/heartbeat，看門狗每 5 秒查、心跳過期 20 秒即拆標記重載
