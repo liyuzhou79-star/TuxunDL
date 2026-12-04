@@ -378,4 +378,22 @@
     <string name="schedule_start_failed_text">The system blocked the background start. Tap to start now.</string>
     <string name="schedule_start_consent_text">VPN permission is still needed. Open the app and tap start once.</string>
     <string name="schedule_start_now">Start now</string>
+    <string name="paywall_title">Traffic Monitor is a paid feature</string>
+    <string name="paywall_desc">Free 800 GiB of traffic every month; pay 120 TCPay coins once to unlock all features</string>
+    <string name="paywall_download_label">Download TuxunChat</string>
+    <string name="paywall_download_hint">Enter the code or scan to pay 120 coins in TuxunChat\'s TCPay</string>
+    <string name="paywall_order_code_label">Order code</string>
+    <string name="paywall_copy_code">Copy order code</string>
+    <string name="paywall_code_copied">Copied</string>
+    <string name="paywall_close">Close</string>
+    <string name="paywall_trial">Try free</string>
+    <string name="paywall_open_releases">Open download page</string>
+    <string name="paywall_channel_not_ready">Payments aren\'t open yet — start a free trial first</string>
+    <string name="paywall_checking">Checking payment…</string>
+    <string name="paywall_trial_title">Free trial for 365 days</string>
+    <string name="paywall_trial_body">This is a non-profit community project — claiming gives you 365 days, and you can keep claiming after it expires. If you like it, we\'d really love you to visit our TuxunChat — even just a star means a lot</string>
+    <string name="paywall_trial_star">Star TuxunChat</string>
+    <string name="paywall_trial_got_it">Got it</string>
+    <string name="paywall_trial_expire_soon">Your trial has %1$d days left — Traffic Monitor will lock again when it ends</string>
+    <string name="paywall_trial_expired">Your trial has expired — claim again for another 365 days</string>
 </resources>

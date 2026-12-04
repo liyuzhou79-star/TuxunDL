@@ -135,13 +135,18 @@ import com.tuxundl.android.util.DailyTrafficDay
 import com.tuxundl.android.util.DelaySample
 import com.tuxundl.android.util.ProxyScheduler
 import com.tuxundl.android.util.Haptics
+import com.tuxundl.android.util.isPaywallUnlocked
+import com.tuxundl.android.util.paywallOrderClient
+import com.tuxundl.android.util.paywallOrderHash8
 import com.tuxundl.android.util.HourTrafficBucket
 import com.tuxundl.android.util.SavedConnection
 import com.tuxundl.android.util.UpdateInfo
 import com.tuxundl.android.util.countryFlagEmoji
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.roundToInt
@@ -278,6 +283,9 @@ class MainUiState {
     /** True while the fullscreen traffic chart (1.4.0) is shown. */
     var showTrafficChart by mutableStateOf(false)
 
+    /** True while the paywall menu (1.7.5) is shown instead of the chart. */
+    var showPaywall by mutableStateOf(false)
+
     /**
      * Selected chart window (index into TRAFFIC_WINDOW_MS: 2 min …
      * 2 hours), shared by the home monitor card and the fullscreen
@@ -354,6 +362,27 @@ fun MainScreen(
     // which honours the master switch and strength setting.
     val homeContext = LocalContext.current
     val homeUiStore = remember { UiStore(homeContext) }
+
+    // Cut back to the app with a pending order (1.7.5): MainActivity
+    // bumps entranceTick on every onResume, so this re-runs whenever
+    // the user returns — e.g. after paying in TuxunChat. Only the
+    // server's answer unlocks; a return link is never trusted. While
+    // the order channel is not live this is a no-op (no pending code).
+    LaunchedEffect(state.entranceTick) {
+        val pending = homeUiStore.pendingOrderCode
+        if (pending.isNotBlank()) {
+            val paid = withContext(Dispatchers.Default) {
+                paywallOrderClient().checkOrderPaid(pending)
+            }
+            if (paid == true) {
+                homeUiStore.paidUnlocked = true
+                homeUiStore.paidOrderHash = paywallOrderHash8(pending)
+                homeUiStore.pendingOrderCode = ""
+                state.showPaywall = false
+                state.showTrafficChart = true
+            }
+        }
+    }
 
     Scaffold(
         snackbarHost = { SnackbarHost(state.snackbarHostState) },
@@ -469,6 +498,19 @@ fun MainScreen(
         TrafficChartDialog(
             state = state,
             onClose = { state.showTrafficChart = false },
+        )
+    }
+
+    // Paywall menu (1.7.5): the fullscreen chart is a paid feature —
+    // the gate itself lives on the fullscreen button below; this only
+    // renders the menu the gate opens.
+    if (state.showPaywall) {
+        PaywallDialog(
+            onClose = { state.showPaywall = false },
+            onUnlocked = {
+                state.showPaywall = false
+                state.showTrafficChart = true
+            },
         )
     }
 }
@@ -2817,7 +2859,16 @@ private fun TrafficMonitorCard(
                 )
                 IconButton(
                     onClick = {
-                        state.showTrafficChart = true
+                        // Paywall gate (1.7.5, design card "定案二补"):
+                        // only this fullscreen entry is gated — the
+                        // inline mini chart and the advanced panel are
+                        // not. Unlocked or in trial: straight to the
+                        // chart; otherwise the paywall menu opens.
+                        if (isPaywallUnlocked(cardUiStore)) {
+                            state.showTrafficChart = true
+                        } else {
+                            state.showPaywall = true
+                        }
                         com.tuxundl.android.util.Haptics.buzz(
                             cardContext,
                             cardUiStore,
