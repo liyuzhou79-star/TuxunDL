@@ -2,7 +2,9 @@ package com.tuxundl.android.ui
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -43,6 +45,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -82,10 +85,12 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
-import kotlin.math.exp
+import kotlin.math.ln
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import com.tuxundl.android.design.R as DesignR
 
 /** The five chart windows (1.4.0), shortest first. */
@@ -110,6 +115,15 @@ internal val TRAFFIC_WINDOW_CAPTION_RES = listOf(
 
 /** Closest the fullscreen chart can zoom in. */
 private const val MIN_VIEW_SPAN_MS = 10_000L
+
+/**
+ * 1.7.8, item 2: the segment log-closest to a span — the highlight
+ * during a pinch, and the snap target when the fingers lift.
+ */
+private fun nearestWindowIndex(spanMs: Long): Int =
+    TRAFFIC_WINDOW_MS.indices.minByOrNull { index ->
+        abs(ln(spanMs.toDouble() / TRAFFIC_WINDOW_MS[index]))
+    } ?: 0
 
 /** Chart colours for the health overlays (the poor yellow matches the delay tiers). */
 private val PoorFill = Color(0xFFFACC15)
@@ -182,6 +196,16 @@ fun TrafficChartDialog(
     // else. Display-only — the recorded data never changes.
     var capFactor by remember { mutableStateOf<Float?>(null) }
 
+    // 1.7.8, item 2: pinch highlight. While pinching, the lit segment
+    // is the one log-closest to the live span — a local highlight
+    // only, never written to state.trafficWindowIndex (writing it
+    // would fire LaunchedEffect(windowIndex) and reset the view
+    // mid-pinch). It stays on the nearest segment after the fingers
+    // lift (even on a free span) until a segment is tapped or the
+    // view is reset, when it clears back to the tapped window.
+    var pinchHighlight by remember { mutableStateOf<Int?>(null) }
+    val snapJob = remember { mutableStateOf<Job?>(null) }
+
     val dataEnd = points.lastOrNull()?.endMillis
         ?: System.currentTimeMillis()
     val effectiveEnd = if (follow) dataEnd else viewEndMs
@@ -201,6 +225,8 @@ fun TrafficChartDialog(
     }
 
     LaunchedEffect(windowIndex) {
+        snapJob.value?.cancel()
+        pinchHighlight = null
         follow = true
         viewSpanMs = windowMs
         selected = null
@@ -208,6 +234,51 @@ fun TrafficChartDialog(
     }
 
     fun buzz() = Haptics.buzz(context, uiStore, Haptics.Kind.Tap)
+
+    // 1.7.8, item 2: settle a finished pinch. If the span ended
+    // within 15% (in log space, |ln(span / segment)| <= ln(1.15))
+    // of a segment, ease onto that segment with a 300ms
+    // FastOutSlowInEasing tween and buzz once; the view end rides
+    // the same tween (left edge pinned) so a pan settles with the
+    // span instead of jumping on release. Far from every segment
+    // the free span stays as-is and the highlight keeps showing
+    // the nearest segment. Reduced: straight to the target, buzz
+    // as usual (haptics is not a visual animation).
+    val snapScope = rememberCoroutineScope()
+    fun settlePinch() {
+        snapJob.value?.cancel()
+        val span = viewSpanMs
+        val nearest = nearestWindowIndex(span)
+        val target = TRAFFIC_WINDOW_MS[nearest]
+        if (target == span) return
+        if (abs(ln(span.toDouble() / target)) > ln(1.15)) return
+        val start = viewEndMs - span
+        val targetEnd = start + target
+        buzz()
+        if (style == com.tuxundl.android.design.model.AnimationStyle.Reduced) {
+            viewSpanMs = target
+            viewEndMs = targetEnd
+            return
+        }
+        snapJob.value = snapScope.launch {
+            val startSpan = span
+            val startEnd = viewEndMs
+            val anim = Animatable(0f)
+            anim.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(
+                    durationMillis = 300,
+                    easing = androidx.compose.animation.core.FastOutSlowInEasing,
+                ),
+            ) {
+                val t = value
+                viewSpanMs = (startSpan + (target - startSpan) * t).roundToLong()
+                viewEndMs = (startEnd + (targetEnd - startEnd) * t).roundToLong()
+            }
+            viewSpanMs = target
+            viewEndMs = targetEnd
+        }
+    }
 
     Dialog(
         onDismissRequest = onClose,
@@ -261,9 +332,13 @@ fun TrafficChartDialog(
                 ) {
 
                     // Plain segmented window switcher (no big buttons).
+                    // 1.7.8, item 2: during/after a pinch the lit
+                    // segment is the pinch highlight, not the tapped
+                    // window — tapping still writes trafficWindowIndex
+                    // and resets the view as before.
                     TuxunSegmentedRow(
                         options = TRAFFIC_WINDOW_LABEL_RES.map { stringResource(it) },
-                        selectedIndex = windowIndex,
+                        selectedIndex = pinchHighlight ?: windowIndex,
                         onSelect = { index ->
                             if (index != windowIndex) {
                                 state.trafficWindowIndex = index
@@ -379,11 +454,18 @@ fun TrafficChartDialog(
                                 }
                             },
                             onTransform = { newEnd, newSpan ->
+                                // A fresh gesture cancels any snap
+                                // tween still running from last time.
+                                snapJob.value?.cancel()
                                 follow = false
                                 viewEndMs = newEnd
                                 viewSpanMs = newSpan
                             },
+                            onSpanHighlight = { pinchHighlight = it },
+                            onTransformEnd = { settlePinch() },
                             onReset = {
+                                snapJob.value?.cancel()
+                                pinchHighlight = null
                                 follow = true
                                 viewSpanMs = windowMs
                                 selected = null
@@ -425,8 +507,9 @@ fun TrafficChartDialog(
                             )
                         }
 
-                        // Peak cap bar (1.5.0): drag vertically to squash
-                        // a towering spike and read the small traffic.
+                        // Peak cap bar (1.5.0; 1.7.8 item 4: horizontal
+                        // like a real slider — tap/drag sideways to set
+                        // the ceiling, vertical drags do nothing).
                         if (windowPeak > 0L) {
                             PeakScaleBar(
                                 peakRate = windowPeak,
@@ -595,12 +678,18 @@ private fun LegendBar(color: Color, modifier: Modifier = Modifier) {
 }
 
 /**
- * Peak cap bar (1.5.0): a slim track under the chart. Dragging
- * vertically on it scales the chart's Y-axis cap — drag down to
- * squash a towering spike and read the small traffic underneath,
- * drag up to raise the ceiling again. The cap is a fraction of the
- * window peak and display-only; double-tapping the bar (or the
- * reset button that appears while a cap is set) returns to auto.
+ * Peak cap bar (1.5.0; 1.7.8, item 4: horizontal like a real slider).
+ * Where the finger sits on the bar sets the factor outright —
+ * `factor = (x / barWidth).coerceIn(0.02f, 1f)` — so a tap lands
+ * exactly where it points and a sideways drag tracks the finger;
+ * vertical movement is never read, so the axis can no longer run
+ * backwards. The factor tops out at 1.0 (the window peak itself)
+ * and the fill width always equals the factor, so a full bar means
+ * exactly the peak — never "full bar, number still climbing".
+ * Sliding all the way right (factor >= 0.995) returns to auto; the
+ * fill then retracts over a 200ms tween (Reduced: cleared at once).
+ * Double-tap and the replay button still reset to auto, and the
+ * 5%-step buzz is unchanged.
  */
 @Composable
 private fun PeakScaleBar(
@@ -613,10 +702,31 @@ private fun PeakScaleBar(
     val capFactorRef = rememberUpdatedState(capFactor)
     val onCapChangeRef = rememberUpdatedState(onCapChange)
     val onDragBuzzRef = rememberUpdatedState(onDragBuzz)
+    val style = animStyle()
 
     val manual = capFactor != null
-    val fillFraction = (capFactor ?: 1f).coerceIn(0f, 1f)
+    // The manual fill tracks the finger with no animation (a manual
+    // ceiling must follow the finger, lag-free); only the return to
+    // auto animates, retracting the fill over 200ms.
+    val manualFill by animateFloatAsState(
+        targetValue = if (manual) (capFactor ?: 1f) else 0f,
+        animationSpec = if (manual ||
+            style == com.tuxundl.android.design.model.AnimationStyle.Reduced
+        ) {
+            snap()
+        } else {
+            tween(
+                durationMillis = 200,
+                easing = androidx.compose.animation.core.FastOutSlowInEasing,
+            )
+        },
+        label = "peakFill",
+    )
+    // Thumb rides the fill's leading edge; in auto (fill gone) it
+    // parks at the far right, as before.
+    val thumbFraction = if (manual) manualFill else 1f
     var barWidth by remember { mutableStateOf(0) }
+    val barWidthRef = rememberUpdatedState(barWidth)
 
     Row(
         modifier = modifier,
@@ -647,55 +757,74 @@ private fun PeakScaleBar(
                 .pointerInput(Unit) {
                     awaitEachGesture {
                         val down = awaitFirstDown()
-                        val startFactor = capFactorRef.value ?: 1f
-                        var totalDyPx = 0f
                         var lastStep = -1
 
-                        do {
-                            val event = awaitPointerEvent()
-                            val change = event.changes
-                                .firstOrNull { it.id == down.id } ?: break
-                            if (!change.pressed) break
-
-                            totalDyPx += change.position.y - change.previousPosition.y
-                            change.consume()
-
-                            // ~0.6% per dp, exponential so fine steps
-                            // near the bottom stay controllable.
-                            val factor = (startFactor * exp(-totalDyPx / density * 0.006))
-                                .toFloat()
-                                .coerceIn(0.02f, 3f)
-                            onCapChangeRef.value(factor)
-
+                        // Horizontal only: the finger's X on the bar
+                        // is the factor. A tap lands where it points;
+                        // a sideways drag is the same thing read
+                        // continuously (dx / barWidth added to the
+                        // starting factor is the identical result).
+                        // Vertical movement is not read at all.
+                        fun applyX(x: Float) {
+                            val width = barWidthRef.value
+                            if (width <= 0) return
+                            val factor = (x / width).coerceIn(0.02f, 1f)
                             val step = (factor * 20).toInt()
                             if (lastStep >= 0 && step != lastStep) {
                                 onDragBuzzRef.value()
                             }
                             lastStep = step
+                            // All the way right means back to auto.
+                            onCapChangeRef.value(
+                                if (factor >= 0.995f) null else factor,
+                            )
+                        }
+
+                        applyX(down.position.x)
+                        do {
+                            val event = awaitPointerEvent()
+                            val change = event.changes
+                                .firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) break
+                            change.consume()
+                            applyX(change.position.x)
                         } while (true)
                     }
                 },
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxHeight()
-                    .fillMaxWidth(fillFraction)
-                    .clip(RoundedCornerShape(15.dp))
-                    .background(
-                        if (manual) {
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
-                        } else {
-                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
-                        },
-                    ),
-            )
+            // Auto: a full-width grey track. Manual: the primary
+            // fill, exactly as wide as the factor. While the fill
+            // retracts back to auto both show — the colour drains
+            // away over the grey track.
+            if (!manual) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(15.dp))
+                        .background(
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                        ),
+                )
+            }
+            if (manualFill > 0f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .fillMaxWidth(manualFill)
+                        .clip(RoundedCornerShape(15.dp))
+                        .background(
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                        ),
+                )
+            }
             // Thumb riding the fill's leading edge.
             Box(
                 modifier = Modifier
                     .offset {
                         val thumbPx = 18.dp.toPx()
                         IntOffset(
-                            x = ((barWidth - thumbPx) * fillFraction).roundToInt(),
+                            x = ((barWidth - thumbPx) * thumbFraction).roundToInt(),
                             y = ((30.dp.toPx() - thumbPx) / 2f).roundToInt(),
                         )
                     }
@@ -895,6 +1024,12 @@ private fun InteractiveChart(
     selected: TrafficPoint?,
     onSelect: (TrafficPoint?) -> Unit,
     onTransform: (endMs: Long, spanMs: Long) -> Unit,
+    // 1.7.8, item 2: live highlight while pinching (segment index
+    // only — the dialog owns the highlight state and never writes
+    // trafficWindowIndex for it), and a settle call when the
+    // fingers lift so the span can snap to a nearby segment.
+    onSpanHighlight: (Int) -> Unit,
+    onTransformEnd: () -> Unit,
     onReset: () -> Unit,
     onScrubBuzz: () -> Unit,
     maxCapRate: Long? = null,
@@ -945,6 +1080,8 @@ private fun InteractiveChart(
     val viewSpanRef = androidx.compose.runtime.rememberUpdatedState(viewSpanMs)
     val onSelectRef = androidx.compose.runtime.rememberUpdatedState(onSelect)
     val onTransformRef = androidx.compose.runtime.rememberUpdatedState(onTransform)
+    val onSpanHighlightRef = androidx.compose.runtime.rememberUpdatedState(onSpanHighlight)
+    val onTransformEndRef = androidx.compose.runtime.rememberUpdatedState(onTransformEnd)
     val onResetRef = androidx.compose.runtime.rememberUpdatedState(onReset)
     val onScrubBuzzRef = androidx.compose.runtime.rememberUpdatedState(onScrubBuzz)
     val fullSpanRef = rememberUpdatedState(fullSpanMs)
@@ -1100,6 +1237,11 @@ private fun InteractiveChart(
                                     .roundToLong()
                                 newEnd -= panDt
                                 onTransformRef.value(clampEnd(newEnd, newSpan), newSpan)
+                                // 1.7.8, item 2: highlight follows the
+                                // live span in log space; the dialog
+                                // only lights the segment, it never
+                                // writes trafficWindowIndex for it.
+                                onSpanHighlightRef.value(nearestWindowIndex(newSpan))
                             }
                             lastDist = dist
                             lastCentroidX = centroidX
@@ -1143,6 +1285,12 @@ private fun InteractiveChart(
 
                     // Finger up: the edge slide stops with it.
                     edgePanVelocity.value = 0f
+
+                    // 1.7.8, item 2: a finished pinch/pan settles —
+                    // snap to a nearby segment, or keep the free span.
+                    if (transformed) {
+                        onTransformEndRef.value()
+                    }
                 }
             }
             .pointerInput(Unit) {
