@@ -142,6 +142,13 @@ object TrafficSampler {
     private const val DAILY_FILE = "traffic-daily.json"
     private const val MONTHLY_FILE = "traffic-monthly.json"
 
+    /** Persisted delay probes (1.7.8, item 1): last 480 = 2 hours. */
+    private const val DELAY_FILE = "traffic-delay.json"
+    private const val MAX_DELAY_SAMPLES = 480
+
+    /** Ticks between delay probes — 15 s, same as the old activity probe. */
+    private const val PROBE_EVERY_TICKS = 15
+
     @Volatile
     var snapshot: TrafficSnapshot = TrafficSnapshot()
         private set
@@ -238,6 +245,19 @@ object TrafficSampler {
     private var saveTickCount = 0
     private var widgetTickCount = 0
     private var sampling = false
+
+    /**
+     * Delay probes (1.7.8, item 1; writer only): the health-check
+     * probe MainActivity used to run every 15 s now runs here, in
+     * the tunnel's own process, so it keeps going while the
+     * activity is gone. Appended to [DELAY_FILE] on every probe;
+     * the UI process only reads that file back.
+     */
+    private var delaySamples: List<DelaySample> = emptyList()
+    private var probeTickCount = 0
+
+    @Volatile
+    private var probeRunning = false
 
     fun init(application: Application) {
         if (started) return
@@ -362,6 +382,23 @@ object TrafficSampler {
             return
         }
 
+        // Delay probe (1.7.8, item 1): every 15 seconds while the
+        // tunnel runs, in its own coroutine — a slow healthCheck
+        // must never stall the 1-second traffic tick. The guard is
+        // set here, on the single loop coroutine, so two probes
+        // can never overlap.
+        probeTickCount++
+        if (probeTickCount % PROBE_EVERY_TICKS == 0 && !probeRunning) {
+            probeRunning = true
+            scope.launch {
+                try {
+                    runDelayProbe(manager)
+                } finally {
+                    probeRunning = false
+                }
+            }
+        }
+
         onTotal(total)
 
         // The totals call can keep succeeding against a stale manager
@@ -399,8 +436,59 @@ object TrafficSampler {
         saveTickCount = 0
         widgetTickCount = 0
         historyTickCount = 0
+        probeTickCount = 0
         samples = emptyList()
         history.clear()
+        // Delay probes reset with the session, like the traffic
+        // history above: a new connection starts with no probes.
+        delaySamples = emptyList()
+        writeDelayFile()
+    }
+
+    /**
+     * One quality probe (1.7.8, item 1): the group health check +
+     * read back the current node's fresh delay — the exact probe
+     * MainActivity used to run, moved here so it survives the
+     * activity being swiped away or reclaimed. The Binder is the
+     * sampler's own: [IClashManager] already exposes healthCheck
+     * and the proxy-group reads, and this binding is held for as
+     * long as the tunnel runs.
+     */
+    private suspend fun runDelayProbe(manager: IClashManager) {
+        val group = runCatching { findMainGroup(manager) }.getOrNull()
+            ?: return
+
+        try {
+            manager.healthCheck(group, TestSource.effectiveUrl(uiStore.testSourceUrl))
+            val delay = runCatching {
+                val current = manager.queryProxyGroup(group, uiStore.proxySort)
+                current.proxies.firstOrNull { it.name == current.now }?.delay ?: -1
+            }.getOrDefault(-1)
+            appendDelaySample(
+                DelaySample(
+                    atMillis = System.currentTimeMillis(),
+                    delayMs = if (delay in 1..65534) delay else -1,
+                ),
+            )
+        } catch (e: Exception) {
+            // Core stopped mid-probe: count it as a failed probe.
+            appendDelaySample(DelaySample(System.currentTimeMillis(), -1))
+        }
+    }
+
+    /** First Selector group, like MainActivity.fetchCurrentNode. */
+    private fun findMainGroup(manager: IClashManager): String? {
+        for (name in manager.queryProxyGroupNames(false)) {
+            if (manager.queryProxyGroup(name, uiStore.proxySort).type == "Selector") {
+                return name
+            }
+        }
+        return null
+    }
+
+    private fun appendDelaySample(sample: DelaySample) {
+        delaySamples = (delaySamples + sample).takeLast(MAX_DELAY_SAMPLES)
+        writeDelayFile()
     }
 
     private fun bind() {
@@ -655,6 +743,8 @@ object TrafficSampler {
 
     private fun historyFile() = File(app.filesDir, HISTORY_FILE)
 
+    private fun delayFile() = File(app.filesDir, DELAY_FILE)
+
     private fun dailyFile() = File(app.filesDir, DAILY_FILE)
 
     private fun monthlyFile() = File(app.filesDir, MONTHLY_FILE)
@@ -714,6 +804,46 @@ object TrafficSampler {
             .put("zeroStreak", zeroStreak)
 
         writeAtomic(liveFile(), json.toString())
+    }
+
+    /** The persisted delay probes (1.7.8, item 1): last 480 = 2 hours. */
+    private fun writeDelayFile() {
+        val samplesJson = JSONArray()
+        for (sample in delaySamples) {
+            samplesJson.put(JSONArray().put(sample.atMillis).put(sample.delayMs))
+        }
+
+        val json = JSONObject()
+            .put("v", 1)
+            .put("samples", samplesJson)
+
+        writeAtomic(delayFile(), json.toString())
+    }
+
+    private fun readDelayFile(): List<DelaySample> {
+        val stored = readJson(delayFile()) ?: return emptyList()
+        val samplesJson = stored.optJSONArray("samples") ?: return emptyList()
+        val out = ArrayList<DelaySample>(samplesJson.length())
+        for (i in 0 until samplesJson.length()) {
+            val entry = samplesJson.optJSONArray(i) ?: continue
+            out += DelaySample(
+                atMillis = entry.optLong(0),
+                delayMs = entry.optInt(1),
+            )
+        }
+        return out
+    }
+
+    /**
+     * UI process, read-only (1.7.8, item 1): the persisted delay
+     * probes. The fullscreen chart and the advanced panel load
+     * these when they open; the writer is the only process that
+     * ever appends. Returns empty when the file is absent (no
+     * probe has ever run) or this sampler was never initialised.
+     */
+    fun readDelayHistory(): List<DelaySample> {
+        if (!::app.isInitialized) return emptyList()
+        return readDelayFile()
     }
 
     /** The tiered 2-hour history + disconnect marks. */
@@ -799,6 +929,11 @@ object TrafficSampler {
             }
         }
         samples = restoredSamples.takeLast(120)
+
+        // Delay probes (1.7.8, item 1): same restore — a new
+        // instance of this process continues the probe list a
+        // previous one left in the file.
+        delaySamples = readDelayFile().takeLast(MAX_DELAY_SAMPLES)
 
         prevUp = live.optLong("prevUp")
         prevDown = live.optLong("prevDown")

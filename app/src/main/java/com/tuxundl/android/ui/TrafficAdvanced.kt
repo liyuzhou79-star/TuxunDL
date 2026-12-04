@@ -25,6 +25,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -43,6 +44,7 @@ import com.tuxundl.android.design.util.toBytesString
 import com.tuxundl.android.util.HourTrafficBucket
 import com.tuxundl.android.util.QualityRating
 import com.tuxundl.android.util.SavedConnection
+import com.tuxundl.android.util.TrafficSampler
 import com.tuxundl.android.util.summarizeQuality
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -57,7 +59,7 @@ import com.tuxundl.android.design.R as DesignR
  * - 24h up/down totals (from the hourly buckets) and today's connected
  *   duration;
  * - an hourly bar chart over the last 24 hours;
- * - connection quality from MainActivity's periodic delay probes of the
+ * - connection quality from the sampler's periodic delay probes of the
  *   current group (average delay, jitter, failure rate, stall count)
  *   with a simple Excellent/Stable/Unstable/Poor verdict;
  * - "save this connection": snapshot the live session into the
@@ -71,6 +73,17 @@ fun TrafficAdvancedDialog(
     onClose: () -> Unit,
 ) {
     val summary = remember(state.delaySamples) { summarizeQuality(state.delaySamples) }
+
+    // Same probe file as the fullscreen chart (1.7.8, item 1): the
+    // activity no longer probes, so load the persisted samples when
+    // this panel opens — otherwise the quality verdict would sit
+    // at "no data" forever.
+    LaunchedEffect(Unit) {
+        val loaded = TrafficSampler.readDelayHistory()
+        state.delayHistory = loaded
+        state.delaySamples = loaded.takeLast(40)
+    }
+
     val last24Up = state.hourlyBuckets.sumOf { it.up }
     val last24Down = state.hourlyBuckets.sumOf { it.down }
 
