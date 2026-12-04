@@ -28,18 +28,40 @@ fun loadCustomDns(file: File): CustomDnsSettings {
     if (!file.exists()) return CustomDnsSettings()
 
     return try {
-        val item = JSONObject(file.readText())
-
-        CustomDnsSettings(
-            enabled = item.optBoolean("enabled", false),
-            nameservers = item.optJSONArray("nameserver").toStringList(),
-            fallback = item.optJSONArray("fallback").toStringList(),
-        )
+        parseCustomDns(file.readText())
     } catch (e: Exception) {
         Log.w("Read custom DNS ${file.name} failed: $e", e)
 
         CustomDnsSettings()
     }
+}
+
+/**
+ * Strict read for the injection path (1.7.11 #13): unlike the tolerant
+ * [loadCustomDns] the settings UI keeps using, a settings file that
+ * exists but cannot be parsed is a hard failure — silently treating it
+ * as "feature off" would run the tunnel without the override the user
+ * thinks is on. Throws [IllegalStateException] with a plain-language
+ * reason the caller can show as-is.
+ */
+fun loadCustomDnsStrict(file: File): CustomDnsSettings {
+    if (!file.exists()) return CustomDnsSettings()
+
+    try {
+        return parseCustomDns(file.readText())
+    } catch (e: Exception) {
+        throw IllegalStateException("自定义 DNS 设置文件损坏，读不出来")
+    }
+}
+
+private fun parseCustomDns(text: String): CustomDnsSettings {
+    val item = JSONObject(text)
+
+    return CustomDnsSettings(
+        enabled = item.optBoolean("enabled", false),
+        nameservers = item.optJSONArray("nameserver").toStringList(),
+        fallback = item.optJSONArray("fallback").toStringList(),
+    )
 }
 
 fun saveCustomDns(file: File, settings: CustomDnsSettings) {
@@ -81,16 +103,28 @@ private val DNS_KEY_LINE = Regex("""^dns\s*:\s*(#.*)?$""")
  * section gets one appended (marked, and removed again when it ends up
  * empty). Flow-style `dns: {...}` sections are left untouched.
  *
- * Must never break profile loading: every failure is logged and the
- * original file is loaded as-is.
+ * Returns what happened (1.7.11 #13) instead of swallowing failures:
+ * [InjectResult.Failed] when the settings file is broken or the profile
+ * cannot be read/written — the caller fails the load; [InjectResult.Skipped]
+ * when the profile uses a flow-style `dns:` section the block cannot be
+ * spliced into, or when the feature is on but no address is filled in —
+ * the load goes on, and the settings page shows "未生效" from the status
+ * sidecar file this writes. [InjectResult.Applied] also covers "off" and
+ * "nothing to inject".
  */
-fun injectCustomDns(context: Context, profileDir: File) {
+fun injectCustomDns(context: Context, profileDir: File): InjectResult {
+    val result = injectDnsInner(context, profileDir)
+    recordInjectStatus(context.customDnsStatusFile(), result)
+    return result
+}
+
+private fun injectDnsInner(context: Context, profileDir: File): InjectResult {
     try {
         val configFile = profileDir.resolve("config.yaml")
 
-        if (!configFile.exists()) return
+        if (!configFile.exists()) return InjectResult.Applied
 
-        val settings = loadCustomDns(context.customDnsFile())
+        val settings = loadCustomDnsStrict(context.customDnsFile())
 
         val original = configFile.readText()
         val lines = original.split("\n")
@@ -106,8 +140,16 @@ fun injectCustomDns(context: Context, profileDir: File) {
         val nameservers = settings.nameservers.sanitized()
         val fallback = settings.fallback.sanitized()
 
+        var result: InjectResult = InjectResult.Applied
         if (settings.enabled && (nameservers.isNotEmpty() || fallback.isNotEmpty())) {
-            insertDnsBlock(lines, nameservers, fallback)
+            if (!insertDnsBlock(lines, nameservers, fallback)) {
+                result = InjectResult.Skipped("该订阅用了流式 dns 写法，自定义内容插不进去")
+            }
+        } else if (settings.enabled) {
+            // On but nothing to write: a soft skip, not a failure —
+            // the user may be mid-edit, and blocking the load over an
+            // empty list would be too heavy.
+            result = InjectResult.Skipped("已启用，但一个地址都没填")
         }
 
         val updated = lines.joinToString("\n") + "\n"
@@ -115,8 +157,18 @@ fun injectCustomDns(context: Context, profileDir: File) {
         if (updated != original) {
             configFile.writeText(updated)
         }
+
+        return result
     } catch (e: Exception) {
         Log.w("Inject custom DNS failed: $e", e)
+        // The strict loader already phrases its own failure in plain
+        // words; anything else is a profile read/write problem.
+        val reason = if (e is IllegalStateException) {
+            e.message ?: "自定义 DNS 设置文件损坏，读不出来"
+        } else {
+            "自定义 DNS 注入失败，配置文件读不出来或写不进去"
+        }
+        return InjectResult.Failed(reason)
     }
 }
 
@@ -190,14 +242,14 @@ private fun insertDnsBlock(
     lines: MutableList<String>,
     nameservers: List<String>,
     fallback: List<String>,
-) {
+): Boolean {
     var dnsIndex = lines.indexOfFirst { DNS_KEY.matches(it) }
 
     if (dnsIndex >= 0 && !DNS_KEY_LINE.matches(lines[dnsIndex])) {
         // dns: has an inline value (e.g. flow-style mapping); splicing
         // block entries into it would corrupt the file, so leave it alone.
         Log.w("Custom DNS skipped: profile uses a flow-style dns section")
-        return
+        return false
     }
 
     if (dnsIndex < 0) {
@@ -267,4 +319,5 @@ private fun insertDnsBlock(
     block += pad + CUSTOM_DNS_END
 
     lines.addAll(dnsIndex + 1, block)
+    return true
 }

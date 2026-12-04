@@ -8,7 +8,9 @@ import androidx.compose.material3.Surface
 import com.tuxundl.android.design.AppSettingsDesign
 import com.tuxundl.android.design.model.DarkMode
 import com.tuxundl.android.service.util.customDnsFile
+import com.tuxundl.android.service.util.customDnsStatusFile
 import com.tuxundl.android.service.util.loadCustomDns
+import com.tuxundl.android.service.util.loadInjectStatus
 import com.tuxundl.android.service.util.saveCustomDns
 import com.tuxundl.android.service.util.sendProfileChanged
 import com.tuxundl.android.ui.DnsSettingsScreen
@@ -37,15 +39,25 @@ class DnsSettingsActivity : BaseActivity<AppSettingsDesign>() {
     private val saveRequests = Channel<Unit>(Channel.UNLIMITED)
 
     override suspend fun main() {
-        val initial = withContext(Dispatchers.IO) {
-            loadCustomDns(customDnsFile())
+        val (initial, notEffective) = withContext(Dispatchers.IO) {
+            loadCustomDns(customDnsFile()) to
+                loadInjectStatus(customDnsStatusFile())?.reason
         }
         uiState.load(initial)
+        uiState.notEffectiveReason = notEffective
 
         while (isActive) {
             select<Unit> {
                 events.onReceive {
-
+                    if (it == Event.ProfileChanged) {
+                        // Our own save reloaded the profile; the
+                        // injection round-trip wrote a fresh status
+                        // sidecar — re-read it so the red "未生效" line
+                        // appears without leaving the page (1.7.11 #13).
+                        uiState.notEffectiveReason = withContext(Dispatchers.IO) {
+                            loadInjectStatus(customDnsStatusFile())?.reason
+                        }
+                    }
                 }
                 saveRequests.onReceive {
                     val settings = uiState.toSettings()

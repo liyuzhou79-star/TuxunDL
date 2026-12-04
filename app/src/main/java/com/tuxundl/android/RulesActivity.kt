@@ -9,7 +9,9 @@ import com.tuxundl.android.design.AppSettingsDesign
 import com.tuxundl.android.design.model.DarkMode
 import com.tuxundl.android.service.util.CustomRule
 import com.tuxundl.android.service.util.customRulesFile
+import com.tuxundl.android.service.util.customRulesStatusFile
 import com.tuxundl.android.service.util.loadCustomRules
+import com.tuxundl.android.service.util.loadInjectStatus
 import com.tuxundl.android.service.util.saveCustomRules
 import com.tuxundl.android.service.util.sendProfileChanged
 import com.tuxundl.android.ui.RulesScreen
@@ -93,6 +95,16 @@ class RulesActivity : BaseActivity<AppSettingsDesign>() {
             }
         } else {
             emptyList()
+        }
+
+        // 1.7.11 #13: the inject status sidecar (if any) rides along
+        // with the rules file, so the page can flag "未生效" in red.
+        uiState.notEffectiveReason = if (active != null) {
+            withContext(Dispatchers.IO) {
+                loadInjectStatus(customRulesStatusFile(active.uuid))?.reason
+            }
+        } else {
+            null
         }
 
         refreshGroupNames()

@@ -27,6 +27,7 @@
     <string name="rules_no_profile">No profile selected. Select a profile first, then edit its rules.</string>
     <string name="rules_empty">No custom rules yet. Tap + at the top to add one.</string>
     <string name="rules_saved">Saved. Takes effect after the proxy restarts.</string>
+    <string name="custom_rules_not_effective">Custom rules are not in effect: %1$s</string>
     <string name="rule_add">Add Rule</string>
     <string name="rule_edit">Edit Rule</string>
     <string name="rule_type">Type</string>
@@ -80,6 +81,7 @@
     <string name="dns_fallback">Fallback</string>
     <string name="dns_fallback_hint">One per line, e.g. 1.1.1.1</string>
     <string name="dns_saved">Saved. Takes effect after the proxy restarts.</string>
+    <string name="custom_dns_not_effective">Custom DNS is not in effect: %1$s</string>
     <string name="card_traffic_monitor">Traffic monitor card</string>
     <string name="traffic_monitor">Traffic Monitor</string>
     <string name="subscription">Subscription</string>
