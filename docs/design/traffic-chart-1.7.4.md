@@ -63,9 +63,16 @@
   双击或点重播图标回自动；拖动时按 5% 步进轻震。只改显示，
   不改记录数据。
 - 图例：只读说明，不可点。本次由单行 `Row` 改成 `FlowRow`
-  （`androidx.compose.foundation.layout.FlowRow`，不带 `overflow`
-  参数的重载在当前 BOM 2025.01.00 / Compose 1.7.x 已是稳定 API，
-  不用 `@OptIn`）：横向间距 14dp 不变，行间距 6dp，垂直居中对齐；
+  （`androidx.compose.foundation.layout.FlowRow`）。注意：BOM
+  2025.01.00 / Compose 1.7.x 里的 FlowRow 仍是
+  `@ExperimentalLayoutApi`，须在 `TrafficChartDialog` 上
+  `@OptIn`；且 1.7.x 的重载没有 `itemVerticalAlignment` 参数，
+  逐项用 `FlowRowScope.align(Alignment.CenterVertically)` 居中
+  （教训：1.7.4 首版照着新版官方文档写了稳定 API +
+  itemVerticalAlignment，CI 编译失败，修复轮已改成上面这种
+  1.7.x 写法；以后查 API 必须对着构建文件里定的版本，不许
+  拿最新版文档当依据）：横向间距 14dp 不变，行间距 6dp，
+  垂直居中对齐；
   8 个元素（下载圆点 + ↓、上传圆点 + ↑、差色条 + “差”、断开色条
   + “断开”）宽度不够时自动折到下一行，小屏与字体放大都不再
   挤出屏幕。顺序与颜色与原来一致。
