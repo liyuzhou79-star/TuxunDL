@@ -5,7 +5,11 @@ package com.tuxundl.windows
  *
  * Windows: the HKCU Internet Settings keys, driven through `reg.exe`
  * so the app needs no native libraries. Only ever touches the
- * current user's hive, and [disable] restores the off state on exit.
+ * current user's hive. [enable] snapshots the user's own proxy
+ * values before overwriting them, and [disable] only ever switches
+ * off a proxy this app opened — putting the user's values back
+ * exactly — so a proxy the user configured for something else is
+ * never touched.
  *
  * Linux: the GNOME system proxy (`org.gnome.system.proxy`), driven
  * through `gsettings` — the settings GNOME apps and browsers on
@@ -37,6 +41,29 @@ object SystemProxy {
     @Volatile
     private var macEnabledByUs = false
 
+    /** Set by a successful Windows [enable] in this process. */
+    @Volatile
+    private var windowsEnabledByUs = false
+
+    /**
+     * Snapshot of the user's own proxy values, taken by Windows
+     * [enable] before it overwrites them. Each entry is null when
+     * the value did not exist at all, which means "delete it on
+     * restore" rather than "write an empty string".
+     */
+    @Volatile
+    private var savedProxyEnable: String? = null
+
+    @Volatile
+    private var savedProxyServer: String? = null
+
+    @Volatile
+    private var savedProxyOverride: String? = null
+
+    /** True once a snapshot has been taken for this connection. */
+    @Volatile
+    private var proxySnapshotTaken = false
+
     /** Cached GNOME probe result; null until first checked. */
     @Volatile
     private var gnomeAvailable: Boolean? = null
@@ -64,6 +91,27 @@ object SystemProxy {
 
     fun enable(port: Int): Boolean {
         if (isWindows) {
+            // Snapshot the user's own values before overwriting
+            // them, so disable() can put them back exactly. Only
+            // snapshot once per connection: a repeated enable()
+            // must not overwrite the snapshot with our own values.
+            if (!proxySnapshotTaken) {
+                if (pointsAtAppPort(port)) {
+                    // A leftover proxy already points at our port
+                    // (a crashed run). The user's true values were
+                    // lost with that crash, so snapshot "proxy was
+                    // off" instead of mistaking the leftover for
+                    // the user's own setup.
+                    savedProxyEnable = "0"
+                    savedProxyServer = null
+                    savedProxyOverride = null
+                } else {
+                    savedProxyEnable = queryValue("ProxyEnable")
+                    savedProxyServer = queryValue("ProxyServer")
+                    savedProxyOverride = queryValue("ProxyOverride")
+                }
+                proxySnapshotTaken = true
+            }
             val server = reg(
                 "add", KEY, "/v", "ProxyServer", "/t", "REG_SZ",
                 "/d", "127.0.0.1:$port", "/f",
@@ -72,7 +120,16 @@ object SystemProxy {
                 "add", KEY, "/v", "ProxyEnable", "/t", "REG_DWORD",
                 "/d", "1", "/f",
             )
-            return server && on
+            if (!server || !on) {
+                // Half-written state: put the user's values back
+                // before reporting failure, never walk away leaving
+                // the server written but the switch off (or the
+                // reverse).
+                restoreSavedProxy()
+                return false
+            }
+            windowsEnabledByUs = true
+            return true
         }
         if (isLinux) return enableGnome(port)
         if (isMac) return enableMac(port)
@@ -81,10 +138,21 @@ object SystemProxy {
 
     fun disable(): Boolean {
         if (isWindows) {
-            return reg(
-                "add", KEY, "/v", "ProxyEnable", "/t", "REG_DWORD",
-                "/d", "0", "/f",
-            )
+            // Only switch off what is ours: enabled by this
+            // process, or a proxy still pointing at this app's
+            // port (the leftover of a crashed run). A proxy the
+            // user configured for something else is never touched;
+            // when nothing is ours the off state already holds,
+            // which counts as success.
+            val ours = windowsEnabledByUs ||
+                pointsAtAppPort(SettingsStore.mixedPort())
+            if (!ours) return true
+            val ok = restoreSavedProxy()
+            if (ok) {
+                windowsEnabledByUs = false
+                proxySnapshotTaken = false
+            }
+            return ok
         }
         if (isLinux) return disableGnome()
         if (isMac) return disableMac()
@@ -158,6 +226,61 @@ object SystemProxy {
             .start()
         process.waitFor() == 0
     }.getOrDefault(false)
+
+    /**
+     * Put the user's proxy values back from the snapshot taken by
+     * [enable]. True only when every value ends up as it was: a
+     * snapshot value is written back, a null snapshot value is
+     * deleted (it did not exist before). When there is no snapshot
+     * — a leftover cleaned up after a restart, or the "清理" button
+     * — there are no user values to restore: switch the proxy off
+     * and delete the server values, so a later manual switch-on
+     * does not send browsers to a dead port.
+     */
+    private fun restoreSavedProxy(): Boolean {
+        if (proxySnapshotTaken) {
+            var ok = true
+            ok = restoreValue("ProxyEnable", savedProxyEnable, isDword = true) && ok
+            ok = restoreValue("ProxyServer", savedProxyServer, isDword = false) && ok
+            ok = restoreValue("ProxyOverride", savedProxyOverride, isDword = false) && ok
+            return ok
+        }
+        val off = reg(
+            "add", KEY, "/v", "ProxyEnable", "/t", "REG_DWORD",
+            "/d", "0", "/f",
+        )
+        regDelete("ProxyServer")
+        regDelete("ProxyOverride")
+        return off
+    }
+
+    /** Write one snapshotted value back, or delete it when it was absent. */
+    private fun restoreValue(name: String, saved: String?, isDword: Boolean): Boolean {
+        if (saved == null) return regDelete(name)
+        // ProxyEnable is a DWORD read back as "0x1" / "0x0"; write
+        // it back normalized to "1" / "0".
+        val value = if (isDword) {
+            if (saved == "0x1" || saved == "1") "1" else "0"
+        } else {
+            saved
+        }
+        return if (isDword) {
+            reg("add", KEY, "/v", name, "/t", "REG_DWORD", "/d", value, "/f")
+        } else {
+            reg("add", KEY, "/v", name, "/t", "REG_SZ", "/d", value, "/f")
+        }
+    }
+
+    /**
+     * Delete one Internet Settings value. True when the value is
+     * gone afterwards — including when it was already absent, which
+     * is the desired end state, not a failure (`reg delete` on a
+     * missing value exits non-zero).
+     */
+    private fun regDelete(name: String): Boolean {
+        if (queryValue(name) == null) return true
+        return reg("delete", KEY, "/v", name, "/f")
+    }
 
     // ---- Linux (GNOME gsettings) ----
 

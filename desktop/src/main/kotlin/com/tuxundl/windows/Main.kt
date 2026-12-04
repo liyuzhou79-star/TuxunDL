@@ -34,6 +34,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.system.exitProcess
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -479,7 +480,13 @@ private fun HomePage() {
             !Elevation.isElevated()
         ) {
             statusNote = "TUN 需要管理员权限，正在以管理员身份重启…"
-            Elevation.relaunchElevated()
+            when (val result = Elevation.relaunchElevated()) {
+                is Elevation.RelaunchResult.Launched -> {
+                    CoreBridge.stop()
+                    exitProcess(0)
+                }
+                is Elevation.RelaunchResult.Failed -> statusNote = result.reason
+            }
             return@LaunchedEffect
         }
         busy = true
@@ -559,9 +566,19 @@ private fun HomePage() {
                         ) {
                             // TUN needs administrator rights: restart
                             // elevated; Windows shows its UAC prompt.
+                            // Only when the new instance is confirmed
+                            // up does this one stop and exit; a failed
+                            // elevation leaves the app in place with
+                            // the reason on screen.
                             statusNote = "TUN 需要管理员权限，正在以管理员身份重启…"
                             busy = false
-                            Elevation.relaunchElevated()
+                            when (val result = Elevation.relaunchElevated()) {
+                                is Elevation.RelaunchResult.Launched -> {
+                                    CoreBridge.stop()
+                                    exitProcess(0)
+                                }
+                                is Elevation.RelaunchResult.Failed -> statusNote = result.reason
+                            }
                             return@launch
                         } else {
                             val ok = CoreBridge.start(

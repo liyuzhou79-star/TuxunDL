@@ -15,16 +15,16 @@ plugins {
 // of the machine running it: Windows CI builds the Windows edition,
 // Linux CI builds the Linux edition, Mac CI builds the Mac edition.
 // Versions are independent from here on — the Windows edition is at
-// 1.6.11, Linux at 1.1.1, Mac at 1.0.1 — and each
+// 1.6.12, Linux at 1.1.2, Mac at 1.0.2 — and each
 // edition's update checker only follows its own release tags
 // (win-v* / linux-v* / mac-v*).
 val hostOsName = System.getProperty("os.name").lowercase()
 val linuxBuild = hostOsName.contains("linux")
 val macBuild = hostOsName.contains("mac")
 val editionVersion = when {
-    linuxBuild -> "1.1.1"
-    macBuild -> "1.0.1"
-    else -> "1.6.11"
+    linuxBuild -> "1.1.2"
+    macBuild -> "1.0.2"
+    else -> "1.6.12"
 }
 
 group = when {
@@ -96,97 +96,144 @@ compose.desktop {
 val mihomoVersion = "v1.19.16"
 val coreResDir = layout.projectDirectory.dir("src/main/resources/core")
 
+// Pinned SHA-256 of the four archives fetchCore downloads, so a
+// damaged or swapped file can never be packed into an installer.
+// The wintun value is the one wintun.net publishes on its download
+// page. The three mihomo values have no published checksum, so they
+// were computed from the official release assets themselves: each
+// downloaded twice from the same URLs below and byte-compared
+// (windows zip 12,041,920 B, linux gz 12,425,870 B, darwin gz
+// 10,893,114 B); the wintun download matched the published value
+// on both downloads too.
+val mihomoWindowsSha256 =
+    "dba602f921c9b39cc7ee24ccc0191a4806b03ceb1644b1c5c2a31408687fdaa2"
+val mihomoLinuxSha256 =
+    "3393345527c6628f47c295e2f1dfd182454800f964f3211f606d3aab0fdfc5a9"
+val mihomoDarwinSha256 =
+    "3cf103abd22495520979b51b9f09b8087ae56eb03722c93b9a2bbb6296f21038"
+val wintunSha256 =
+    "07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51"
+
+fun sha256Hex(file: File): String {
+    val digest = java.security.MessageDigest.getInstance("SHA-256")
+    file.inputStream().use { input ->
+        val buffer = ByteArray(8192)
+        var read: Int
+        while (input.read(buffer).also { read = it } != -1) {
+            digest.update(buffer, 0, read)
+        }
+    }
+    return digest.digest().joinToString("") { "%02x".format(it) }
+}
+
+/** Mismatched download: delete it and fail the build loudly. */
+fun requireSha256(file: File, expectedSha256: String, label: String) {
+    val actual = sha256Hex(file)
+    if (!actual.equals(expectedSha256, ignoreCase = true)) {
+        file.delete()
+        throw GradleException(
+            "$label SHA-256 mismatch (expected $expectedSha256, got $actual). " +
+                "The bad file was deleted; re-run the build to re-download.",
+        )
+    }
+}
+
 tasks.register("fetchCore") {
     val exeFile = coreResDir.file("mihomo.exe").asFile
     val dllFile = coreResDir.file("wintun.dll").asFile
     val binFile = coreResDir.file("mihomo").asFile
     if (linuxBuild || macBuild) {
         outputs.file(binFile)
-        onlyIf { !binFile.exists() }
     } else {
         outputs.files(exeFile, dllFile)
-        onlyIf { !exeFile.exists() || !dllFile.exists() }
     }
+    // No onlyIf: every build re-downloads and re-verifies from
+    // scratch, so a damaged or swapped file left in
+    // src/main/resources/core/ can never ride along into an
+    // installer. The archives are only ~12 MB each; the download
+    // costs seconds and buys a build that cannot silently pack a
+    // bad core.
     doLast {
         coreResDir.asFile.mkdirs()
+        // Clear the targets first, so a failed download cannot
+        // leave a stale file behind looking like a fresh one.
+        exeFile.delete()
+        dllFile.delete()
+        binFile.delete()
         if (macBuild) {
             // Mac ships the same single binary as Linux, but the
             // darwin build. GitHub's macos-latest runner is Apple
             // Silicon, so this is the arm64 core; Intel Macs are
             // not covered by Mac 1.0.0 (see the release notes).
-            if (!binFile.exists()) {
-                val gz = File(temporaryDir, "mihomo.gz")
-                URI(
-                    "https://github.com/MetaCubeX/mihomo/releases/download/" +
-                        "$mihomoVersion/mihomo-darwin-arm64-$mihomoVersion.gz",
-                ).toURL().openStream().use { input ->
-                    gz.outputStream().use { output -> input.copyTo(output) }
-                }
-                GZIPInputStream(gz.inputStream()).use { input ->
-                    binFile.outputStream().use { output -> input.copyTo(output) }
-                }
-                binFile.setExecutable(true)
-                check(binFile.exists() && binFile.length() > 0) {
-                    "mihomo missing after fetchCore"
-                }
+            val gz = File(temporaryDir, "mihomo.gz")
+            URI(
+                "https://github.com/MetaCubeX/mihomo/releases/download/" +
+                    "$mihomoVersion/mihomo-darwin-arm64-$mihomoVersion.gz",
+            ).toURL().openStream().use { input ->
+                gz.outputStream().use { output -> input.copyTo(output) }
+            }
+            requireSha256(gz, mihomoDarwinSha256, "mihomo darwin gz")
+            GZIPInputStream(gz.inputStream()).use { input ->
+                binFile.outputStream().use { output -> input.copyTo(output) }
+            }
+            binFile.setExecutable(true)
+            check(binFile.exists() && binFile.length() > 0) {
+                "mihomo missing after fetchCore"
             }
             return@doLast
         }
         if (linuxBuild) {
             // Linux ships a single gzipped binary; there is no
             // wintun — the kernel provides /dev/net/tun natively.
-            if (!binFile.exists()) {
-                val gz = File(temporaryDir, "mihomo.gz")
-                URI(
-                    "https://github.com/MetaCubeX/mihomo/releases/download/" +
-                        "$mihomoVersion/mihomo-linux-amd64-compatible-$mihomoVersion.gz",
-                ).toURL().openStream().use { input ->
-                    gz.outputStream().use { output -> input.copyTo(output) }
-                }
-                GZIPInputStream(gz.inputStream()).use { input ->
-                    binFile.outputStream().use { output -> input.copyTo(output) }
-                }
-                binFile.setExecutable(true)
-                check(binFile.exists() && binFile.length() > 0) {
-                    "mihomo missing after fetchCore"
-                }
+            val gz = File(temporaryDir, "mihomo.gz")
+            URI(
+                "https://github.com/MetaCubeX/mihomo/releases/download/" +
+                    "$mihomoVersion/mihomo-linux-amd64-compatible-$mihomoVersion.gz",
+            ).toURL().openStream().use { input ->
+                gz.outputStream().use { output -> input.copyTo(output) }
+            }
+            requireSha256(gz, mihomoLinuxSha256, "mihomo linux gz")
+            GZIPInputStream(gz.inputStream()).use { input ->
+                binFile.outputStream().use { output -> input.copyTo(output) }
+            }
+            binFile.setExecutable(true)
+            check(binFile.exists() && binFile.length() > 0) {
+                "mihomo missing after fetchCore"
             }
             return@doLast
         }
-        if (!exeFile.exists()) {
-            val zip = File(temporaryDir, "mihomo.zip")
-            URI(
-                "https://github.com/MetaCubeX/mihomo/releases/download/" +
-                    "$mihomoVersion/mihomo-windows-amd64-compatible-$mihomoVersion.zip",
-            ).toURL().openStream().use { input ->
-                zip.outputStream().use { output -> input.copyTo(output) }
-            }
-            copy {
-                from(zipTree(zip))
-                into(coreResDir)
-                include("*.exe")
-            }
-            // The archive holds one exe with a versioned name.
-            coreResDir.asFile.listFiles { f -> f.extension == "exe" }
-                ?.firstOrNull { it.name != "mihomo.exe" }
-                ?.renameTo(exeFile)
-            check(exeFile.exists()) { "mihomo.exe missing after fetchCore" }
+        val mihomoZip = File(temporaryDir, "mihomo.zip")
+        URI(
+            "https://github.com/MetaCubeX/mihomo/releases/download/" +
+                "$mihomoVersion/mihomo-windows-amd64-compatible-$mihomoVersion.zip",
+        ).toURL().openStream().use { input ->
+            mihomoZip.outputStream().use { output -> input.copyTo(output) }
         }
-        if (!dllFile.exists()) {
-            val zip = File(temporaryDir, "wintun.zip")
-            URI("https://www.wintun.net/builds/wintun-0.14.1.zip")
-                .toURL().openStream().use { input ->
-                    zip.outputStream().use { output -> input.copyTo(output) }
-                }
-            copy {
-                from(zipTree(zip))
-                into(coreResDir)
-                // The archive nests everything under a wintun/ folder.
-                include("wintun/bin/amd64/wintun.dll")
-                eachFile { path = name }
-            }
-            check(dllFile.exists()) { "wintun.dll missing after fetchCore" }
+        requireSha256(mihomoZip, mihomoWindowsSha256, "mihomo windows zip")
+        copy {
+            from(zipTree(mihomoZip))
+            into(coreResDir)
+            include("*.exe")
         }
+        // The archive holds one exe with a versioned name.
+        coreResDir.asFile.listFiles { f -> f.extension == "exe" }
+            ?.firstOrNull { it.name != "mihomo.exe" }
+            ?.renameTo(exeFile)
+        check(exeFile.exists()) { "mihomo.exe missing after fetchCore" }
+        val wintunZip = File(temporaryDir, "wintun.zip")
+        URI("https://www.wintun.net/builds/wintun-0.14.1.zip")
+            .toURL().openStream().use { input ->
+                wintunZip.outputStream().use { output -> input.copyTo(output) }
+            }
+        requireSha256(wintunZip, wintunSha256, "wintun zip")
+        copy {
+            from(zipTree(wintunZip))
+            into(coreResDir)
+            // The archive nests everything under a wintun/ folder.
+            include("wintun/bin/amd64/wintun.dll")
+            eachFile { path = name }
+        }
+        check(dllFile.exists()) { "wintun.dll missing after fetchCore" }
     }
 }
 
