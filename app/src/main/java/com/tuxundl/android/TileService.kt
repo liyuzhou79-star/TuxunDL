@@ -87,8 +87,6 @@ class TileService : TileService() {
             when (intent?.action) {
                 Intents.ACTION_CLASH_STARTED -> {
                     clashRunning = true
-
-                    currentProfile = ""
                 }
                 Intents.ACTION_CLASH_STOPPED, Intents.ACTION_SERVICE_RECREATED -> {
                     clashRunning = false

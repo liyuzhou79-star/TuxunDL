@@ -27,6 +27,15 @@ fun Context.sendProfileLoaded(uuid: UUID) {
     sendBroadcastSelf(intent)
 }
 
+fun Context.sendProfileLoadFailed(reason: String) {
+    sendBroadcastSelf(
+        Intent(Intents.ACTION_PROFILE_LOAD_FAILED).putExtra(
+            Intents.EXTRA_FAIL_REASON,
+            reason
+        )
+    )
+}
+
 fun Context.sendProfileUpdateCompleted(uuid: UUID) {
     val intent = Intent(Intents.ACTION_PROFILE_UPDATE_COMPLETED)
         .putExtra(Intents.EXTRA_UUID, uuid.toString())
@@ -50,6 +59,10 @@ fun Context.sendOverrideChanged() {
 
 fun Context.sendServiceRecreated() {
     sendBroadcastSelf(Intent(Intents.ACTION_SERVICE_RECREATED))
+}
+
+fun Context.sendClashStarting() {
+    sendBroadcastSelf(Intent(Intents.ACTION_CLASH_STARTING))
 }
 
 fun Context.sendClashStarted() {

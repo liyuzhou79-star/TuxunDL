@@ -13,6 +13,8 @@ import java.net.InetSocketAddress
 import java.security.SecureRandom
 
 class TunModule(private val vpn: VpnService) : Module<Unit>(vpn) {
+    override val critical: Boolean = true
+
     data class TunDevice(
         val fd: Int,
         var stack: String,
@@ -55,7 +57,7 @@ class TunModule(private val vpn: VpnService) : Module<Unit>(vpn) {
     }
 
     fun attach(device: TunDevice) {
-        Clash.startTun(
+        val started = Clash.startTun(
             fd = device.fd,
             stack = device.stack,
             gateway = device.gateway,
@@ -64,6 +66,9 @@ class TunModule(private val vpn: VpnService) : Module<Unit>(vpn) {
             markSocket = vpn::protect,
             querySocketUid = this::queryUid
         )
+
+        if (!started)
+            throw IllegalStateException("Start TUN failed")
     }
 
     suspend fun close() {

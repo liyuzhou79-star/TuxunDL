@@ -201,8 +201,22 @@ abstract class BaseActivity<D : Design<*>> : AppCompatActivity(),
         events.trySend(Event.ProfileLoaded)
     }
 
+    override fun onProfileLoadFailed(reason: String?) {
+        // A reload that failed keeps the old config running (#7); the
+        // user still needs to know this change did not take effect.
+        if (reason != null && activityStarted) {
+            launch {
+                design?.showExceptionToast(ClashException(reason))
+            }
+        }
+    }
+
     override fun onServiceRecreated() {
         events.trySend(Event.ServiceRecreated)
+    }
+
+    override fun onStarting() {
+        events.trySend(Event.ClashStarting)
     }
 
     override fun onStarted() {
@@ -257,6 +271,7 @@ abstract class BaseActivity<D : Design<*>> : AppCompatActivity(),
         ActivityStop,
         ClashStop,
         ClashStart,
+        ClashStarting,
         ProfileLoaded,
         ProfileChanged,
         ProfileUpdateCompleted,

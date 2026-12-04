@@ -13,9 +13,10 @@ import com.tuxundl.android.service.clash.clashRuntime
 import com.tuxundl.android.service.clash.module.*
 import com.tuxundl.android.service.model.AccessControlMode
 import com.tuxundl.android.service.store.ServiceStore
-import com.tuxundl.android.service.util.cancelAndJoinBlocking
+import com.tuxundl.android.service.util.cancelServiceJobs
 import com.tuxundl.android.service.util.parseCIDR
 import com.tuxundl.android.service.util.sendClashStarted
+import com.tuxundl.android.service.util.sendClashStarting
 import com.tuxundl.android.service.util.sendClashStopped
 import kotlinx.coroutines.*
 import kotlinx.coroutines.selects.select
@@ -25,6 +26,14 @@ class TunService : VpnService(), CoroutineScope by CoroutineScope(Dispatchers.De
         get() = this
 
     private var reason: String? = null
+
+    // #1/#2: only the instance that won the run owns the shared state.
+    // A rejected second instance must not stop the TUN, clear the flag,
+    // or send "stopped" in onDestroy.
+    private var ownsService = false
+
+    // #8: "started" is sent once, on the first successful config load.
+    private var startedBroadcastSent = false
 
     private val runtime = clashRuntime {
         val store = ServiceStore(self)
@@ -51,10 +60,27 @@ class TunService : VpnService(), CoroutineScope by CoroutineScope(Dispatchers.De
                     close.onEvent {
                         true
                     }
-                    config.onEvent {
-                        reason = it.message
+                    config.onEvent { event ->
+                        when (event) {
+                            is ConfigurationModule.ConfigEvent.LoadFailed -> {
+                                reason = event.message
 
-                        true
+                                true
+                            }
+                            ConfigurationModule.ConfigEvent.Loaded -> {
+                                // #8: the service is only "started" once
+                                // the config has loaded. This loop is only
+                                // entered after tun.open() succeeded, so
+                                // at this point the TUN is established too.
+                                if (!startedBroadcastSent) {
+                                    startedBroadcastSent = true
+
+                                    self.sendClashStarted()
+                                }
+
+                                false
+                            }
+                        }
                     }
                     network.onEvent { n ->
                         if (Build.VERSION.SDK_INT in 22..28) @TargetApi(22) {
@@ -70,7 +96,10 @@ class TunService : VpnService(), CoroutineScope by CoroutineScope(Dispatchers.De
         } catch (e: Exception) {
             Log.e("Create clash runtime: ${e.message}", e)
 
-            reason = e.message
+            // A cancellation carrying a cause (e.g. a critical module
+            // failing, or TUN start failing) reports the cause, not
+            // the generic message.
+            reason = e.cause?.message ?: e.message
         } finally {
             withContext(NonCancellable) {
                 tun.close()
@@ -86,6 +115,7 @@ class TunService : VpnService(), CoroutineScope by CoroutineScope(Dispatchers.De
         if (StatusProvider.serviceRunning)
             return stopSelf()
 
+        ownsService = true
         StatusProvider.serviceRunning = true
 
         StaticNotificationModule.createNotificationChannel(this)
@@ -95,21 +125,30 @@ class TunService : VpnService(), CoroutineScope by CoroutineScope(Dispatchers.De
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        sendClashStarted()
+        // #8: only "starting" here — "started" waits for the first
+        // config load (see the runtime loop). A second startService
+        // call after startup must not drag the UI back to "starting".
+        if (ownsService && !startedBroadcastSent)
+            sendClashStarting()
 
         return super.onStartCommand(intent, flags, startId)
     }
 
     override fun onDestroy() {
-        TunModule.requestStop()
+        if (ownsService) {
+            TunModule.requestStop()
 
-        StatusProvider.serviceRunning = false
+            StatusProvider.serviceRunning = false
 
-        sendClashStopped(reason)
+            sendClashStopped(reason)
 
-        cancelAndJoinBlocking()
+            // #4: cancel only, never join on the main thread.
+            cancelServiceJobs()
 
-        Log.i("TunService destroyed: ${reason ?: "successfully"}")
+            Log.i("TunService destroyed: ${reason ?: "successfully"}")
+        } else {
+            Log.d("TunService destroyed without ownership, skipping cleanup")
+        }
 
         super.onDestroy()
     }

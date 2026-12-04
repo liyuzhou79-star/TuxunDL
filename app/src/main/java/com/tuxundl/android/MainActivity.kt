@@ -160,7 +160,14 @@ class MainActivity : BaseActivity<MainDesign>() {
             select<Unit> {
                 events.onReceive {
                     when (it) {
+                        Event.ClashStarting -> {
+                            // #8: the service is loading the config
+                            // (and, for VPN mode, building the TUN) —
+                            // show "connecting" until ClashStart lands.
+                            uiState.clashStarting = true
+                        }
                         Event.ClashStart -> {
+                            uiState.clashStarting = false
                             uiStore.runningSince = System.currentTimeMillis()
                             com.tuxundl.android.util.Haptics.buzz(
                                 this@MainActivity,
@@ -172,6 +179,7 @@ class MainActivity : BaseActivity<MainDesign>() {
                             TuxunWidgetProvider.requestUpdate(this@MainActivity)
                         }
                         Event.ClashStop -> {
+                            uiState.clashStarting = false
                             uiStore.runningSince = 0L
                             com.tuxundl.android.util.Haptics.buzz(
                                 this@MainActivity,

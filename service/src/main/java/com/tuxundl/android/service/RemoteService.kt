@@ -6,7 +6,7 @@ import com.tuxundl.android.service.remote.IClashManager
 import com.tuxundl.android.service.remote.IRemoteService
 import com.tuxundl.android.service.remote.IProfileManager
 import com.tuxundl.android.service.remote.wrap
-import com.tuxundl.android.service.util.cancelAndJoinBlocking
+import com.tuxundl.android.service.util.cancelServiceJobs
 
 class RemoteService : BaseService(), IRemoteService {
     private val binder = this.wrap()
@@ -28,8 +28,8 @@ class RemoteService : BaseService(), IRemoteService {
     override fun onDestroy() {
         super.onDestroy()
 
-        clash?.cancelAndJoinBlocking()
-        profile?.cancelAndJoinBlocking()
+        clash?.cancelServiceJobs()
+        profile?.cancelServiceJobs()
     }
 
     override fun onBind(intent: Intent?): IBinder {

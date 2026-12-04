@@ -11,13 +11,31 @@ import com.tuxundl.android.service.store.ServiceStore
 import com.tuxundl.android.service.util.importedDir
 import com.tuxundl.android.service.util.injectCustomDns
 import com.tuxundl.android.service.util.injectCustomRules
+import com.tuxundl.android.service.util.sendProfileLoadFailed
 import com.tuxundl.android.service.util.sendProfileLoaded
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.*
 
-class ConfigurationModule(service: Service) : Module<ConfigurationModule.LoadException>(service) {
-    data class LoadException(val message: String)
+class ConfigurationModule(service: Service) : Module<ConfigurationModule.ConfigEvent>(service) {
+    /**
+     * Configuration load outcome, consumed by the service runtime loop.
+     *
+     * [Loaded] is sent on every successful load (first and reloads); the
+     * loop sends the "started" broadcast only on the first one (#8).
+     * [LoadFailed] is only sent when the FIRST load fails — the service
+     * then stops with the reason. A reload failure never produces an
+     * event: the old config keeps running and the user is told via the
+     * load-failed broadcast instead (#7).
+     */
+    sealed interface ConfigEvent {
+        data object Loaded : ConfigEvent
+        data class LoadFailed(val message: String) : ConfigEvent
+    }
+
+    override val critical: Boolean = true
 
     private val store = ServiceStore(service)
     private val reload = Channel<Unit>(Channel.CONFLATED)
@@ -52,8 +70,6 @@ class ConfigurationModule(service: Service) : Module<ConfigurationModule.LoadExc
                 if (current == loaded && changed != null && changed != loaded)
                     continue
 
-                loaded = current
-
                 val active = ImportedDao().queryByUUID(current)
                     ?: throw NullPointerException("No profile selected")
 
@@ -69,7 +85,16 @@ class ConfigurationModule(service: Service) : Module<ConfigurationModule.LoadExc
                 // applied right after the rules, still before Clash.load.
                 injectCustomDns(service, profileDir)
 
-                Clash.load(profileDir).await()
+                // No timeout before: a lost Go callback hung the load
+                // forever. 30 seconds, then this counts as a load
+                // failure like any other (#7).
+                withTimeoutOrNull(LOAD_TIMEOUT_MS) { Clash.load(profileDir).await() }
+                    ?: throw IllegalStateException("Profile load timed out after 30 seconds")
+
+                // Only a successful load counts: on a reload failure
+                // [loaded] must stay on the old config so the next
+                // change retries instead of skipping it (#7).
+                loaded = current
 
                 val remove = SelectionDao().querySelections(active.uuid)
                     .filterNot { Clash.patchSelector(it.proxy, it.selected) }
@@ -82,9 +107,30 @@ class ConfigurationModule(service: Service) : Module<ConfigurationModule.LoadExc
                 service.sendProfileLoaded(current)
 
                 Log.d("Profile ${active.name} loaded")
+
+                enqueueEvent(ConfigEvent.Loaded)
+            } catch (e: CancellationException) {
+                // Genuine cancellation (service stopping) is not a load
+                // failure and must propagate.
+                throw e
             } catch (e: Exception) {
-                return enqueueEvent(LoadException(e.message ?: "Unknown"))
+                if (loaded == null) {
+                    // First load failed: nothing to fall back to, the
+                    // service stops and the reason reaches the user.
+                    return enqueueEvent(ConfigEvent.LoadFailed(e.message ?: "Unknown"))
+                }
+
+                // Reload failed: keep the old config running, tell the
+                // user this change did not take effect, and wait for the
+                // next change instead of killing the service (#7).
+                Log.e("Profile reload failed, keeping previous config: ${e.message}", e)
+
+                service.sendProfileLoadFailed(e.message ?: "Unknown")
             }
         }
+    }
+
+    companion object {
+        private const val LOAD_TIMEOUT_MS = 30_000L
     }
 }

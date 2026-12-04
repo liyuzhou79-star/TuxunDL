@@ -13,12 +13,14 @@ import java.util.*
 class Broadcasts(private val context: Application) {
     interface Observer {
         fun onServiceRecreated()
+        fun onStarting()
         fun onStarted()
         fun onStopped(cause: String?)
         fun onProfileChanged()
         fun onProfileUpdateCompleted(uuid: UUID?)
         fun onProfileUpdateFailed(uuid: UUID?, reason: String?)
         fun onProfileLoaded()
+        fun onProfileLoadFailed(reason: String?)
     }
 
     var clashRunning: Boolean = false
@@ -36,6 +38,13 @@ class Broadcasts(private val context: Application) {
 
                     receivers.forEach {
                         it.onServiceRecreated()
+                    }
+                }
+                Intents.ACTION_CLASH_STARTING -> {
+                    // Starting, not started: the tunnel is not usable
+                    // yet, so clashRunning stays false (#8).
+                    receivers.forEach {
+                        it.onStarting()
                     }
                 }
                 Intents.ACTION_CLASH_STARTED -> {
@@ -72,6 +81,11 @@ class Broadcasts(private val context: Application) {
                         it.onProfileLoaded()
                     }
                 }
+                Intents.ACTION_PROFILE_LOAD_FAILED -> {
+                    receivers.forEach {
+                        it.onProfileLoadFailed(intent.getStringExtra(Intents.EXTRA_FAIL_REASON))
+                    }
+                }
             }
         }
     }
@@ -91,12 +105,14 @@ class Broadcasts(private val context: Application) {
         try {
             context.registerReceiverCompat(broadcastReceiver, IntentFilter().apply {
                 addAction(Intents.ACTION_SERVICE_RECREATED)
+                addAction(Intents.ACTION_CLASH_STARTING)
                 addAction(Intents.ACTION_CLASH_STARTED)
                 addAction(Intents.ACTION_CLASH_STOPPED)
                 addAction(Intents.ACTION_PROFILE_CHANGED)
                 addAction(Intents.ACTION_PROFILE_UPDATE_COMPLETED)
                 addAction(Intents.ACTION_PROFILE_UPDATE_FAILED)
                 addAction(Intents.ACTION_PROFILE_LOADED)
+                addAction(Intents.ACTION_PROFILE_LOAD_FAILED)
             })
 
             clashRunning = StatusClient(context).currentProfile() != null

@@ -72,8 +72,8 @@ object Clash {
         dns: String,
         markSocket: (Int) -> Boolean,
         querySocketUid: (protocol: Int, source: InetSocketAddress, target: InetSocketAddress) -> Int
-    ) {
-        Bridge.nativeStartTun(fd, stack, gateway, portal, dns, object : TunInterface {
+    ): Boolean {
+        return Bridge.nativeStartTun(fd, stack, gateway, portal, dns, object : TunInterface {
             override fun markSocket(fd: Int) {
                 markSocket(fd)
             }
@@ -85,7 +85,7 @@ object Clash {
                     parseInetSocketAddress(target)
                 )
             }
-        })
+        }) == 0
     }
 
     fun stopTun() {
