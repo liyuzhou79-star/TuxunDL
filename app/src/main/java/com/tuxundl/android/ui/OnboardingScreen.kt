@@ -8,7 +8,6 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,16 +21,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -45,86 +46,127 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.luminance
-
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.tuxundl.android.R
-import com.tuxundl.android.design.model.ThemePalette
 import com.tuxundl.android.design.store.UiStore
-import com.tuxundl.android.ui.theme.darkSchemeOf
-import com.tuxundl.android.ui.theme.lightSchemeOf
-
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.tuxundl.android.design.R as DesignR
 
 /**
- * First-run onboarding (1.3.0), shown by MainActivity only for
- * genuinely fresh installs: users who already accepted the disclaimer
- * on an older version count as completed and never see this.
+ * First-run onboarding (1.3.0, simplified in 1.7.6), shown by
+ * MainActivity only for genuinely fresh installs: users who already
+ * accepted the disclaimer on an older version count as completed
+ * and never see this.
  *
- * Steps: 1 language, 2 disclaimer & terms, 3 add a subscription URL,
- * 4 theme palette + haptics tuning, 5 done. Pages slide horizontally
- * with a spring and fade, the progress dots morph (the active one
- * stretches into a pill), and each step's elements stagger in.
+ * Steps (1.7.6): 1 language, 2 disclaimer & terms, 3 add a
+ * subscription URL, 4 free-vs-paid explainer. Pages slide
+ * horizontally with a spring and fade, the progress dots morph (the
+ * active one stretches into a pill), and each step's elements
+ * stagger in. The theme step and the done page were cut in 1.7.6
+ * (theme lives in Settings now; "Start using" sits on the paid
+ * page instead).
  *
- * Every choice persists to [UiStore] the moment it is made: palette
- * picks recompose the host theme live via [onPaletteSelected],
- * haptics picks buzz a preview at the picked strength, and the
+ * Every choice persists to [UiStore] the moment it is made: the
  * language pick is applied by the host when the flow finishes (it
- * recreates into the main screen in the new language).
+ * recreates into the main screen in the new language). The two
+ * completion flags, though, are written only once, together, by
+ * [UiStore.finishOnboarding] — a single synchronous commit — so
+ * killing the app the instant after "Start using" / "Skip" can no
+ * longer lose them (the 1.7.5 bug: two async apply() writes).
  */
 @Composable
 fun OnboardingScreen(
     store: UiStore,
-    onPaletteSelected: (ThemePalette) -> Unit,
     onAddSubscription: suspend (url: String, name: String) -> Boolean,
-    onImportScan: () -> Unit,
-    onImportAlbum: () -> Unit,
-    onImportFile: () -> Unit,
-    importOutcome: Int,
-    importNonce: Int,
     onFinish: () -> Unit,
 ) {
     val style = animStyle()
     var page by remember { mutableStateOf(0) }
     var disclaimerRead by remember { mutableStateOf(false) }
-    val pageCount = 5
+    var showPaywall by remember { mutableStateOf(false) }
+    var finishing by remember { mutableStateOf(false) }
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    val saveFailedText = stringResource(R.string.onboarding_save_failed)
+    val pageCount = 4
 
-    Scaffold { padding ->
+    // Every road into the main screen runs through here (design card
+    // §4): walk-through, top skip, and "skip for now" all write the
+    // same two flags in one synchronous commit. Only when commit()
+    // reports success does the host move on; on failure we retry
+    // once, then stay on the page with a prompt — never enter the
+    // main screen with unwritten flags.
+    fun finish() {
+        if (finishing) return
+        finishing = true
+        scope.launch {
+            var ok = withContext(Dispatchers.IO) { store.finishOnboarding() }
+            if (!ok) ok = withContext(Dispatchers.IO) { store.finishOnboarding() }
+            finishing = false
+            if (ok) {
+                onFinish()
+            } else {
+                snackbarHostState.showSnackbar(saveFailedText)
+            }
+        }
+    }
+
+    Scaffold(snackbarHost = { SnackbarHost(snackbarHostState) }) { padding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
                 .padding(horizontal = 24.dp, vertical = 16.dp),
         ) {
-            // Morphing progress dots.
+            // Morphing progress dots, with a top "Skip" text entry on
+            // every page except the disclaimer (a legal gate: it has
+            // no skip road). The spacer keeps the dots centred on the
+            // disclaimer page where the button is hidden.
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                repeat(pageCount) { index ->
-                    val dotWidth by animateDpAsState(
-                        targetValue = if (index == page) 24.dp else 8.dp,
-                        animationSpec = tuxunSizeSpec(style),
-                        label = "onboardingDot",
-                    )
-                    Box(
-                        modifier = Modifier
-                            .padding(horizontal = 3.dp)
-                            .height(8.dp)
-                            .width(dotWidth)
-                            .clip(RoundedCornerShape(percent = 50))
-                            .background(
-                                if (index == page) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.outlineVariant
-                                },
-                            ),
-                    )
+                Box(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Row(horizontalArrangement = Arrangement.Center) {
+                        repeat(pageCount) { index ->
+                            val dotWidth by animateDpAsState(
+                                targetValue = if (index == page) 24.dp else 8.dp,
+                                animationSpec = tuxunSizeSpec(style),
+                                label = "onboardingDot",
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .padding(horizontal = 3.dp)
+                                    .height(8.dp)
+                                    .width(dotWidth)
+                                    .clip(RoundedCornerShape(percent = 50))
+                                    .background(
+                                        if (index == page) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.outlineVariant
+                                        },
+                                    ),
+                            )
+                        }
+                    }
+                }
+                if (page != 1) {
+                    TextButton(
+                        onClick = { finish() },
+                        enabled = !finishing,
+                    ) {
+                        Text(text = stringResource(R.string.onboarding_skip_top))
+                    }
+                } else {
+                    Spacer(modifier = Modifier.width(64.dp))
                 }
             }
 
@@ -153,18 +195,9 @@ fun OnboardingScreen(
                     )
                     2 -> SubscriptionStep(
                         onAddSubscription = onAddSubscription,
-                        onImportScan = onImportScan,
-                        onImportAlbum = onImportAlbum,
-                        onImportFile = onImportFile,
-                        importOutcome = importOutcome,
-                        importNonce = importNonce,
                         onAdded = { page = 3 },
                     )
-                    3 -> ThemeStep(
-                        store = store,
-                        onPaletteSelected = onPaletteSelected,
-                    )
-                    else -> DoneStep()
+                    else -> PaidStep(onLearnMore = { showPaywall = true })
                 }
             }
 
@@ -177,7 +210,10 @@ fun OnboardingScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (page in 1..3) {
-                    TextButton(onClick = { page-- }) {
+                    TextButton(
+                        onClick = { page-- },
+                        enabled = !finishing,
+                    ) {
                         Text(text = stringResource(R.string.onboarding_back))
                     }
                 }
@@ -192,18 +228,44 @@ fun OnboardingScreen(
                     ) {
                         Text(text = stringResource(R.string.onboarding_agree_continue))
                     }
-                    2 -> TextButton(onClick = { page = 3 }) {
+                    2 -> OutlinedButton(
+                        onClick = { finish() },
+                        enabled = !finishing,
+                    ) {
+                        if (finishing) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                        }
                         Text(text = stringResource(R.string.onboarding_skip))
                     }
-                    3 -> Button(onClick = { page = 4 }) {
-                        Text(text = stringResource(R.string.onboarding_next))
-                    }
-                    else -> Button(onClick = onFinish) {
+                    else -> Button(
+                        onClick = { finish() },
+                        enabled = !finishing,
+                    ) {
+                        if (finishing) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                        }
                         Text(text = stringResource(R.string.onboarding_start))
                     }
                 }
             }
         }
+    }
+
+    // "Learn more" opens the full paywall (1.7.5); coming back from
+    // it stays on this page, ready for "Start using".
+    if (showPaywall) {
+        PaywallDialog(
+            onClose = { showPaywall = false },
+            onUnlocked = { showPaywall = false },
+        )
     }
 }
 
@@ -334,11 +396,6 @@ private enum class AddState { Idle, Adding, Added, Failed }
 @Composable
 private fun SubscriptionStep(
     onAddSubscription: suspend (url: String, name: String) -> Boolean,
-    onImportScan: () -> Unit,
-    onImportAlbum: () -> Unit,
-    onImportFile: () -> Unit,
-    importOutcome: Int,
-    importNonce: Int,
     onAdded: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -346,21 +403,6 @@ private fun SubscriptionStep(
     var name by remember { mutableStateOf("") }
     var addState by remember { mutableStateOf(AddState.Idle) }
     val defaultName = stringResource(DesignR.string.new_profile)
-
-    // Import launchers (scan / album / file) live in MainActivity;
-    // their outcome lands here as (nonce, outcome): 1 added,
-    // 2 failed, 3 cancelled back to idle.
-    LaunchedEffect(importNonce) {
-        if (importNonce <= 0) return@LaunchedEffect
-        when (importOutcome) {
-            1 -> {
-                addState = AddState.Added
-                onAdded()
-            }
-            2 -> addState = AddState.Failed
-            else -> if (addState == AddState.Adding) addState = AddState.Idle
-        }
-    }
 
     Column(
         modifier = Modifier
@@ -442,172 +484,71 @@ private fun SubscriptionStep(
                 }
                 else -> Unit
             }
-
-            // The same three import ways the profiles page offers
-            // (1.4.0): scan a QR code, pick an album image, pick a
-            // file. The launchers live in MainActivity; the outcome
-            // comes back through the import signal above.
-            Spacer(modifier = Modifier.height(20.dp))
-            Text(
-                text = stringResource(R.string.onboarding_import_or),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            ImportActionsRow(
-                onScan = {
-                    addState = AddState.Adding
-                    onImportScan()
-                },
-                onAlbum = {
-                    addState = AddState.Adding
-                    onImportAlbum()
-                },
-                onFile = {
-                    addState = AddState.Adding
-                    onImportFile()
-                },
-                enabled = addState != AddState.Adding && addState != AddState.Added,
-                modifier = Modifier.fillMaxWidth(),
-            )
         }
     }
 }
 
-/** Step 4: preset theme palette + haptics switch and strength. */
+/**
+ * Step 4: free-vs-paid explainer (1.7.6, design card §3). Only a
+ * one-line summary and a "Learn more" door into the full paywall —
+ * no QR code, no order code, no redeem box lives on this page.
+ */
 @Composable
-private fun ThemeStep(
-    store: UiStore,
-    onPaletteSelected: (ThemePalette) -> Unit,
-) {
-    var palette by remember { mutableStateOf(store.themePalette) }
-    var customSeed by remember { mutableStateOf(store.customThemeColor) }
-    val darkTheme =
-        MaterialTheme.colorScheme.background.luminance() < 0.5f
-
-    fun selectPalette(value: ThemePalette) {
-        palette = value
-        customSeed = 0
-        store.customThemeColor = 0
-        onPaletteSelected(value)
-    }
-
+private fun PaidStep(onLearnMore: () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState()),
     ) {
         StepTitle(
-            title = stringResource(R.string.onboarding_theme_title),
-            subtitle = stringResource(R.string.onboarding_theme_subtitle),
+            title = stringResource(R.string.onboarding_paid_title),
+            subtitle = stringResource(R.string.onboarding_paid_subtitle),
             staggerIndex = 0,
         )
-        Spacer(modifier = Modifier.height(16.dp))
-
-        Column(modifier = Modifier.tuxunStagger(1)) {
-            listOf(
-                ThemePalette.Default to R.string.theme_default,
-                ThemePalette.Blue to R.string.theme_blue,
-                ThemePalette.Sakura to R.string.theme_sakura,
-                ThemePalette.Mono to R.string.theme_mono,
-            ).forEach { (value, nameRes) ->
-                PalettePickRow(
-                    name = stringResource(nameRes),
-                    palette = value,
-                    darkTheme = darkTheme,
-                    selected = palette == value && customSeed == 0,
-                    onClick = { selectPalette(value) },
-                )
-            }
-        }
-
         Spacer(modifier = Modifier.height(20.dp))
 
-        // Shared tuning block (1.4.0): switch, four presets and the
-        // custom amplitude slider — the same one settings shows.
-        Column(modifier = Modifier.tuxunStagger(2)) {
-            HapticsTuning(store = store)
-        }
-    }
-}
-
-/** One preset-palette row: colour dot, name, radio. */
-@Composable
-private fun PalettePickRow(
-    name: String,
-    palette: ThemePalette,
-    darkTheme: Boolean,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    val scheme = if (darkTheme) darkSchemeOf(palette) else lightSchemeOf(palette)
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .clickable { onClick() }
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(28.dp)
-                .clip(CircleShape)
-                .background(scheme.primary)
-                .border(
-                    width = 1.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant,
-                    shape = CircleShape,
-                ),
-        )
-        Spacer(modifier = Modifier.width(16.dp))
-        Text(
-            text = name,
-            style = MaterialTheme.typography.bodyLarge,
-            modifier = Modifier.weight(1f),
-        )
-        RadioButton(selected = selected, onClick = onClick)
-    }
-}
-
-/** Step 5: a short welcome and the way in. */
-@Composable
-private fun DoneStep() {
-    Column(
-        modifier = Modifier.fillMaxSize(),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(96.dp)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.primaryContainer)
-                .tuxunStagger(0),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                painter = painterResource(DesignR.drawable.ic_outline_check_circle),
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(52.dp),
+        Column(modifier = Modifier.tuxunStagger(1)) {
+            PaidRow(
+                icon = DesignR.drawable.ic_outline_check_circle,
+                text = stringResource(R.string.onboarding_paid_free),
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            PaidRow(
+                icon = DesignR.drawable.ic_baseline_vpn_lock,
+                text = stringResource(R.string.onboarding_paid_buyout),
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            PaidRow(
+                icon = DesignR.drawable.ic_baseline_schedule,
+                text = stringResource(R.string.onboarding_paid_trial),
+            )
+            Spacer(modifier = Modifier.height(20.dp))
+            OutlinedButton(
+                onClick = onLearnMore,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(text = stringResource(R.string.onboarding_paid_learn_more))
+            }
+            Spacer(modifier = Modifier.height(16.dp))
+            Text(
+                text = stringResource(R.string.onboarding_paid_footnote),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        Spacer(modifier = Modifier.height(24.dp))
-        Text(
-            text = stringResource(R.string.onboarding_done_title),
-            style = MaterialTheme.typography.headlineMedium,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.tuxunStagger(1),
+    }
+}
+
+@Composable
+private fun PaidRow(icon: Int, text: String) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(
+            painter = painterResource(icon),
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(20.dp),
         )
-        Spacer(modifier = Modifier.height(8.dp))
-        Text(
-            text = stringResource(R.string.onboarding_done_body),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.tuxunStagger(2),
-        )
+        Spacer(modifier = Modifier.width(12.dp))
+        Text(text = text, style = MaterialTheme.typography.bodyLarge)
     }
 }
