@@ -3,6 +3,7 @@ package com.tuxundl.android.service.document
 import android.content.Context
 import android.provider.DocumentsContract
 import com.tuxundl.android.service.R
+import com.tuxundl.android.service.data.AgeKeyStore
 import com.tuxundl.android.service.data.ImportedDao
 import com.tuxundl.android.service.data.Pending
 import com.tuxundl.android.service.data.PendingDao
@@ -135,7 +136,11 @@ class Picker(private val context: Context) {
                 imported.source,
                 imported.interval,
                 0,0,0,0,
-                ageSecretKey = imported.ageSecretKey
+                // #21: on supported devices the same UUID's key
+                // already lives in the encrypted store, so nothing is
+                // copied; on API 21/22 the key stays in the Room
+                // column, so the old copy is kept.
+                ageSecretKey = if (AgeKeyStore.isSupported()) null else imported.ageSecretKey
             )
         )
 

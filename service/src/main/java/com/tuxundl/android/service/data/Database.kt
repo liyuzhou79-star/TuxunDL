@@ -12,7 +12,7 @@ import java.lang.ref.SoftReference
 import androidx.room.Database as DB
 
 @DB(
-    version = 2,
+    version = 3,
     entities = [Imported::class, Pending::class, Selection::class],
     exportSchema = false,
 )
@@ -42,6 +42,15 @@ abstract class Database : RoomDatabase() {
         init {
             Global.launch(Dispatchers.IO) {
                 LEGACY_MIGRATION(Global.application)
+
+                // #21: move Age keys from the Room columns into the
+                // encrypted store, once, after Room is open. This is
+                // the single choke point: it fires in whatever process
+                // first touches the database (service, profile worker,
+                // document provider), so the move cannot be skipped by
+                // entering through a path that never builds a
+                // ProfileManager.
+                AgeKeyMigration.run(Global.application)
             }
         }
     }

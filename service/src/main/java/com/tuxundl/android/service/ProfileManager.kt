@@ -1,6 +1,8 @@
 package com.tuxundl.android.service
 
 import android.content.Context
+import com.tuxundl.android.common.log.Log
+import com.tuxundl.android.service.data.AgeKeyStore
 import com.tuxundl.android.service.data.Database
 import com.tuxundl.android.service.data.ImportedDao
 import com.tuxundl.android.service.data.Pending
@@ -35,6 +37,18 @@ class ProfileManager(private val context: Context) : IProfileManager,
 
     override suspend fun create(type: Profile.Type, name: String, source: String, ageSecretKey: String?): UUID {
         val uuid = generateProfileUUID()
+
+        // #21: the key lives in the encrypted store, not the Room row.
+        // Store it first: a failed write throws before anything is
+        // persisted, so a subscription is never created with its key
+        // silently lost. Skipped when there is no key, so a Keystore
+        // hiccup can never block creating a keyless subscription. On
+        // API 21/22 the key stays in the Room column (the design
+        // card's stated boundary).
+        if (AgeKeyStore.isSupported() && !ageSecretKey.isNullOrBlank()) {
+            AgeKeyStore.put(context, uuid, ageSecretKey)
+        }
+
         val pending = Pending(
             uuid = uuid,
             name = name,
@@ -45,7 +59,7 @@ class ProfileManager(private val context: Context) : IProfileManager,
             total = 0,
             download = 0,
             expire = 0,
-            ageSecretKey = ageSecretKey,
+            ageSecretKey = if (AgeKeyStore.isSupported()) null else ageSecretKey,
         )
 
         PendingDao().insert(pending)
@@ -78,17 +92,44 @@ class ProfileManager(private val context: Context) : IProfileManager,
             total = imported.total,
             download = imported.download,
             expire = imported.expire,
-            ageSecretKey = imported.ageSecretKey
+            // #21: new UUID, so the key needs its own encrypted-store
+            // entry copied from the old UUID below; the Room column
+            // only carries it on API 21/22.
+            ageSecretKey = if (AgeKeyStore.isSupported()) null else imported.ageSecretKey
         )
 
         cloneImportedFiles(uuid, newUUID)
 
         PendingDao().insert(pending)
 
+        if (AgeKeyStore.isSupported()) {
+            try {
+                AgeKeyStore.get(context, uuid)?.let { AgeKeyStore.put(context, newUUID, it) }
+            } catch (e: Exception) {
+                // Best-effort: the original keeps its key; the clone
+                // can have one re-entered on its edit page.
+                Log.w("Clone Age key failed for $newUUID: ${e.message}")
+            }
+        }
+
         return newUUID
     }
 
     override suspend fun patch(uuid: UUID, name: String, source: String, interval: Long, ageSecretKey: String?) {
+        // #21: the Room column no longer carries the key (null on
+        // supported devices); the encrypted store is written first.
+        // A failed store write only logs — the Room row must still be
+        // updated (name/source/interval), and the old key stays in
+        // the store for the next save to retry. A null key means the
+        // user cleared it, so the store entry is deleted.
+        if (AgeKeyStore.isSupported()) {
+            try {
+                AgeKeyStore.put(context, uuid, ageSecretKey)
+            } catch (e: Exception) {
+                Log.w("Save Age key failed for $uuid: ${e.message}")
+            }
+        }
+
         val pending = PendingDao().queryByUUID(uuid)
 
         if (pending == null) {
@@ -108,7 +149,7 @@ class ProfileManager(private val context: Context) : IProfileManager,
                     total = 0,
                     download = 0,
                     expire = 0,
-                    ageSecretKey = ageSecretKey,
+                    ageSecretKey = if (AgeKeyStore.isSupported()) null else ageSecretKey,
                 )
             )
         } else {
@@ -120,7 +161,7 @@ class ProfileManager(private val context: Context) : IProfileManager,
                 total = 0,
                 download = 0,
                 expire = 0,
-                ageSecretKey = ageSecretKey,
+                ageSecretKey = if (AgeKeyStore.isSupported()) null else ageSecretKey,
             )
 
             PendingDao().update(newPending)
@@ -203,7 +244,11 @@ class ProfileManager(private val context: Context) : IProfileManager,
             updatedAt = resolveUpdatedAt(uuid),
             imported = imported != null,
             pending = pending != null,
-            ageSecretKey = if (pending != null) pending.ageSecretKey else imported?.ageSecretKey,
+            ageSecretKey = AgeKeyStore.get(context, uuid)
+                // Room fallback: pre-migration value on API 23+ (the
+                // move runs async after Room opens), and the permanent
+                // home of the key on API 21/22.
+                ?: if (pending != null) pending.ageSecretKey else imported?.ageSecretKey,
         )
     }
 

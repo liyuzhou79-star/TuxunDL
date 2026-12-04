@@ -17,6 +17,7 @@ dependencies {
     implementation(libs.androidx.core)
     implementation(libs.androidx.room.runtime)
     implementation(libs.androidx.room.ktx)
+    implementation(libs.androidx.security.crypto)
     implementation(libs.kaidl.runtime)
     implementation(libs.rikkax.multiprocess)
 }

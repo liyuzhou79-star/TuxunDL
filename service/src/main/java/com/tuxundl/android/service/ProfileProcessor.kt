@@ -5,6 +5,7 @@ import android.net.Uri
 import com.tuxundl.android.common.log.Log
 import com.tuxundl.android.core.Clash
 import com.tuxundl.android.core.model.FetchStatus
+import com.tuxundl.android.service.data.AgeKeyStore
 import com.tuxundl.android.service.data.Imported
 import com.tuxundl.android.service.data.ImportedDao
 import com.tuxundl.android.service.data.Pending
@@ -45,7 +46,14 @@ object ProfileProcessor {
                     pending
                 }
 
-                Clash.setAgeSecretKey(snapshot.ageSecretKey?.takeIf { it.isNotBlank() })
+                // #21: snapshot is a raw Pending row — its ageSecretKey
+                // column is NULL after migration, so the key must be
+                // read from the encrypted store by UUID. The Room
+                // value is only the pre-migration / API 21-22 fallback.
+                Clash.setAgeSecretKey(
+                    (AgeKeyStore.get(context, snapshot.uuid) ?: snapshot.ageSecretKey)
+                        ?.takeIf { it.isNotBlank() }
+                )
 
                 val force = snapshot.type != Profile.Type.File
                 val subscriptionInfo = fetchProfile(context, snapshot.source, force, callback)
@@ -70,7 +78,10 @@ object ProfileProcessor {
                             subscriptionInfo?.subTotal ?: 0,
                             subscriptionInfo?.subExpire ?: 0,
                             old?.createdAt ?: System.currentTimeMillis(),
-                            ageSecretKey = snapshot.ageSecretKey
+                            // #21: the key stays in the encrypted store
+                            // under this UUID; the Room column only
+                            // carries it on API 21/22.
+                            ageSecretKey = if (AgeKeyStore.isSupported()) null else snapshot.ageSecretKey
                         )
                         if (old != null) {
                             ImportedDao().update(new)
@@ -105,7 +116,13 @@ object ProfileProcessor {
                     imported
                 }
 
-                Clash.setAgeSecretKey(snapshot.ageSecretKey?.takeIf { it.isNotBlank() })
+                // #21: same as apply() — the snapshot's Room column is
+                // NULL after migration; read the encrypted store by
+                // UUID, with the Room value as fallback.
+                Clash.setAgeSecretKey(
+                    (AgeKeyStore.get(context, snapshot.uuid) ?: snapshot.ageSecretKey)
+                        ?.takeIf { it.isNotBlank() }
+                )
 
                 val subscriptionInfo = fetchProfile(context, snapshot.source, true, callback)
 
@@ -167,6 +184,10 @@ object ProfileProcessor {
                 ImportedDao().remove(uuid)
                 PendingDao().remove(uuid)
 
+                // #21: no orphan keys — the subscription is gone, so
+                // its encrypted-store entry goes with it.
+                AgeKeyStore.remove(context, uuid)
+
                 val pending = context.pendingDir.resolve(uuid.toString())
                 val imported = context.importedDir.resolve(uuid.toString())
 
@@ -211,7 +232,10 @@ object ProfileProcessor {
             source.isEmpty() && type != Profile.Type.File -> throw IllegalArgumentException("Invalid url")
 
             source.isNotEmpty() && scheme != "https" && scheme != "http" && scheme != "content" -> throw IllegalArgumentException(
-                "Unsupported url $source"
+                // #12: never put the full subscription URL (it may
+                // carry a token) into an exception message — the
+                // scheme name alone is enough to diagnose this.
+                "Unsupported url scheme: $scheme"
             )
 
             interval != 0L && TimeUnit.MILLISECONDS.toMinutes(interval) < 15 -> throw IllegalArgumentException("Invalid interval")

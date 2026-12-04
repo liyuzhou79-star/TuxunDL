@@ -15,6 +15,7 @@ material = "1.6.1"
 serialization = "1.3.3"
 kaidl = "1.15"
 room = "2.4.2"
+security-crypto = "1.1.0-alpha06"
 multiprocess = "1.0.0"
 quickie = "1.11.0"
 mlkit-barcode = "17.3.0"
@@ -44,6 +45,7 @@ androidx-viewpager = { module = "androidx.viewpager2:viewpager2", version.ref = 
 androidx-room-compiler = { module = "androidx.room:room-compiler", version.ref = "room" }
 androidx-room-runtime = { module = "androidx.room:room-runtime", version.ref = "room" }
 androidx-room-ktx = { module = "androidx.room:room-ktx", version.ref = "room" }
+androidx-security-crypto = { module = "androidx.security:security-crypto", version.ref = "security-crypto" }
 google-material = { module = "com.google.android.material:material", version.ref = "material" }
 kaidl-compiler = { module = "com.github.kr328.kaidl:kaidl", version.ref = "kaidl" }
 kaidl-runtime = { module = "com.github.kr328.kaidl:kaidl-runtime", version.ref = "kaidl" }
