@@ -29,6 +29,14 @@ golang {
             tags.set(listOf("foss","with_gvisor","cmfa"))
             srcDir.set(file("src/foss/golang"))
         }
+        // Same foss Go sources for the free flavor (1.7.5); same
+        // rule as TV above — without this, the plugin creates no
+        // externalGolangBuildFree* tasks and the CMake wiring
+        // below fails for every free variant.
+        create("free") {
+            tags.set(listOf("foss","with_gvisor","cmfa"))
+            srcDir.set(file("src/foss/golang"))
+        }
         all {
             fileName.set("libclash.so")
             packageName.set("cfa/native")
