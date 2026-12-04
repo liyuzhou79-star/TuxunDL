@@ -2,7 +2,7 @@
 
 每個版本的詳細說明與下載見 [Releases](https://github.com/liyuzhou79-star/TuxunDL/releases)。所有版本都同時發布標準版（arm64）與老機型版（armeabi-v7a），同版本號、同一發布頁。自 Windows 版起，每個發布頁都同時附上 Android 與 Windows 兩個平台的最新安裝包。
 
-## 1.7.6 — 首次引導精簡＋付費牆重做＋免費使用者條＋VIP 改包名（待發布）
+## 1.7.6 — 首次引導精簡＋付費牆重做＋免費使用者條＋VIP 改包名（已發布）
 - 首次引導 5 步變 4 步：選語言 → 免責聲明 → 添加訂閱 → 免費與付費說明；主題步移回設定頁、完成頁併進付費說明頁；免責聲明正文由 4 段壓到 2 段（四個要點一個不少，小屏上一屏基本放下，滾動到底才解鎖的門檻保留）；訂閱步只留貼上連結，三種匯入入口回訂閱頁再用，「暫時跳過」升級為與主按鈕並排的次按鈕；付費說明頁只講三句話（免費每月 800GiB、買斷 120 TCPay 幣、試用 365 天），「了解一下」開完整付費牆，引導頁不放二維碼與訂單碼
 - 順帶修了一個引導 bug：以前訂閱頁點「暫時跳過」後立刻劃掉進程，下次啟動會重進引導（兩個完成標誌是兩次獨立的異步 apply()，搶在落盤前被殺就丟了，數據都在）；現在三條進主界面的路（走完、頂欄跳過、訂閱頁跳過）統一走 `UiStore.finishOnboarding()`，一次 `edit(commit = true)` 同步寫兩個標誌，成功才進主界面，失敗重試一次、仍失敗留引導頁出提示
 - 付費牆重做（表現層，門禁／訂單／試用邏輯一行不動）：內容分三張 M3 Card（說明／下載／付款，`surfaceContainerLow`＋圖示＋配色），頂欄下加分隔線；底部獨立 Surface 按鈕欄＋顯式 `navigationBarsPadding()`（1.7.5 只用 `safeDrawingPadding()`，Flyme 手勢導航下按鈕會被蓋住一半），三按鈕各 `weight(1f)`、單行省略，關閉 TextButton／試用 FilledTonalButton（主推）／跳轉 OutlinedButton；付款區固定在 C 卡（通道未通保持降級紅字、不編假碼，二維碼放 `surfaceContainerHighest` 圓角底板）；試用第二框抽成共用的 `TrialClaimedDialog`
