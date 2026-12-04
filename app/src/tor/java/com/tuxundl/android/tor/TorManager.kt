@@ -61,6 +61,15 @@ object TorManager {
     private val autoChain = listOf(Mode.SNOWFLAKE, Mode.OBFS4, Mode.MEEK)
     private const val STALL_TIMEOUT_MS = 45_000L
 
+    /**
+     * Total budget for one manual-mode attempt, counted from the
+     * attempt's start (1.7.9 #16): a manual attempt that has not
+     * connected after this long is stopped instead of hanging
+     * forever. 智能 mode is untouched — it already swaps attempts
+     * on every stall, so its total time is bounded on its own.
+     */
+    private const val TOTAL_TIMEOUT_MS = 120_000L
+
     /** One relay of the current circuit; lat/lon null when unlocated. */
     data class Hop(val place: String, val lat: Double?, val lon: Double?)
 
@@ -302,6 +311,12 @@ object TorManager {
             var lastProgressAt = System.currentTimeMillis()
             var stallDiagnosed = false
             var attemptDead = false
+            // 1.7.9 #16: total budget for this manual attempt,
+            // counted from the attempt's start — not from the last
+            // progress, which a slowly crawling bootstrap would
+            // keep refreshing forever.
+            val attemptStartedAt = System.currentTimeMillis()
+            var timedOut = false
             while (sid == sessionId && _state.value.running) {
                 Thread.sleep(500)
                 val snapshot = _state.value
@@ -322,6 +337,13 @@ object TorManager {
                     // the exit test.
                     refreshCircuit()
                     return
+                }
+                // 1.7.9 #16: manual mode only, checked after the
+                // success branch so an attempt that connects right
+                // on the boundary does not count as timed out.
+                if (!auto && System.currentTimeMillis() - attemptStartedAt > TOTAL_TIMEOUT_MS) {
+                    timedOut = true
+                    break
                 }
                 if (snapshot.bootstrap > lastBootstrap) {
                     lastBootstrap = snapshot.bootstrap
@@ -375,8 +397,23 @@ object TorManager {
                 stopTransports()
                 return
             } else {
-                // Manual mode: the tor process died on its own.
-                if (attemptDead) {
+                // Manual mode: the attempt ended without
+                // connecting. teardownAttempt() above already shut
+                // the tor process down; here only the final state
+                // is written — no second shutdown.
+                if (timedOut) {
+                    // 1.7.9 #16: 120 秒都没连通，自己停掉这次尝试。
+                    appendLog("[超时] 手动模式 120 秒未连通，已停止尝试")
+                    _state.update {
+                        it.copy(
+                            running = false,
+                            bootstrap = -1,
+                            status = "Tor 没连上：120 秒都没连通，已停下。换个模式或网桥再试试"
+                        )
+                    }
+                    stopTransports()
+                } else if (attemptDead) {
+                    // The tor process died on its own.
                     _state.update {
                         it.copy(running = false, status = "Tor 进程已退出，连接中断")
                     }
