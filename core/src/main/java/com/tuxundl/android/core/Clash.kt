@@ -1,5 +1,6 @@
 package com.tuxundl.android.core
 
+import com.tuxundl.android.common.log.Log
 import com.tuxundl.android.core.bridge.*
 import com.tuxundl.android.core.model.*
 import com.tuxundl.android.core.util.parseInetSocketAddress
@@ -13,6 +14,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 import java.net.InetSocketAddress
+import java.util.concurrent.atomic.AtomicInteger
 
 object Clash {
     enum class OverrideSlot {
@@ -23,6 +25,8 @@ object Clash {
         ignoreUnknownKeys = true
         encodeDefaults = false
     }
+
+    class LogSubscription(val handle: Long, val channel: ReceiveChannel<LogMessage>)
 
     fun reset() {
         Bridge.nativeReset()
@@ -225,14 +229,41 @@ object Clash {
         )
     }
 
-    fun subscribeLogcat(): ReceiveChannel<LogMessage> {
-        return Channel<LogMessage>(32).apply {
-            Bridge.nativeSubscribeLogcat(object : LogcatInterface {
-                override fun received(jsonPayload: String) {
-                    trySend(Json.decodeFromString(LogMessage.serializer(), jsonPayload))
+    fun subscribeLogcat(): LogSubscription {
+        // #6: counts dropped messages for this subscription only; the
+        // single subscriber goroutine calls received() sequentially,
+        // but an atomic keeps the count safe regardless.
+        val dropped = AtomicInteger(0)
+        val channel = Channel<LogMessage>(32)
+
+        // #6: the handle identifies this subscription in Go's
+        // registry; the callback object itself cannot — JNI hands
+        // native calls a fresh local ref, never the global ref stored
+        // at subscribe time.
+        val handle = Bridge.nativeSubscribeLogcat(object : LogcatInterface {
+            override fun received(jsonPayload: String) {
+                val result = channel.trySend(Json.decodeFromString(LogMessage.serializer(), jsonPayload))
+
+                // #6: a full channel used to drop messages silently.
+                // Count every drop, log the first and every 100th —
+                // never throw here: a failed send must not kill the
+                // subscription (a throw reaches JNI and Go treats it
+                // as "subscriber closed").
+                if (result.isFailure) {
+                    val count = dropped.incrementAndGet()
+
+                    if (count == 1 || count % 100 == 0) {
+                        Log.w("Logcat channel full, dropped $count messages")
+                    }
                 }
-            })
-        }
+            }
+        })
+
+        return LogSubscription(handle, channel)
+    }
+
+    fun unsubscribeLogcat(handle: Long) {
+        Bridge.nativeUnsubscribeLogcat(handle)
     }
 
     fun setAgeSecretKey(key: String?) {

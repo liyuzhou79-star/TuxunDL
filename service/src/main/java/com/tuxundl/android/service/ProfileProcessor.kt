@@ -94,6 +94,20 @@ object ProfileProcessor {
                         context.pendingDir.resolve(snapshot.uuid.toString()).deleteRecursively()
 
                         context.sendProfileChanged(snapshot.uuid)
+                    } else {
+                        // #10: the pending row changed mid-save
+                        // (ProfileManager.patch() writes PendingDao with
+                        // no lock while apply() holds no lock during
+                        // fetchProfile). Fail loudly instead of silently
+                        // dropping the save: PropertiesActivity's
+                        // verifyAndCommit catch shows this in a snackbar,
+                        // and Backup's restore counts it as failed.
+                        // Note: kaidl rewrites any server-side exception
+                        // as IllegalArgumentException across Binder, but
+                        // the message arrives verbatim, and both call
+                        // sites only use e.message — so the wording here
+                        // is what the user sees.
+                        throw IllegalStateException("保存被并发修改打断，请重试")
                     }
                 }
             }

@@ -11,13 +11,14 @@ import com.tuxundl.android.service.remote.ILogObserver
 import com.tuxundl.android.service.store.ServiceStore
 import com.tuxundl.android.service.util.sendOverrideChanged
 import kotlinx.coroutines.*
-import kotlinx.coroutines.channels.ReceiveChannel
 import java.io.File
 
 class ClashManager(private val context: Context) : IClashManager,
     CoroutineScope by CoroutineScope(Dispatchers.IO) {
     private val store = ServiceStore(context)
-    private var logReceiver: ReceiveChannel<LogMessage>? = null
+    // #6: the live log subscription (handle + channel). Only one is
+    // ever held: replacing it first unsubscribes the old one in Go.
+    private var logSubscription: Clash.LogSubscription? = null
 
     init {
         launch { torEgressWatchdog() }
@@ -122,18 +123,26 @@ class ClashManager(private val context: Context) : IClashManager,
 
     override fun setLogObserver(observer: ILogObserver?) {
         synchronized(this) {
-            logReceiver?.apply {
-                cancel()
+            // #6: unsubscribe in Go FIRST, then cancel the channel —
+            // the other way round, the goroutine could still call
+            // received() into a cancelled channel. Unsubscribing an
+            // already-gone subscription is a no-op in Go.
+            logSubscription?.let {
+                Clash.unsubscribeLogcat(it.handle)
+
+                it.channel.cancel()
+
+                logSubscription = null
 
                 Clash.forceGc()
             }
 
             if (observer != null) {
-                logReceiver = Clash.subscribeLogcat().also { c ->
+                logSubscription = Clash.subscribeLogcat().also { sub ->
                     launch {
                         try {
                             while (isActive) {
-                                observer.newItem(c.receive())
+                                observer.newItem(sub.channel.receive())
                             }
                         } catch (e: CancellationException) {
                             // intended behavior
@@ -142,7 +151,7 @@ class ClashManager(private val context: Context) : IClashManager,
                             Log.w("UI crashed", e)
                         } finally {
                             withContext(NonCancellable) {
-                                c.cancel()
+                                sub.channel.cancel()
 
                                 Clash.forceGc()
                             }

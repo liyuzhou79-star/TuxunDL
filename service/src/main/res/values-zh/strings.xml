@@ -7,6 +7,8 @@
     <string name="running">正在运行</string>
     <string name="format_update_complete">更新 %s 成功</string>
     <string name="format_update_failure">"更新 %1$s: %2$s "</string>
+    <string name="format_update_failure_retry">更新 %1$s 失败：%2$s，将于 %3$s 再试一次（第 %4$d 次补试，共 2 次）</string>
+    <string name="format_update_failure_final">更新 %1$s 失败：%2$s，已补试 2 次，下次定时更新 %3$s</string>
     <string name="clash_meta_for_android">TuxunDL</string>
     <string name="profiles_and_providers">配置文件和外部资源</string>
     <string name="configuration_yaml">配置文件.yaml</string>

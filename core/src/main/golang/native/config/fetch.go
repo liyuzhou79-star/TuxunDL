@@ -186,6 +186,13 @@ func FetchAndValid(
 		return err
 	}
 
+	// #11: collect provider fetch failures instead of discarding them
+	// (the old `_, _ = fetch(url, ps)` reported success even when a
+	// provider was missing). Every provider actually fetched here is
+	// a critical one — remote URL set, local file missing — so any
+	// single failure fails this whole update.
+	var failed []string
+
 	forEachProviders(rawCfg, func(index int, total int, name string, provider map[string]any, prefix string) {
 		bytes, _ := json.Marshal(&Status{
 			Action:      "FetchProviders",
@@ -235,8 +242,23 @@ func FetchAndValid(
 			}
 		}
 
-		_, _ = fetch(url, ps)
+		if _, err := fetch(url, ps); err != nil {
+			// #11: record the provider name (and its kind) and keep
+			// fetching the rest; the error text must never contain the
+			// URL (it may carry a token, #12).
+			kind := "节点"
+			if prefix == RULES {
+				kind = "规则"
+			}
+			failed = append(failed, name+"（"+kind+"）")
+		}
 	})
+
+	// #11: any fetched provider failing fails this update — do not
+	// go on to Verifying / Parse and report success.
+	if len(failed) > 0 {
+		return fmt.Errorf("provider 拉取失败：%s", strings.Join(failed, "、"))
+	}
 
 	bytes, _ := json.Marshal(&Status{
 		Action:      "Verifying",
