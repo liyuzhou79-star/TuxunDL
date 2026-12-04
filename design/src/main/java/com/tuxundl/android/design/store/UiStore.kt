@@ -229,10 +229,13 @@ class UiStore(context: Context) {
      * must not enter the main screen on false.
      */
     fun finishOnboarding(): Boolean {
-        return preferences.edit(commit = true) {
-            putBoolean("onboarding_completed", true)
-            putBoolean("disclaimer_accepted", true)
-        }
+        // NOTE: SharedPreferences.edit(commit = true) { ... } returns
+        // Unit, not Boolean — do not use it here; the synchronous
+        // commit() result is the whole point of this function.
+        val editor = preferences.edit()
+        editor.putBoolean("onboarding_completed", true)
+        editor.putBoolean("disclaimer_accepted", true)
+        return editor.commit()
     }
 
     var showTrafficMonitorCard: Boolean by store.boolean(
