@@ -232,10 +232,11 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                             val index = it.index
 
                             if (index in names.indices) {
+                                val groupName = names[index]
                                 launch {
                                     val group = reloadLock.withPermit {
                                         withClash {
-                                            queryProxyGroup(names[index], uiStore.proxySort)
+                                            queryProxyGroup(groupName, uiStore.proxySort)
                                         }
                                     }
 
@@ -286,8 +287,8 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                                     // over subgroups, which are only
                                     // picked when a group holds
                                     // nothing else.
-                                    if (names[index] in pendingPickFastest) {
-                                        pendingPickFastest.remove(names[index])
+                                    if (groupName in pendingPickFastest) {
+                                        pendingPickFastest.remove(groupName)
 
                                         val loaded =
                                             uiState.groups.getOrNull(index)
@@ -344,8 +345,9 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                             }
                         }
                         is ProxyDesign.Request.Select -> {
+                            val groupName = names.getOrNull(it.index) ?: return@onReceive
                             withClash {
-                                patchSelector(names[it.index], it.name)
+                                patchSelector(groupName, it.name)
                             }
 
                             uiState.groups.getOrNull(it.index)?.now = it.name
@@ -358,6 +360,7 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                         }
                         is ProxyDesign.Request.UrlTest -> {
                             val index = it.index
+                            val groupName = names.getOrNull(index) ?: return@onReceive
 
                             // Mark every node of the group as testing so
                             // rows show "testing" instead of stale delays
@@ -372,7 +375,7 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                             launch {
                                 withClash {
                                     healthCheck(
-                                        names[index],
+                                        groupName,
                                         TestSource.effectiveUrl(uiStore.testSourceUrl),
                                     )
                                 }

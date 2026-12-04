@@ -13,6 +13,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.core.content.getSystemService
 import com.tuxundl.android.design.AccessControlDesign
+import com.tuxundl.android.design.R as DesignR
 import com.tuxundl.android.design.model.AppInfo
 import com.tuxundl.android.design.model.DarkMode
 import com.tuxundl.android.design.util.toAppInfo
@@ -27,6 +28,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 
@@ -133,11 +135,20 @@ class AccessControlActivity : BaseActivity<AccessControlDesign>() {
                             val data = clipboard?.primaryClip
 
                             if (data != null && data.itemCount > 0) {
-                                val packages = data.getItemAt(0).text.split("\n").toSet()
-                                val all = uiState.apps.map(AppInfo::packageName).intersect(packages)
+                                val text = data.getItemAt(0).text
+                                if (text == null) {
+                                    launch {
+                                        uiState.snackbarHostState.showSnackbar(
+                                            getString(DesignR.string.clipboard_no_text),
+                                        )
+                                    }
+                                } else {
+                                    val packages = text.split("\n").toSet()
+                                    val all = uiState.apps.map(AppInfo::packageName).intersect(packages)
 
-                                selected.clear()
-                                selected.addAll(all)
+                                    selected.clear()
+                                    selected.addAll(all)
+                                }
                             }
 
                             uiState.selectionTick++
