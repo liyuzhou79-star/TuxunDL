@@ -17,6 +17,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -128,6 +129,7 @@ private val PoorText = Color(0xFFF9A825)
  * yellow top edge. The summary strip totals the selected window:
  * average delay, total traffic, drop count.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TrafficChartDialog(
     state: MainUiState,
@@ -254,35 +256,54 @@ fun TrafficChartDialog(
                     // (1.7.4, audit #123): the eight items wrap onto a
                     // second line on narrow screens / large fonts
                     // instead of the last one being pushed off-screen.
+                    // 1.7.x note: FlowRow is still @ExperimentalLayoutApi
+                    // here (opt-in above) and this version has no
+                    // itemVerticalAlignment parameter, so each item
+                    // centers itself with FlowRowScope.align.
                     FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
-                        itemVerticalAlignment = Alignment.CenterVertically,
                     ) {
-                        LegendDot(color = MaterialTheme.colorScheme.primary)
+                        LegendDot(
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.align(Alignment.CenterVertically),
+                        )
                         Text(
                             text = "↓",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.align(Alignment.CenterVertically),
                         )
-                        LegendDot(color = MaterialTheme.colorScheme.tertiary)
+                        LegendDot(
+                            color = MaterialTheme.colorScheme.tertiary,
+                            modifier = Modifier.align(Alignment.CenterVertically),
+                        )
                         Text(
                             text = "↑",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.align(Alignment.CenterVertically),
                         )
-                        LegendBar(color = PoorFill)
+                        LegendBar(
+                            color = PoorFill,
+                            modifier = Modifier.align(Alignment.CenterVertically),
+                        )
                         Text(
                             text = stringResource(R.string.traffic_legend_poor),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.align(Alignment.CenterVertically),
                         )
-                        LegendBar(color = OutageRed)
+                        LegendBar(
+                            color = OutageRed,
+                            modifier = Modifier.align(Alignment.CenterVertically),
+                        )
                         Text(
                             text = stringResource(R.string.traffic_legend_outage),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.align(Alignment.CenterVertically),
                         )
                     }
 
@@ -508,9 +529,9 @@ private fun ChartEmptyState(text: String, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun LegendDot(color: Color) {
+private fun LegendDot(color: Color, modifier: Modifier = Modifier) {
     Box(
-        modifier = Modifier
+        modifier = modifier
             .size(9.dp)
             .clip(CircleShape)
             .background(color),
@@ -518,9 +539,9 @@ private fun LegendDot(color: Color) {
 }
 
 @Composable
-private fun LegendBar(color: Color) {
+private fun LegendBar(color: Color, modifier: Modifier = Modifier) {
     Box(
-        modifier = Modifier
+        modifier = modifier
             .width(14.dp)
             .height(4.dp)
             .clip(RoundedCornerShape(2.dp))
