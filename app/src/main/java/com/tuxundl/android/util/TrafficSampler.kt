@@ -159,6 +159,14 @@ object TrafficSampler {
     lateinit var monthlyStore: MonthlyTrafficStore
         private set
 
+    /**
+     * True once init() has created the monthly store (1.7.6). UI code
+     * must ask here instead of `TrafficSampler::monthlyStore
+     * .isInitialized` — the private setter makes the backing field
+     * inaccessible from outside this object.
+     */
+    fun isMonthlyStoreReady(): Boolean = ::monthlyStore.isInitialized
+
     private var started = false
     private lateinit var app: Application
     private lateinit var uiStore: UiStore

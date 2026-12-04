@@ -172,7 +172,7 @@ private fun formatDay(millis: Long): String =
 /** Fresh monthly totals from the shared file (UI process only reads). */
 private fun readMonthly(): MonthlyTraffic {
     return try {
-        if (!TrafficSampler::monthlyStore.isInitialized) {
+        if (!TrafficSampler.isMonthlyStoreReady()) {
             MonthlyTraffic("", 0L, 0L)
         } else {
             synchronized(TrafficSampler.monthlyStore) {
