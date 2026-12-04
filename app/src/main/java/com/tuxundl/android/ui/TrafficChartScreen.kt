@@ -117,6 +117,12 @@ private val OutageRed = Color(0xFFEF5350)
 private val OkGreen = Color(0xFF43A047)
 private val PoorText = Color(0xFFF9A825)
 
+/** Stall dot blue (1.7.8, item 5): set apart from the download purple. */
+private val StallBlue = Color(0xFF1E88E5)
+
+/** Unstable orange (1.7.8, item 6): the advanced panel's Unstable colour. */
+private val UnstableOrange = Color(0xFFEF6C00)
+
 /**
  * Fullscreen traffic overview + connection analysis (1.4.0).
  *
@@ -153,10 +159,14 @@ fun TrafficChartDialog(
     // the activity no longer probes, so read the persisted probes
     // back when the chart opens — otherwise the in-memory list
     // would stay empty and every moment would read "no data".
+    // Stall instants ride the same load (1.7.8, item 5): the sampler
+    // persists them, the UI process only reads them.
+    var stallTimes by remember { mutableStateOf<List<Long>>(emptyList()) }
     LaunchedEffect(Unit) {
         val loaded = TrafficSampler.readDelayHistory()
         state.delayHistory = loaded
         state.delaySamples = loaded.takeLast(40)
+        stallTimes = TrafficSampler.readStallTimes()
     }
 
     // Viewport: in follow mode the right edge tracks the newest data;
@@ -316,6 +326,28 @@ fun TrafficChartDialog(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.align(Alignment.CenterVertically),
                         )
+                        // 1.7.8, items 5 + 6: stall dot and unstable
+                        // bar, in that order after the outage item.
+                        LegendDot(
+                            color = StallBlue,
+                            modifier = Modifier.align(Alignment.CenterVertically),
+                        )
+                        Text(
+                            text = stringResource(R.string.traffic_legend_stall),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.align(Alignment.CenterVertically),
+                        )
+                        LegendBar(
+                            color = UnstableOrange,
+                            modifier = Modifier.align(Alignment.CenterVertically),
+                        )
+                        Text(
+                            text = stringResource(R.string.traffic_legend_unstable),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.align(Alignment.CenterVertically),
+                        )
                     }
 
                     if (points.isEmpty()) {
@@ -337,6 +369,7 @@ fun TrafficChartDialog(
                             points = points,
                             segments = segments,
                             disconnectTimes = state.disconnectTimes,
+                            stallTimes = stallTimes,
                             viewStart = viewStart,
                             viewSpanMs = viewSpanMs,
                             selected = selected,
@@ -431,6 +464,7 @@ fun TrafficChartDialog(
                                     point = point,
                                     probes = probes,
                                     segments = segments,
+                                    stallTimes = stallTimes,
                                 )
                             }
                         }
@@ -741,6 +775,7 @@ private fun SelectionInfo(
     point: TrafficPoint,
     probes: List<com.tuxundl.android.util.DelaySample>,
     segments: List<HealthSegment>,
+    stallTimes: List<Long> = emptyList(),
 ) {
     val center = point.startMillis + point.windowMillis / 2
     val timeFormat = remember { SimpleDateFormat("HH:mm:ss", Locale.US) }
@@ -751,13 +786,20 @@ private fun SelectionInfo(
         ConnectionState.Ok -> OkGreen
         ConnectionState.Poor -> PoorText
         ConnectionState.Outage -> OutageRed
+        ConnectionState.Unstable -> UnstableOrange
         ConnectionState.NoData -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     val statusText = when (stateAt) {
         ConnectionState.Ok -> stringResource(R.string.traffic_status_ok)
         ConnectionState.Poor -> stringResource(R.string.traffic_status_poor)
         ConnectionState.Outage -> stringResource(R.string.traffic_status_outage)
+        ConnectionState.Unstable -> stringResource(R.string.traffic_legend_unstable)
         ConnectionState.NoData -> stringResource(R.string.traffic_status_nodata)
+    }
+    // 1.7.8, item 5: a stall within 10 s either side of the pinned
+    // moment earns a small extra tag on the card.
+    val hasStallNearby = remember(center, stallTimes) {
+        stallTimes.any { kotlin.math.abs(it - center) <= 10_000L }
     }
 
     Column(
@@ -811,6 +853,17 @@ private fun SelectionInfo(
                 color = MaterialTheme.colorScheme.tertiary,
             )
         }
+        if (hasStallNearby) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                LegendDot(color = StallBlue)
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = stringResource(R.string.traffic_legend_stall),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = StallBlue,
+                )
+            }
+        }
     }
 }
 
@@ -836,6 +889,7 @@ private fun InteractiveChart(
     points: List<TrafficPoint>,
     segments: List<HealthSegment>,
     disconnectTimes: List<Long>,
+    stallTimes: List<Long> = emptyList(),
     viewStart: Long,
     viewSpanMs: Long,
     selected: TrafficPoint?,
@@ -1120,6 +1174,29 @@ private fun InteractiveChart(
             )
         }
 
+        // Unstable stretches (1.7.8, item 6): same treatment as poor,
+        // in the advanced panel's Unstable orange.
+        for (segment in segments) {
+            if (segment.kind != HealthKind.Unstable) continue
+            if (segment.endMillis <= viewStart || segment.startMillis >= viewStart + viewSpanMs) {
+                continue
+            }
+            val x0 = x(segment.startMillis).coerceIn(0f, size.width)
+            val x1 = x(segment.endMillis).coerceIn(0f, size.width)
+            if (x1 <= x0) continue
+            drawRect(
+                color = UnstableOrange.copy(alpha = 0.13f),
+                topLeft = Offset(x0, 0f),
+                size = androidx.compose.ui.geometry.Size(x1 - x0, size.height),
+            )
+            drawLine(
+                color = UnstableOrange.copy(alpha = 0.6f),
+                start = Offset(x0, 2.dp.toPx()),
+                end = Offset(x1, 2.dp.toPx()),
+                strokeWidth = 2.dp.toPx(),
+            )
+        }
+
         // Outages: a solid red line where the connection dropped.
         for (segment in segments) {
             if (segment.kind != HealthKind.Outage) continue
@@ -1160,6 +1237,34 @@ private fun InteractiveChart(
 
         clipRect(right = size.width * sweep.value) {
             drawHistoryRuns(visible, viewStart, viewSpanMs, displayMax, downColor, upColor)
+        }
+
+        // Stall dots (1.7.8, item 5): one per stall instant, on the
+        // baseline, drawn like the crosshair dots — white ring 4dp,
+        // blue core 3dp. Density-adaptive: stalls sharing one 3px
+        // column collapse into a single dot, so zooming out thins
+        // them instead of smearing. The radius is a fixed 3dp and
+        // never scales with the zoom.
+        val stallXs = stallTimes
+            .filter { it in viewStart..(viewStart + viewSpanMs) }
+            .map { x(it) }
+            .filter { it in 0f..size.width }
+            .sorted()
+        var lastDrawnPx = Float.NEGATIVE_INFINITY
+        val stallBaselineY = size.height - 4.dp.toPx()
+        for (px in stallXs) {
+            if (px - lastDrawnPx < 3f) continue
+            lastDrawnPx = px
+            drawCircle(
+                color = Color.White,
+                radius = 4.dp.toPx(),
+                center = Offset(px, stallBaselineY),
+            )
+            drawCircle(
+                color = StallBlue,
+                radius = 3.dp.toPx(),
+                center = Offset(px, stallBaselineY),
+            )
         }
 
         // Crosshair on the pinned moment.

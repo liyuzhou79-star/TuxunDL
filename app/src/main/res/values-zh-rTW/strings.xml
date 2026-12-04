@@ -246,6 +246,8 @@
     <string name="traffic_summary_traffic">總流量</string>
     <string name="traffic_legend_poor">連接不佳</string>
     <string name="traffic_legend_outage">斷線</string>
+    <string name="traffic_legend_stall">卡頓</string>
+    <string name="traffic_legend_unstable">不穩定</string>
     <string name="profile_add_import">導入</string>
     <string name="import_action_scan">掃碼</string>
     <string name="import_action_album">相冊</string>

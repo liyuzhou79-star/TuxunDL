@@ -260,6 +260,8 @@
     <string name="traffic_summary_traffic">总流量</string>
     <string name="traffic_legend_poor">连接不佳</string>
     <string name="traffic_legend_outage">断线</string>
+    <string name="traffic_legend_stall">卡顿</string>
+    <string name="traffic_legend_unstable">不稳定</string>
     <string name="profile_add_import">导入</string>
     <string name="import_action_scan">扫码</string>
     <string name="import_action_album">相册</string>
