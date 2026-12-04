@@ -45,8 +45,19 @@ fun CoroutineScope.clashRuntime(block: suspend ClashRuntimeScope.() -> Unit): Cl
                                 CoroutineExceptionHandler { _, e ->
                                     Log.e("ClashRuntime: uncaught module error: ${e.message}", e)
 
-                                    if (e is CriticalModuleException)
-                                        runtimeJob.cancel(e)
+                                    if (e is CriticalModuleException) {
+                                        // Job.cancel only takes a
+                                        // CancellationException as the cause,
+                                        // so carry the critical failure's
+                                        // message in one: the service loop
+                                        // reports it as the stop reason.
+                                        runtimeJob.cancel(
+                                            CancellationException(
+                                                "Critical module ${e.moduleName} failed: " +
+                                                    "${e.cause?.message}"
+                                            )
+                                        )
+                                    }
                                 }
                         )
 
