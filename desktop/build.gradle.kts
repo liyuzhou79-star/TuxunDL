@@ -1,5 +1,6 @@
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
 import java.net.URI
+import java.security.MessageDigest
 import java.util.zip.GZIPInputStream
 
 // Kotlin 2.1.0 matches the Android side of this repo; Compose
@@ -115,7 +116,7 @@ val wintunSha256 =
     "07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51"
 
 fun sha256Hex(file: File): String {
-    val digest = java.security.MessageDigest.getInstance("SHA-256")
+    val digest = MessageDigest.getInstance("SHA-256")
     file.inputStream().use { input ->
         val buffer = ByteArray(8192)
         var read: Int
