@@ -260,6 +260,8 @@
     <string name="traffic_summary_traffic">Total</string>
     <string name="traffic_legend_poor">Struggling</string>
     <string name="traffic_legend_outage">Down</string>
+    <string name="traffic_legend_stall">Stall</string>
+    <string name="traffic_legend_unstable">Unstable</string>
     <string name="profile_add_import">Import</string>
     <string name="import_action_scan">Scan</string>
     <string name="import_action_album">Album</string>

@@ -167,6 +167,14 @@ enum class HealthKind {
 
     /** Probes answered but slowly (or single scattered failures). */
     Poor,
+
+    /**
+     * A 60-second slice whose probes are jittery / partly failing
+     * (1.7.8, item 6): the same verdict [summarizeQuality] gives
+     * the whole window on the advanced panel, only over 4 probes
+     * instead of the full list.
+     */
+    Unstable,
 }
 
 data class HealthSegment(
@@ -176,7 +184,7 @@ data class HealthSegment(
 )
 
 /**
- * Derive outage / poor segments from the 15-second delay probes.
+ * Derive outage / poor / unstable segments from the 15-second delay probes.
  *
  * Thresholds (kept in line with the rest of the app):
  * - a probe with delayMs < 0 failed (timeout / error);
@@ -186,12 +194,18 @@ data class HealthSegment(
  *   probes (~30 s of unreachability);
  * - a **poor** stretch is a run of at least [MIN_RUN] consecutive bad
  *   probes that is not an outage (slow answers, or an isolated failed
- *   probe among slow ones).
+ *   probe among slow ones);
+ * - an **unstable** stretch is a run of sliding 60-second windows
+ *   (4 consecutive probes) whose [summarizeQuality] verdict is
+ *   Unstable — the same failRate / jitter thresholds the advanced
+ *   panel uses for the whole window, only over a slice. Probes
+ *   already inside an outage or poor segment do not take part.
  *
  * Single-probe blips never form a segment — the analysis would
  * rather under-report than cry wolf. Segment ends extend to the
  * first healthy probe after the run (or to [nowMillis] when the run
- * is still going).
+ * is still going); unstable segment ends extend 15 s past the
+ * window's last probe, up to the next probe.
  */
 fun analyzeHealth(probes: List<DelaySample>, nowMillis: Long): List<HealthSegment> {
     if (probes.size < MIN_RUN) return emptyList()
@@ -199,6 +213,7 @@ fun analyzeHealth(probes: List<DelaySample>, nowMillis: Long): List<HealthSegmen
     val sorted = probes.sortedBy { it.atMillis }
     val segments = mutableListOf<HealthSegment>()
     val inOutage = BooleanArray(sorted.size)
+    val inPoor = BooleanArray(sorted.size)
 
     fun runEnd(runLast: Int): Long =
         if (runLast + 1 < sorted.size) {
@@ -237,9 +252,54 @@ fun analyzeHealth(probes: List<DelaySample>, nowMillis: Long): List<HealthSegmen
         while (j + 1 < sorted.size && isBad(j + 1)) j++
         if (j - i + 1 >= MIN_RUN) {
             segments += HealthSegment(sorted[i].atMillis, runEnd(j), HealthKind.Poor)
+            for (k in i..j) inPoor[k] = true
         }
         i = j + 1
     }
+
+    // Pass 3: unstable windows (1.7.8, item 6) — every run of 4
+    // consecutive probes (60 s) judged by the same summarizeQuality
+    // the advanced panel uses for the whole window. A probe already
+    // inside an outage or poor segment does not take part, exactly
+    // like the poor pass skips outage probes above.
+    val unstableRaw = mutableListOf<HealthSegment>()
+    var w = 0
+    while (w + UNSTABLE_WINDOW_PROBES <= sorted.size) {
+        val window = sorted.subList(w, w + UNSTABLE_WINDOW_PROBES)
+        val clean = (w until w + UNSTABLE_WINDOW_PROBES).none { k ->
+            inOutage[k] || inPoor[k]
+        }
+        if (clean &&
+            summarizeQuality(window).rating == QualityRating.Unstable
+        ) {
+            unstableRaw += HealthSegment(
+                startMillis = window.first().atMillis,
+                // The window's last probe speaks for the 15 s until
+                // the next probe would arrive.
+                endMillis = window.last().atMillis + PROBE_INTERVAL_MS,
+                kind = HealthKind.Unstable,
+            )
+        }
+        w++
+    }
+    // Sliding windows overlap by construction — merge every run of
+    // them into one stretch.
+    unstableRaw.sortBy { it.startMillis }
+    var merged: HealthSegment? = null
+    for (segment in unstableRaw) {
+        val current = merged
+        if (current == null) {
+            merged = segment
+        } else if (segment.startMillis <= current.endMillis) {
+            merged = current.copy(
+                endMillis = maxOf(current.endMillis, segment.endMillis),
+            )
+        } else {
+            segments += current
+            merged = segment
+        }
+    }
+    if (merged != null) segments += merged
 
     return segments.sortedBy { it.startMillis }
 }
@@ -250,6 +310,9 @@ enum class ConnectionState {
     Poor,
     Outage,
 
+    /** Inside an unstable (jittery) stretch. */
+    Unstable,
+
     /** No probe near the moment (gap in sampling, or too long ago). */
     NoData,
 }
@@ -257,21 +320,31 @@ enum class ConnectionState {
 /**
  * What the connection looked like at [atMillis]: inside an outage
  * segment it was down; inside a poor segment it was struggling;
- * otherwise the nearest probe within [PROBE_WINDOW_MS] speaks for it
- * (a lone failed probe reads as poor, a successful one as OK with
- * its delay). Returns the state and the probe delay when known.
+ * inside an unstable segment it was jittery; otherwise the nearest
+ * probe within [PROBE_WINDOW_MS] speaks for it (a lone failed probe
+ * reads as poor, a successful one as OK with its delay). Priority
+ * is Outage > Poor > Unstable, so overlapping segment ends resolve
+ * to the worse state. Returns the state and the probe delay when known.
  */
 fun connectionStateAt(
     atMillis: Long,
     probes: List<DelaySample>,
     segments: List<HealthSegment>,
 ): Pair<ConnectionState, Int?> {
-    for (segment in segments) {
-        if (atMillis in segment.startMillis..segment.endMillis) {
-            return when (segment.kind) {
-                HealthKind.Outage -> ConnectionState.Outage to null
-                HealthKind.Poor -> ConnectionState.Poor to
-                    nearestProbe(atMillis, probes)?.delayMs?.takeIf { it >= 0 }
+    // Priority order, not segment order: an unstable window can
+    // start on the very probe a poor segment ends on, so the first
+    // containing segment is not necessarily the worst one.
+    for (kind in listOf(HealthKind.Outage, HealthKind.Poor, HealthKind.Unstable)) {
+        for (segment in segments) {
+            if (segment.kind != kind) continue
+            if (atMillis in segment.startMillis..segment.endMillis) {
+                return when (segment.kind) {
+                    HealthKind.Outage -> ConnectionState.Outage to null
+                    HealthKind.Poor -> ConnectionState.Poor to
+                        nearestProbe(atMillis, probes)?.delayMs?.takeIf { it >= 0 }
+                    HealthKind.Unstable -> ConnectionState.Unstable to
+                        nearestProbe(atMillis, probes)?.delayMs?.takeIf { it >= 0 }
+                }
             }
         }
     }
@@ -300,3 +373,9 @@ fun averageDelayIn(probes: List<DelaySample>, fromMillis: Long, toMillis: Long):
 const val POOR_DELAY_MS = 300
 const val MIN_RUN = 2
 const val PROBE_WINDOW_MS = 20_000L
+
+/** Probes per unstable sliding window (1.7.8, item 6): 4 × 15 s = 60 s. */
+const val UNSTABLE_WINDOW_PROBES = 4
+
+/** Gap between two delay probes, ms (1.7.8, item 6). */
+const val PROBE_INTERVAL_MS = 15_000L

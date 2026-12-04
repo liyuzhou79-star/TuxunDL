@@ -146,6 +146,9 @@ object TrafficSampler {
     private const val DELAY_FILE = "traffic-delay.json"
     private const val MAX_DELAY_SAMPLES = 480
 
+    /** Stall instants (1.7.8, item 5): last 512, like disconnectTimes. */
+    private const val MAX_STALL_TIMES = 512
+
     /** Ticks between delay probes — 15 s, same as the old activity probe. */
     private const val PROBE_EVERY_TICKS = 15
 
@@ -242,6 +245,12 @@ object TrafficSampler {
     private var sessionDown = 0L
     private var stallCount = 0
     private var zeroStreak = 0
+    /**
+     * Instants a stall was recorded (1.7.8, item 5): the wall-clock
+     * moment zeroStreak hit 5. Writer only; the UI process reads
+     * them back from the shared files, never from memory.
+     */
+    private var stallTimes: List<Long> = emptyList()
     private var saveTickCount = 0
     private var widgetTickCount = 0
     private var sampling = false
@@ -433,6 +442,9 @@ object TrafficSampler {
         sessionDown = 0L
         stallCount = 0
         zeroStreak = 0
+        // Stall instants reset with the session, like the disconnect
+        // marks above (1.7.8, item 5).
+        stallTimes = emptyList()
         saveTickCount = 0
         widgetTickCount = 0
         historyTickCount = 0
@@ -678,6 +690,11 @@ object TrafficSampler {
             zeroStreak++
             if (zeroStreak == 5 && sessionUp + sessionDown > 0L) {
                 stallCount++
+                // Stamp the instant (1.7.8, item 5): the moment the
+                // streak hit 5, so the chart can draw a dot on it.
+                // Same takeLast cap as disconnectTimes.
+                stallTimes = (stallTimes + System.currentTimeMillis())
+                    .takeLast(MAX_STALL_TIMES)
             }
         } else {
             zeroStreak = 0
@@ -796,6 +813,9 @@ object TrafficSampler {
             .put("sessionUp", snap.sessionUpBytes)
             .put("sessionDown", snap.sessionDownBytes)
             .put("stallCount", snap.stallCount)
+            // Stall instants (1.7.8, item 5): fresh every tick, so
+            // the UI process reads them from this live file.
+            .put("stalls", stallTimesJson())
             // Writer recovery state: the next instance of this
             // process resumes the session from exactly here.
             .put("prevUp", prevUp)
@@ -846,6 +866,36 @@ object TrafficSampler {
         return readDelayFile()
     }
 
+    /**
+     * UI process, read-only (1.7.8, item 5): the persisted stall
+     * instants. Same pattern as [readDelayHistory] — the writer is
+     * the only process that ever appends. Returns empty when the
+     * file is absent or this sampler was never initialised.
+     */
+    fun readStallTimes(): List<Long> {
+        if (!::app.isInitialized) return emptyList()
+        return readJson(liveFile())?.let { readStallsArray(it) } ?: emptyList()
+    }
+
+    /** Stall instants as a JSON array, shared by both file writers. */
+    private fun stallTimesJson(): JSONArray {
+        val json = JSONArray()
+        for (at in stallTimes) {
+            json.put(at)
+        }
+        return json
+    }
+
+    /** Stall instants out of a stored live/history file, oldest first. */
+    private fun readStallsArray(stored: JSONObject): List<Long> {
+        val stallsJson = stored.optJSONArray("stalls") ?: return emptyList()
+        val out = ArrayList<Long>(stallsJson.length())
+        for (i in 0 until stallsJson.length()) {
+            out += stallsJson.optLong(i)
+        }
+        return out
+    }
+
     /** The tiered 2-hour history + disconnect marks. */
     private fun writeHistoryFile() {
         val pointsJson = JSONArray()
@@ -868,6 +918,9 @@ object TrafficSampler {
             .put("v", 1)
             .put("points", pointsJson)
             .put("disconnects", disconnectsJson)
+            // Stall instants (1.7.8, item 5): the durable copy the
+            // next writer instance restores from after a restart.
+            .put("stalls", stallTimesJson())
 
         writeAtomic(historyFile(), json.toString())
         lastHistoryWriteWall = System.currentTimeMillis()
@@ -914,6 +967,10 @@ object TrafficSampler {
                 }
             }
             history.restore(points, disconnects)
+            // Stall instants (1.7.8, item 5): same restore — a new
+            // instance of this process continues the list a previous
+            // one left in the history file.
+            stallTimes = readStallsArray(stored).takeLast(MAX_STALL_TIMES)
         }
         lastHistoryWriteWall = historyFile().lastModified()
 
