@@ -20,6 +20,7 @@ import com.tuxundl.android.service.util.scrubUrl
 import com.tuxundl.android.service.util.sendProfileUpdateCompleted
 import com.tuxundl.android.service.util.sendProfileUpdateFailed
 import kotlinx.coroutines.*
+import java.text.SimpleDateFormat
 import java.util.*
 import java.util.concurrent.TimeUnit
 
@@ -59,8 +60,15 @@ class ProfileWorker : BaseService() {
         when (intent?.action) {
             Intents.ACTION_PROFILE_REQUEST_UPDATE -> {
                 intent.uuid?.also {
+                    // #9: the alarm intent carries whether this is a
+                    // scheduled update and which retry it is; the
+                    // extras survive ProfileReceiver forwarding the
+                    // intent to this service with setComponent.
+                    val scheduled = intent.getBooleanExtra(ProfileReceiver.EXTRA_SCHEDULED, false)
+                    val retryAttempt = intent.getIntExtra(ProfileReceiver.EXTRA_RETRY_ATTEMPT, 0)
+
                     val job = launch {
-                        run(it)
+                        run(it, scheduled, retryAttempt)
                     }
 
                     jobs.add(job)
@@ -80,7 +88,7 @@ class ProfileWorker : BaseService() {
         return START_NOT_STICKY
     }
 
-    private suspend fun run(uuid: UUID) {
+    private suspend fun run(uuid: UUID, scheduled: Boolean, retryAttempt: Int) {
         val imported = ImportedDao().queryByUUID(uuid) ?: return
 
         try {
@@ -96,7 +104,29 @@ class ProfileWorker : BaseService() {
             // subscription URL (with token). Scrub once here: this
             // covers both the failure notification and the broadcast
             // reason that ProfilesActivity shows in a snackbar.
-            failed(imported.uuid, imported.name, scrubUrl(e.message ?: "Unknown"))
+            val reason = scrubUrl(e.message ?: "Unknown")
+
+            // #9: only scheduled updates are retried; a manual update
+            // fails once and stays failed, as before.
+            if (scheduled && retryAttempt < ProfileReceiver.MAX_RETRY_ATTEMPTS) {
+                val nextAttempt = retryAttempt + 1
+                val nextTime = ProfileReceiver.scheduleRetry(this, imported, nextAttempt)
+
+                failedRetry(imported.uuid, imported.name, reason, nextTime, nextAttempt)
+            } else if (scheduled) {
+                // #9: final failure — re-arm the next regular round
+                // from now, otherwise this subscription would silently
+                // stop updating until the next reboot/reschedule.
+                val nextTime = ProfileReceiver.scheduleNextFromNow(this, imported)
+
+                if (nextTime != null) {
+                    failedFinal(imported.uuid, imported.name, reason, nextTime)
+                } else {
+                    failed(imported.uuid, imported.name, reason)
+                }
+            } else {
+                failed(imported.uuid, imported.name, reason)
+            }
         }
     }
 
@@ -189,9 +219,35 @@ class ProfileWorker : BaseService() {
     }
 
     private fun failed(uuid: UUID, name: String, reason: String) {
-        val id = UndefinedIds.next()
+        notifyFailure(uuid, getString(R.string.format_update_failure, name, reason))
 
-        val content = getString(R.string.format_update_failure, name, reason)
+        sendProfileUpdateFailed(uuid, reason)
+    }
+
+    // #9: the retry notification names the next retry time; the final
+    // one names the next scheduled update. The broadcast reason stays
+    // the bare error, as before — retry info lives only in the
+    // notification.
+    private fun failedRetry(uuid: UUID, name: String, reason: String, nextTime: Long, attempt: Int) {
+        notifyFailure(
+            uuid,
+            getString(R.string.format_update_failure_retry, name, reason, formatNextTime(nextTime), attempt)
+        )
+
+        sendProfileUpdateFailed(uuid, reason)
+    }
+
+    private fun failedFinal(uuid: UUID, name: String, reason: String, nextTime: Long) {
+        notifyFailure(
+            uuid,
+            getString(R.string.format_update_failure_final, name, reason, formatNextTime(nextTime))
+        )
+
+        sendProfileUpdateFailed(uuid, reason)
+    }
+
+    private fun notifyFailure(uuid: UUID, content: String) {
+        val id = UndefinedIds.next()
 
         val notification = resultBuilder(id, uuid)
             .setContentTitle(getString(R.string.update_failure))
@@ -201,8 +257,27 @@ class ProfileWorker : BaseService() {
 
         NotificationManagerCompat.from(this)
             .notify(id, notification)
+    }
 
-        sendProfileUpdateFailed(uuid, reason)
+    // #9: "HH:mm" when the time is today, otherwise the date first —
+    // "M月d日 HH:mm" in Chinese locales, "MMM d HH:mm" elsewhere.
+    private fun formatNextTime(millis: Long): String {
+        val now = Calendar.getInstance()
+        val target = Calendar.getInstance().apply { timeInMillis = millis }
+
+        if (now.get(Calendar.YEAR) == target.get(Calendar.YEAR) &&
+            now.get(Calendar.DAY_OF_YEAR) == target.get(Calendar.DAY_OF_YEAR)
+        ) {
+            return SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(millis))
+        }
+
+        val pattern = if (Locale.getDefault().language == Locale.CHINESE.language) {
+            "M月d日 HH:mm"
+        } else {
+            "MMM d HH:mm"
+        }
+
+        return SimpleDateFormat(pattern, Locale.getDefault()).format(Date(millis))
     }
 
     companion object {
