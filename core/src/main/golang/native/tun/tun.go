@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/netip"
 	"strings"
+	"syscall"
 
 	C "github.com/metacubex/mihomo/constant"
 	LC "github.com/metacubex/mihomo/listener/config"
@@ -32,6 +33,13 @@ func Start(fd int, stack, gateway, portal, dns string) (io.Closer, error) {
 		prefix, err := netip.ParsePrefix(gatewayStr)
 		if err != nil {
 			log.Errorln("TUN:", err)
+
+			// The fd has not been handed to sing-tun yet (New is not
+			// called until below), so we own it and must close it here.
+			// Once sing_tun.New runs, its own error defer closes the
+			// listener (and the fd with it) — never close it twice.
+			_ = syscall.Close(fd)
+
 			return nil, err
 		}
 
@@ -70,6 +78,9 @@ func Start(fd int, stack, gateway, portal, dns string) (io.Closer, error) {
 	listener, err := sing_tun.New(options, tunnel.Tunnel)
 	if err != nil {
 		log.Errorln("TUN:", err)
+
+		// Do NOT close fd here: sing_tun.New closes the listener
+		// (and the fd it took) itself on error via its own defer.
 		return nil, err
 	}
 

@@ -7,8 +7,8 @@ import com.tuxundl.android.common.log.Log
 import com.tuxundl.android.service.clash.clashRuntime
 import com.tuxundl.android.service.clash.module.*
 import com.tuxundl.android.service.store.ServiceStore
-import com.tuxundl.android.service.util.cancelAndJoinBlocking
 import com.tuxundl.android.service.util.sendClashStarted
+import com.tuxundl.android.service.util.sendClashStarting
 import com.tuxundl.android.service.util.sendClashStopped
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.isActive
@@ -20,6 +20,14 @@ class ClashService : BaseService() {
         get() = this
 
     private var reason: String? = null
+
+    // #1/#2: only the instance that won the run owns the shared state.
+    // A rejected second instance must not clear the flag, send "stopped",
+    // or delete the boot marker in onDestroy.
+    private var ownsService = false
+
+    // #8: "started" is sent once, on the first successful config load.
+    private var startedBroadcastSent = false
 
     private val runtime = clashRuntime {
         val store = ServiceStore(self)
@@ -43,10 +51,26 @@ class ClashService : BaseService() {
                     close.onEvent {
                         true
                     }
-                    config.onEvent {
-                        reason = it.message
+                    config.onEvent { event ->
+                        when (event) {
+                            is ConfigurationModule.ConfigEvent.LoadFailed -> {
+                                reason = event.message
 
-                        true
+                                true
+                            }
+                            ConfigurationModule.ConfigEvent.Loaded -> {
+                                // #8: the service is only "started" once
+                                // the config has actually loaded — not
+                                // when onStartCommand merely arrived.
+                                if (!startedBroadcastSent) {
+                                    startedBroadcastSent = true
+
+                                    self.sendClashStarted()
+                                }
+
+                                false
+                            }
+                        }
                     }
                     network.onEvent {
                         false
@@ -58,7 +82,9 @@ class ClashService : BaseService() {
         } catch (e: Exception) {
             Log.e("Create clash runtime: ${e.message}", e)
 
-            reason = e.message
+            // A cancellation carrying a cause (e.g. a critical module
+            // failing) reports the cause, not the generic message.
+            reason = e.cause?.message ?: e.message
         } finally {
             withContext(NonCancellable) {
                 stopSelf()
@@ -72,6 +98,7 @@ class ClashService : BaseService() {
         if (StatusProvider.serviceRunning)
             return stopSelf()
 
+        ownsService = true
         StatusProvider.serviceRunning = true
 
         StaticNotificationModule.createNotificationChannel(this)
@@ -81,7 +108,13 @@ class ClashService : BaseService() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        sendClashStarted()
+        // #8: only "starting" here — "started" waits for the first
+        // config load (see the runtime loop). This also covers the
+        // START_STICKY restart, which arrives with a null intent.
+        // A second startService call after startup must not drag the
+        // UI back to "starting".
+        if (ownsService && !startedBroadcastSent)
+            sendClashStarting()
 
         return START_STICKY
     }
@@ -91,14 +124,18 @@ class ClashService : BaseService() {
     }
 
     override fun onDestroy() {
-        StatusProvider.serviceRunning = false
+        if (ownsService) {
+            StatusProvider.serviceRunning = false
 
-        sendClashStopped(reason)
+            sendClashStopped(reason)
 
-        cancelAndJoinBlocking()
+            Log.i("ClashService destroyed: ${reason ?: "successfully"}")
+        } else {
+            Log.d("ClashService destroyed without ownership, skipping cleanup")
+        }
 
-        Log.i("ClashService destroyed: ${reason ?: "successfully"}")
-
+        // Job cancellation lives in BaseService.onDestroy (#4: exactly
+        // once, cancel only, never join on the main thread).
         super.onDestroy()
     }
 

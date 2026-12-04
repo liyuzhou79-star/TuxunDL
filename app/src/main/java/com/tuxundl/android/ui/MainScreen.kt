@@ -162,6 +162,10 @@ import com.tuxundl.android.design.R as DesignR
  */
 class MainUiState {
     var clashRunning by mutableStateOf(false)
+
+    /** The service reported "starting" and has not reported "started" yet (#8). */
+    var clashStarting by mutableStateOf(false)
+
     var mode by mutableStateOf(TunnelState.Mode.Rule)
 
     /** Tor (1.7.3): whether this build carries Tor, and whether Tor mode is on. */
@@ -790,6 +794,17 @@ private fun PowerCircle(
             phase = PowerPhase.Connected
         } else if (phase == PowerPhase.Connected || phase == PowerPhase.Stopping) {
             phase = PowerPhase.Stopped
+        }
+    }
+
+    // Service-driven "starting" (#8): a START_STICKY restart, or a slow
+    // config load, reports starting before running flips. Drive the same
+    // Connecting phase the tap handler uses; if the 4 s give-up below
+    // drops back to Stopped while the service is still starting, this
+    // re-enters Connecting until it comes up or fails.
+    LaunchedEffect(state.clashStarting, phase) {
+        if (state.clashStarting && !running && phase == PowerPhase.Stopped) {
+            phase = PowerPhase.Connecting
         }
     }
 
