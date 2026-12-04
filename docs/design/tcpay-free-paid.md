@@ -2,7 +2,8 @@
 
 - 状态：设计卡，未开工（只写设计卡，不写产品代码，不发版）
 - 日期：2026-12-04
-- 适用版本：含付费档的第一个版本建议 **1.8.0**（功能性发布；1.7.x 是维护小版，不适合塞付费档）
+- 适用版本：含付费档的第一个版本 **1.7.5**（2026-12-04 改定，原建议 1.8.0；1.7.5 是一次功能性发布，不再按维护小版走）
+- 2026-12-04 23:00–23:04 追加：流量监控改付费＋付费墙全屏菜单＋试用 365 天＋付费方式改走订单码（1.7.5）；发行策略（付费版与纯净免费版怎么放）待用户定，见文末第 7 条
 - 调研依据：`~/workspace/TuxunDL-traffic-and-features-report.md`（流量口径＋全部功能清单，HEAD 22a37c5，Android 1.7.4）、`~/workspace/tcpay-research-report.md`（TCPay 实现，TuxunChat）
 
 ## 背景（用户 2026-12-04 主聊天亲定）
@@ -101,7 +102,8 @@
 | 可视化分流规则编辑（基础增删改） | 规则是 Clash 的基本能力 |
 | 分应用代理 | 基础分流能力 |
 | TUN 与系统代理双模式、DNS 劫持、自定义 DNS | 连通性基础 |
-| 流量统计与图表（首页实时图、全屏 5 档图、进阶统计） | 额度计数依赖它，用户必须能看自己的用量 |
+| 流量统计（首页卡片内嵌小图） | 额度计数依赖它，用户必须能看自己的用量——内嵌小图是 800GiB 额度计数的用量表，继续免费（见“定案二补”） |
+| 进阶统计页（TrafficAdvancedDialog） | 本期不拦：它不是用户说的“流量监控”，1.7.5 不动它，继续免费（见“定案二补”） |
 | 订阅流量与到期展示、低流量提醒 | 用户自己订阅的用量，本来就是服务商给的数 |
 | 手动备份导出 / 导入 | 数据是用户自己的，锁备份等于绑架数据 |
 | 深色模式、多语言、基础主题色 | 可用性基础 |
@@ -114,6 +116,7 @@
 
 | 功能 | 为什么放付费档（一句话） |
 |---|---|
+| **流量监控（全屏流量图 TrafficChartDialog）** | 用户 2026-12-04 23:00 亲定改付费：点全屏图入口先过门禁，未解锁且无有效试用 → 弹付费墙全屏菜单；只拦这一个入口，见“定案二补” |
 | **Tor 洋葱路由模式**（1.7.3，含 Tor 页、Duck 栏、网桥管理） | 最重磅的增值功能：独立引擎（libtor + 桥接）有持续维护成本；免费档不走 Tor 时隐私不受影响，Tor 只是额外模式 |
 | 出口信息卡 | 增值展示，不是连通必需 |
 | 测速源自订（自订 URL） | 基础测速免费，自订源是进阶调教 |
@@ -126,19 +129,26 @@
 | 每周自动备份 | 手动备份免费，自动备份是省事的增值 |
 | 订阅置顶 | 小便利甜点 |
 
+### 定案二补：流量监控门禁范围（1.7.5，范围写死，不许含糊）
+
+- **只拦全屏图这一个入口**：`app/src/main/java/com/tuxundl/android/ui/MainScreen.kt:2820` 首页流量卡右上角全屏按钮 → `state.showTrafficChart`（`:279`）→ `MainScreen.kt:468-472` 渲染 `TrafficChartDialog`。`TrafficChartDialog` 是全屏 Dialog（`DialogProperties(usePlatformDefaultWidth=false)`，`TrafficChartScreen.kt:134`，签名 `TrafficChartDialog(state: MainUiState, onClose: () -> Unit)`），不在任何导航图里（全仓无 NavHost/route）。门禁就加在这个入口上，别处不加。
+- **首页卡片内嵌小图继续免费**：它是 `MainScreen.kt:3054` 的私有 `TrafficChart` 函数，不是全屏页；它是 800GiB 额度计数的用量表，旧卡“额度计数依赖它，用户必须能看自己的用量”这条理由仍然成立，不拦。
+- **进阶统计页（TrafficAdvancedDialog）本期不拦**：它是另一页（`ui/TrafficAdvanced.kt:68`），有 4 个入口（`MainScreen.kt:2361、2362、2421、3003`）；它不是用户说的“流量监控”，1.7.5 不动它，四个入口照常进。
+- **门禁判定**：已解锁（`paidUnlocked`）或试用期内（`trialUntilMillis` 未过期）→ 正常进全屏图；未解锁且无有效试用 → 弹付费墙全屏菜单（见“页面设计”第 6 节），不直接进图。
+
 ### 拿不准、等用户一句话的项
 
 - **Tor 放付费档**：Tor 是隐私功能，放付费档可能被说“隐私要花钱”。本卡定案是放付费档（理由见上），但如果用户觉得不妥，可改成免费、把“出口信息卡＋Duck 栏”放付费档。
-- **桌面三端（Windows/Linux/Mac）**：第一期**只做 Android**，桌面三端第二期再定（桌面用户少，且桌面版同样无账号，兑换码机制可复用，但要不要与 Android 买断互通、桌面要不要单独定价，都没定）。
+- **桌面三端（Windows/Linux/Mac）**：第一期**只做 Android**，桌面三端第二期再定（桌面用户少，且桌面版同样无账号，订单码机制可复用，但要不要与 Android 买断互通、桌面要不要单独定价，都没定）。
 - **TV 版**：定案是不做付费档（遥控器操作兑换太麻烦，用户少），保持全免费。
 
 ---
 
 ## 定案三：TCPay 余额怎么跨 App 认
 
-### 方案比较（调研结论，不重复造轮子）
+### 方案比较（调研结论，不重复造轮子；下表是旧卡比较，A 已作废，见下节现行方案）
 
-| 维度 | A 一次性兑换码 | B TuxunDL 内登录 TChatID 直读余额/扣款 | C Deep link 跳 TuxunChat 支付再回跳 |
+| 维度 | A 一次性兑换码（已作废） | B TuxunDL 内登录 TChatID 直读余额/扣款 | C Deep link 跳 TuxunChat 支付再回跳 |
 |---|---|---|---|
 | TuxunDL 要不要账号 | 不要 | 要（完整 Supabase Auth 接入） | 不要 |
 | TuxunDL 要不要接 Supabase | 核销时要（匿名核销口） | 要（全量） | 原则上不要；但可信回执核验仍要联网核验 |
@@ -148,33 +158,49 @@
 | 退款/作废 | 须另补 | 复用现有退回思路最顺 | 以服务端扣款记录为准，悬空态需对账 |
 | 主要风险 | 码泄露即被用；匿名核销口可被枚举/刷 | 账号体系侵入 TuxunDL，改变“无账号 App”定位 | 未装 TuxunChat 全堵死；回跳可伪造；跳转中断悬空 |
 
-### 推荐方案（定案）：A 一次性兑换码，B 不做，C 不做
+### 推荐方案（已作废）：A 一次性兑换码，B 不做，C 不做
 
-- **选 A 的理由**：TuxunDL 保持无账号、改动面最小且集中——TuxunChat 侧加一套“发码－核销”（有邀请码那套现成模板可参照），TuxunDL 侧只加一个兑换入口＋一个本地解锁标记；核销成功后解锁的功能可离线用；账目清晰（服务端记一种新流水 kind，如 `voucher_out`）。
+- ~~A 方案（一次性兑换码 `TC-DL-`＋20 位，服务端只存哈希，90 天有效）已作废——2026-12-04 23:01 用户亲定改走订单码。以下 A 方案流程、防刷、过期退款三节只留作历史，不再实施。~~
 - **不选 B 的理由**：要从零接入整套账号体系（登录、会话保持、多账号、登出、PIN 界面、登录态过期），改动面最大，且直接改变“无账号 App”的产品定位；用户还得在 TuxunDL 里再登一次 TuxunChat 账号，信任门槛最高。
 - **不选 C 的理由**：依赖用户手机上装了 TuxunChat，没装全堵死；来回跳转体验最碎（中途可被打断、付了款没回跳就是悬空态）；回执防伪还得另设计，省下来的工作量又吐回去。C 的唯一优点（TuxunDL 改动最小）被“回执核验”吃掉了。
 
-### A 方案流程（定案）
+### 现行方案（定案，2026-12-04 23:01 用户亲定）：订单码
+
+- **流程**：
+  1. 用户在 TuxunDL 付费墙全屏菜单里看到二维码＋32 位随机订单码（阿拉伯数字＋小写英文字母）；
+  2. 用户去 TuxunChat 的 TCPay 里填码或扫码，转账**锁定的金额 120 币**；
+  3. 切回 TuxunDL App，App 自动查单——服务端说付了才解锁，全部付费档功能当场可用。
+- **订单码安全四条（用户原话的要求，硬规矩，一字不许少）**：
+  1. 订单先在服务端建，金额下单那一刻就锁死 120 币；码里只有订单号，不带金额，改二维码改不了金额，伪造个码也没用。
+  2. 解锁前必须问服务端这单付了没，回跳的链接一个字都不能信，只能当提醒；切回 App 时查单，服务端说付了才解锁。
+  3. 码一次用一次，带过期时间（15 分钟过期）；付完没跳回去也不怕，下次打开 App 再问服务端，一样解锁。
+  4. 服务端要补的东西（订单表＋建单/支付/查单接口，即附记拟定的 schema-v30：`tcpay_create_order` / `tcpay_order_detail` / `tcpay_pay_order` / `tcpay_order_status`）是 TuxunChat 那边的活，先写进卡里说清归属；第一期 App 端只做到能出码、能查单、能自动解锁。
+- **拟定 RPC 契约（TuxunChat 设计附记，未实现，App 端按它写客户端）**：`tcpay_create_order(p_merchant_app, p_item, p_amount)` 建单锁金额 → `tcpay_order_detail(p_code)` 查单 → `tcpay_pay_order(p_code, p_client_token)` 原子扣账 → `tcpay_order_status(p_order_id)` 供商家解锁前核验；状态机 pending → paid / expired，过期不退款（钱没付出去）。码 32 位随机、一单一码、一次使用、15 分钟过期；码里只有订单号，不带金额、不带商家名。
+- **老实话：TuxunChat 那边订单码现在只有设计附记、没有任何实现**：全仓 grep `tcpay_create_order/tcpay_pay_order/tcpay_order_detail/tcpay_order_status/tcpay_orders/order_code`，唯一命中是设计文档 `hidden/TCPAY-DESIGN.md:276-305`（附记二，2026-12-04 22:56 站长提议后写的方案，从未写成 schema、从未写进 App 代码）；schema-v30 不存在，仓库 schema 到 v29。所以 1.7.5 的 App 端要按附记的 RPC 契约写客户端。
+- **优雅降级（服务端没落地之前，硬规矩）**：订单码付款入口必须优雅降级——菜单里照常显示二维码和码，但点开就明说“支付通道还没通，先领试用”，绝不让用户对着一个付不出去的码干等；主推「试用」按钮；等 TuxunChat 那边 v30 落地，App 端不用改码就能通（只改开关：一个布尔开关控制是否调真实建单接口）。
+- **不做**：B 方案（TuxunDL 内登录 TuxunChat 账号）；C 方案原样（deep link 回跳当回执）；任何“反破解”投入（代码公开，白投）。
+
+### A 方案流程（已作废，只留历史）
 
 1. 用户在 **TuxunChat 钱包**里点“生成 TuxunDL 兑换码”→ 服务端扣减买断价对应余额 → 生成一个一次性兑换码（码本身不含币，只是一个核销凭证），页面显示码＋“90 天内有效，过期不退，请勿外传”。
 2. 用户把码抄/粘贴到 **TuxunDL“流量与付费”页**的兑换框 → 点兑换。
 3. TuxunDL 联网调核销 RPC → 成功后本地记解锁，全部付费档功能当场可用；失败按原因给文案（码不存在 / 已用过 / 已过期 / 网络失败），不清空输入框。
 4. 兑换是一次性、单向的（币 → 码 → 功能），用完即止；**TuxunDL 内不显示余额、不查余额、不退款、不转回**。
 
-### 防刷（定案）
+### 防刷（已作废，只留历史）
 
 - 码格式：`TC-DL-` ＋ 20 位安全随机字符（约 100+ bit 熵），服务端**只存哈希**（sha256），防库泄露后伪造。
 - 生成 RPC：扣余额、写码行（面额＝买断价、发行人、过期 90 天、状态 unused），同一事务内完成。
 - 核销 RPC：`anon` 可调（否则 TuxunDL 没账号调不了），但必须有限流：同一设备/同一 IP 每小时最多 10 次失败核销，超了锁一小时；失败计数单独一张表；核销成功即标记 used，不可重放。
-- 本地解锁标记：核销成功后记在 **EncryptedSharedPreferences**（或同等加密存储），**绝不放普通 SharedPreferences**——应用锁 PIN 哈希明文躺 SharedPreferences 的前科（审计表 #60）不能再犯；普通 SharedPreferences 改个文件就解锁，等于没锁。只存码哈希后 8 位作对账用，不存完整码。
+- 本地解锁标记：核销成功后记在 **EncryptedSharedPreferences**（或同等加密存储），**绝不放普通 SharedPreferences**——应用锁 PIN 哈希明文躺 SharedPreferences 的前科（审计表 #60）不能再犯；普通 SharedPreferences 改个文件就解锁，等于没锁。只存码哈希后 8 位作对账用，不存完整码。（2026-12-04 核实：仓库无 security-crypto 依赖，第一期先放普通 UiStore，第二期补加密存储，见“定案五”。）
 
-### 本地校验能防到什么程度（老实话，定案）
+### 本地校验能防到什么程度（老实话，定案；A 方案语境，结论对订单码同样成立）
 
 - 服务端能保证的：**一码一用、码不可枚举、过期作废**。这三条是真的。
 - 本地保证不了的：root 改文件、改代码、自编译——全部能绕过本地解锁标记。这是 GPLv3 开源的固有属性，**防君子不防小人**。设计上接受这一点，不投入成本去做“反破解”（投入了也是白投，代码公开）。
-- 换句话说：兑换码机制防的是“随手改个开关白嫖”，不是“重新编译白嫖”。付费的转化靠“买断价低到让支持一下比折腾破解更划算”，不靠技术锁死。
+- 换句话说：订单码机制防的是“随手改个开关白嫖”，不是“重新编译白嫖”。付费的转化靠“买断价低到让支持一下比折腾破解更划算”，不靠技术锁死。
 
-### 码的过期与退款（定案）
+### 码的过期与退款（已作废，只留历史）
 
 - 有效期 **90 天**（比常见的 30 天宽松，降低“忘了用”的概率）。
 - 生成即扣款；**过期不自动退**（第一期不做定时退回任务），生成页写清“90 天内有效，过期不退”。未核销的码要作废退款，走站长手动处理（第二期补作废 RPC）。
@@ -185,11 +211,11 @@
 
 ### 界定（定案）
 
-- 老用户 = **升级到含付费档的第一个版本（1.8.0）之前已经安装**的用户。本地判断：首次启动 1.8.0 时，本地已有历史数据（`traffic-daily.json` 存在，或已有订阅，或 UiStore 已初始化）→ 是老用户；全新安装 → 不是。
+- 老用户 = **升级到含付费档的第一个版本（1.7.5）之前已经安装**的用户。本地判断：首次启动 1.7.5 时，本地已有历史数据（`traffic-daily.json` 存在，或已有订阅，或 UiStore 已初始化）→ 是老用户；全新安装 → 不是。
 
 ### 过渡方案（定案）：30 天全功能过渡期，到期回落免费档
 
-- 升级到 1.8.0 后，老用户**全部功能继续全开 30 天**（从首次启动 1.8.0 那天算起）。
+- 升级到 1.7.5 后，老用户**全部功能继续全开 30 天**（从首次启动 1.7.5 那天算起）。
 - 首次升级弹一次**说明页**（可跳过、不挡路，不许全屏拦截）：讲清三件事——哪些变付费档了、免费档还剩什么（能正常当代理用）、30 天后会怎样。说明页只弹一次，点“我知道了”不再出现。
 - 过渡期内首页额度卡旁挂一行小字“老用户全功能体验还剩 X 天”；到期前 7 天、3 天、当天各提醒一次（仅 App 打开时，不发系统通知轰炸）。
 - 到期后回落免费档：核心代理能力不受影响；付费档功能入口变锁态（点锁住的功能出底部小卡，见下“页面设计”）。
@@ -199,6 +225,18 @@
 - **永久保留（老用户什么都不变）**：零打扰、零差评，但转化率几乎为零——存量用户永远不付费，付费档等于只对新用户生效。不选。
 - **立即回落（升级当天就按新档）**：等于把已经给出去的功能抢回来，差评和信任损失最大。不选。
 - 30 天是折中：够用户把“要不要支持一下”想清楚，又不至于无限期拖下去。Tor 是 1.7.3 才上的功能，老用户用 Tor 还不到一个月——过渡期同样 30 天，不单独算。
+
+---
+
+## 定案五：解锁状态键（字面定义，1.7.5，供订单码核销复用）
+
+- 位置：`design/src/main/java/com/tuxundl/android/design/store/UiStore.kt`，存 SharedPreferences `"ui"`；读写全是 `by` 属性委托（Store 提供 `boolean/long/int/string/stringSet/enum/typedString`）；全部写操作是 `preferences.edit{}` 即 `apply()` 异步落盘，全仓 store 目录没有任何 `commit()`。新键照抄现有写法，键名全小写 snake_case。
+- 三个键（字面定义，一个字不许改）：
+  - `paidUnlocked`：Boolean，键 `"paid_unlocked"`，默认 `false`——是否已买断解锁。写法：`var paidUnlocked: Boolean by store.boolean(key = "paid_unlocked", defaultValue = false)`。
+  - `trialUntilMillis`：Long，键 `"trial_until_millis"`，默认 `0L`——试用截止 epoch millis；`0` = 从未领过；`<= 现在` = 已过期。写法：`var trialUntilMillis: Long by store.long(key = "trial_until_millis", defaultValue = 0L)`。
+  - `paidOrderHash`：String，键 `"paid_order_hash"`，默认 `""`——只存订单码哈希后 8 位作对账，不存完整码。写法：`var paidOrderHash: String by store.string(key = "paid_order_hash", defaultValue = "")`。
+- 门禁判定（就这一句）：`paidUnlocked == true` → 已解锁；否则 `trialUntilMillis > 现在` → 试用期内；否则 → 弹付费墙。
+- **加密存储核实（2026-12-04 实查，不许假装）**：全仓 grep `security-crypto / androidx.security / EncryptedSharedPreferences` 零命中；`gradle/libs.versions.toml` 与 `app/build.gradle.kts` 均无 security-crypto 依赖。**所以第一期 `paidUnlocked` 先放普通 SharedPreferences（UiStore），第二期补加密存储**（加 security-crypto 依赖、把 `paidUnlocked` 迁到 EncryptedSharedPreferences 或同等加密存储）；旧卡“必须放 EncryptedSharedPreferences”第一期做不到，改期，不许假装已加密。试用截止时间 `trialUntilMillis` 可以放普通 UiStore（它只是个时间戳，不是解锁凭证）。`paidOrderHash` 只存哈希后 8 位，不存完整码。
 
 ---
 
@@ -218,20 +256,21 @@
   1. 本月额度区：大数字已用/800GiB、进度条、剩余额度、重置日；
   2. 免费档清单：每项一行打勾图标＋功能名＋一句话说明；
   3. 付费档清单：每项一行锁图标＋功能名＋一句话说明；
-  4. 购买区：买断价大字 120 币＋一句“一次买断，永久全功能”＋“去 TuxunChat 生成兑换码”说明（分三步写清：打开 TuxunChat → 钱包 → 生成兑换码）＋兑换码输入框＋“兑换”按钮；
+  4. 购买区：买断价大字 120 币＋一句“一次买断，永久全功能”＋“去 TuxunChat 生成订单码”说明（分三步写清：打开 TuxunChat → TCPay → 填码或扫码付 120 币）＋二维码＋32 位订单码展示＋一键复制码＋“切回 App 自动解锁”说明；
   5. 页脚小字：“TCPay 是站内虚拟币，不能充值、不能提现、不能换现金”＋角标「娱乐」＋一句“支持一下，开全部功能”。
-- **状态**：未解锁态（购买区完整显示）；已解锁态（购买区变成“已解锁全部功能 ✓”＋码哈希后 8 位对账行，兑换框隐藏）；过渡期态（顶部多一条提示“老用户全功能体验还剩 X 天，到期后回到免费档”）。
-- **交互反馈**：兑换中按钮 disabled＋转圈；成功出成功提示（见动画）；失败按原因给文案，不清空输入框。
+- **状态**：未解锁态（购买区完整显示）；已解锁态（购买区变成“已解锁全部功能 ✓”＋订单码哈希后 8 位对账行，码展示区隐藏）；过渡期态（顶部多一条提示“老用户全功能体验还剩 X 天，到期后回到免费档”）。
+- **交互反馈**：查单中按钮 disabled＋转圈；解锁成功出成功提示（见动画）；失败按原因给文案（单不存在 / 已过期 / 未支付 / 网络失败），不清空已展示的码。
 
 ### 3. 锁住的功能入口被点时（定案：绝不全屏拦截）
 
 - 点任何一个锁住的付费档功能，**不是**弹全屏付费页，而是底部弹出一个小卡（ModalBottomSheet）：一句话说明这个功能是付费档（“Tor 洋葱路由是付费档功能”）＋“看看付费档”按钮（进“流量与付费”页）＋“以后再说”关闭。
 - **绝不出现**“不付钱就不能用 App”的全屏拦截；免费档功能永远一点就进。
+- 例外：流量监控全屏图入口被拦时弹的是付费墙全屏菜单（见第 6 节），不是这个底部小卡——因为用户点的就是流量监控本身，底部小卡再跳一次是多余的。
 
 ### 4. 动画（用官方 Material 3 动效体系，不自造）
 
 - 进度条变化用 `animateFloatAsState`（数据变才动，不常驻循环）；
-- 兑换成功：按钮区淡入淡出＋对勾缩放出现（M3 Emphasized 曲线，单次 300–400ms）；
+- 解锁成功：按钮区淡入淡出＋对勾缩放出现（M3 Emphasized 曲线，单次 300–400ms）；
 - 底部小卡用官方 ModalBottomSheet 自带动效；
 - “减少动画”模式下全部动画降级为淡入淡出或直接切换（复用现有动画风格设置，不另起一套）；
 - 不许出现常驻无限动画（流量图 1.7.4 修掉的每帧空转循环就是反面例子）。
@@ -242,32 +281,86 @@
 - 付费页角标「娱乐」；写清“TCPay 是站内虚拟币，不能充值、不能提现、不能换现金”。
 - 额度超了的文案不说“已停用/已限速”，说“本月免费额度已用完，下月 1 日恢复，支持一下可开全部功能”。
 
+### 6. 付费墙全屏菜单（1.7.5 新增，流量监控门禁弹的页）
+
+- **触发**：未解锁且无有效试用时，点全屏流量图入口（`MainScreen.kt:2820`）。已解锁或试用期内不弹，直接进图。
+- **形态（先设计后代码，照抄现成骨架）**：全屏 Dialog（`Dialog(properties = DialogProperties(usePlatformDefaultWidth = false)) { Surface(Modifier.fillMaxSize()) { Column(Modifier.fillMaxSize()) { ... } } }`），模板是 `app/.../ui/Components.kt:447` 的 `ListEditDialog`：TopAppBar（标题＋关闭按钮）＋ 内容区 `LazyColumn(weight(1f))` ＋ 底部 Row 三个 TextButton。**底部按钮加 `.safeDrawingPadding()`**（`UpdateScreen.kt:113` 的注释教训：不加会压在手势条上点不到）。
+- **内容（从上到下，单列滚动）**：
+  1. 说明文案区：免费每月 800GiB 流量；买断 120 TCPay 币开 99% 功能；去 TuxunChat 的 TCPay 里生成订单码或扫码付 120 币；TCPay 是站内虚拟币，不能充值、不能提现、不能换现金（角标「娱乐」）；
+  2. TuxunChat 下载地址：`https://github.com/liyuzhou79-star/TuxunChat/releases`——仓库发布页，**不带版本号**，版本会一直更新；点按跳浏览器；
+  3. 二维码＋32 位订单码展示区：二维码（扫码即付 120 币的订单）＋ 32 位随机码（阿拉伯数字＋小写英文字母）＋一键复制码按钮；复制成功出提示“已复制”；
+  4. 状态行：通道未通时显示“支付通道还没通，先领试用”（见“定案三”优雅降级）；查单中显示“正在确认支付…”。
+- **底部三个按钮**：「关闭」「试用」「跳转」——关闭：关掉菜单，什么都不做；试用：领 365 天试用（见第 7 节）；跳转：浏览器打开上面那个发布页地址（`https://github.com/liyuzhou79-star/TuxunChat/releases`）。
+- **各状态**：未解锁态（完整菜单）；出码/查单加载态（码区占位＋转圈，三个按钮 disabled）；通道未通态（码区照常展示＋“支付通道还没通，先领试用”，主推「试用」）；已解锁态（菜单不再弹）。
+- **交互流程与反馈**：点按钮即时响应（M3 默认按压态＋涟漪）；复制码成功出 Snackbar/Toast“已复制”；「跳转」不二次确认（地址是官方发布页）；切回 App 时自动查单，服务端说付了才解锁并出成功提示，失败按原因给文案。
+- **动画（官方 M3 动效体系，不自造）**：Dialog 进出用 M3 默认淡入＋缩放；内容区滚动用 LazyColumn 自带；按钮按压用 M3 默认涟漪；解锁成功用 M3 Emphasized 曲线单次 300–400ms 淡入淡出＋对勾缩放；“减少动画”模式下降级为淡入淡出或直接切换（复用现有动画风格设置）。
+
+### 7. 试用第二框（点「试用」后弹）
+
+- **触发**：付费墙菜单里点「试用」，领 365 天（`trialUntilMillis` = 现在 + 365 天）；领完弹第二框。
+- **第二框文案（按用户原话写）**：我们这个是公益项目，领取可以获得 365 天，到期之后还可以继续试用；如果感兴趣，真的希望可以来我们 TuxunChat，哪怕只是一个 star。框里附 TuxunChat 仓库地址 `https://github.com/liyuzhou79-star/TuxunChat`，点按能跳浏览器。
+- **试用状态存本地**：`trialUntilMillis`（long，键 `"trial_until_millis"`，见“定案五”）；365 天、到期可续领、到期后门禁重新弹、到期前提醒（到期前 7 天、3 天、当天各提醒一次，仅 App 打开时，不发系统通知轰炸）。
+- **老实话**：试用 365 天且到期可续，等于一直能免费用、只是每次要点一下领取。
+- **第二框按钮**：「去点个 star」（浏览器打开 TuxunChat 仓库地址）＋「知道了」（关闭）。
+
+---
+
+## 付费墙三语文案 key 清单（`paywall_` 前缀，1.7.5）
+
+- 新 key 必须三份文件一起加：`app/src/main/res/values/strings.xml`（378）、`values-zh/strings.xml`（378）、`values-zh-rTW/strings.xml`（365）；参考提交 `78735d8` 的 test_source 例子。繁体现在缺 13 个 key 的旧账不在本期范围，但本期新 key 三份都要有。代码取串用 `stringResource(R.string.xxx)`。
+- 文案 key 清单（key 名一字不许改，`paywall_` 前缀）：
+
+| key | 简体中文 | English | 繁體中文 |
+|---|---|---|---|
+| `paywall_title` | 流量监控是付费功能 | Traffic Monitor is a paid feature | 流量監控是付費功能 |
+| `paywall_desc` | 免费每月 800GiB 流量；买断 120 TCPay 币，开全部功能 | Free 800 GiB of traffic every month; pay 120 TCPay coins once to unlock all features | 免費每月 800GiB 流量；買斷 120 TCPay 幣，開全部功能 |
+| `paywall_download_label` | 下载 TuxunChat | Download TuxunChat | 下載 TuxunChat |
+| `paywall_download_hint` | 去 TuxunChat 的 TCPay 里填码或扫码付 120 币 | Enter the code or scan to pay 120 coins in TuxunChat's TCPay | 去 TuxunChat 的 TCPay 裡填碼或掃碼付 120 幣 |
+| `paywall_order_code_label` | 订单码 | Order code | 訂單碼 |
+| `paywall_copy_code` | 复制订单码 | Copy order code | 複製訂單碼 |
+| `paywall_code_copied` | 已复制 | Copied | 已複製 |
+| `paywall_close` | 关闭 | Close | 關閉 |
+| `paywall_trial` | 试用 | Try free | 試用 |
+| `paywall_open_releases` | 跳转 | Open download page | 跳轉 |
+| `paywall_channel_not_ready` | 支付通道还没通，先领试用 | Payments aren't open yet — start a free trial first | 支付通道還沒通，先領試用 |
+| `paywall_checking` | 正在确认支付… | Checking payment… | 正在確認支付… |
+| `paywall_trial_title` | 免费试用 365 天 | Free trial for 365 days | 免費試用 365 天 |
+| `paywall_trial_body` | 我们这个是公益项目，领取可以获得 365 天，到期之后还可以继续试用；如果感兴趣，真的希望可以来我们 TuxunChat，哪怕只是一个 star | This is a non-profit community project — claiming gives you 365 days, and you can keep claiming after it expires. If you like it, we'd really love you to visit our TuxunChat — even just a star means a lot | 我們這個是公益項目，領取可以獲得 365 天，到期之後還可以繼續試用；如果感興趣，真的希望可以來我們 TuxunChat，哪怕只是一個 star |
+| `paywall_trial_star` | 去点个 star | Star TuxunChat | 去點個 star |
+| `paywall_trial_got_it` | 知道了 | Got it | 知道了 |
+| `paywall_trial_expire_soon` | 试用还剩 X 天，到期后流量监控会重新上锁 | Your trial has X days left — Traffic Monitor will lock again when it ends | 試用還剩 X 天，到期後流量監控會重新上鎖 |
+| `paywall_trial_expired` | 试用已到期，领一次可再用 365 天 | Your trial has expired — claim again for another 365 days | 試用已到期，領一次可再用 365 天 |
+
 ---
 
 ## 实施清单（分期，不写代码，只列步骤）
 
-### 第一期：TuxunChat 侧（schema-v30，站长在 Supabase 后台跑）
+### 第一期：TuxunChat 侧（schema-v30，站长在 Supabase 后台跑；订单码的活，归属写清）
 
-1. 新表 `tcpay_vouchers`（码哈希、面额、发行人、状态、过期时间、核销时间）＋失败限流表；
-2. 生成 RPC（扣余额、写码）＋核销 RPC（验码、标记已用、防重放、限流）＋流水 kind `voucher_out`；
-3. 钱包 UI 加“生成 TuxunDL 兑换码”入口（显示码＋90 天有效＋过期不退）。
+1. 新表 `tcpay_orders`（订单号、金额 120 币锁死、状态 pending/paid/expired、过期时间 15 分钟、付款人、幂等 token）；
+2. 建单 RPC `tcpay_create_order(p_merchant_app, p_item, p_amount)`＋查单 RPC `tcpay_order_detail(p_code)`＋支付 RPC `tcpay_pay_order(p_code, p_client_token)`（原子扣账）＋核验 RPC `tcpay_order_status(p_order_id)`；状态机 pending → paid / expired；幂等靠 `(sender_id, client_token)` 唯一约束＋重放返回首次结果；
+3. TuxunChat 钱包/TCPay 页加订单码入口（填码或扫码付 120 币）。
 
-### 第一期：TuxunDL 侧（1.8.0）
+### 第一期：TuxunDL 侧（1.7.5）
 
 1. 月度累计存储（`traffic-monthly.json`，月初清零＋上月归档）；
 2. 首页“本月免费流量”卡＋三态＋提醒三档（复用 `evaluateTrafficAlert` 机制）；
-3. “流量与付费”页＋兑换入口＋兑换 RPC 调用＋加密存储解锁标记；
-4. 功能分档门（付费档入口锁态＋底部小卡）；
-5. 老用户过渡期逻辑（首次启动 1.8.0 判定＋说明页＋倒计时＋到期回落）。
+3. 流量监控门禁（只拦 `MainScreen.kt:2820` 全屏图入口；内嵌小图与进阶统计页不动）＋付费墙全屏菜单（第 6 节）＋试用第二框（第 7 节）＋三语 `paywall_` key；
+4. 解锁状态键（定案五：`paid_unlocked` / `trial_until_millis` / `paid_order_hash`）＋订单码客户端（按附记 RPC 契约写：能出码、能查单、切回自动解锁）＋降级开关（服务端没落地前显示“支付通道还没通，先领试用”）；
+5. “流量与付费”页＋订单码展示＋查单解锁；
+6. 功能分档门（付费档入口锁态＋底部小卡；流量监控走全屏菜单，不走底部小卡）；
+7. 老用户过渡期逻辑（首次启动 1.7.5 判定＋说明页＋倒计时＋到期回落）。
 
-### 第二期（不排进 1.8.0）
+### 第二期（不排进 1.7.5）
 
-- 桌面三端复用兑换码（是否与 Android 买断互通待定）；
+- 解锁状态加密存储迁移（加 security-crypto 依赖，`paidUnlocked` 迁到 EncryptedSharedPreferences 或同等加密存储）；
+- 桌面三端复用订单码（是否与 Android 买断互通待定）；
 - 码过期自动退回、站长作废 RPC；
-- 兑换码生成页的“赠送给别人”入口（码本来就能抄给别人，第一期不单独做）。
+- 订单码生成页的“赠送给别人”入口（码本来就能抄给别人，第一期不单独做）。
 
 ### 不做
 
+- A 兑换码方案（已作废，2026-12-04 23:01 用户亲定改走订单码）；
 - B 方案（TuxunDL 内登录 TuxunChat 账号）；
 - C 方案（deep link 跳 TuxunChat 支付再回跳）；
 - 任何“反破解”投入（代码公开，白投）；
@@ -283,3 +376,4 @@
 4. **过渡期 30 天是否同意**：到期后老用户回落免费档；不同意可改天数或改永久保留（代价是转化率几乎为零）。
 5. **码过期不退（90 天）是否同意**：第一期不做自动退回，生成页会写清。
 6. **桌面三端第一期跟不跟**：本卡定案是第一期只做 Android，桌面第二期再定；跟的话要定桌面与 Android 买断是否互通。
+7. **发行策略（付费版与纯净免费版怎么放）**：GitHub 上依旧保留原版的最新版不付费版（只含 bug 修复和流量监控优化，就是最纯净的免费版），发布页包裹栏的文件名上写清楚——**保留免费版这条已定**（他 2026-12-04 23:04 亲定）。落到 1.7.5：付费墙版和纯净免费版是同一个发布页里放两个包（文件名一个标免费版、一个标付费版），还是付费版放别处、GitHub 只留免费版——**未定，主代理 2026-12-04 23:04 已去问他**。本卡不把打包方案写死；付费墙本身的设计照常写，等他一句话再补。
