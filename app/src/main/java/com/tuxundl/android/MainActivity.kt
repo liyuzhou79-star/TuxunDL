@@ -100,6 +100,13 @@ class MainActivity : BaseActivity<MainDesign>() {
     // and re-evaluate whether the low-traffic notification should fire.
     private var alertTickCount = 0
 
+    // 1.7.9 #24: a mode switch is in flight (the exit-Tor +
+    // patch sequence now runs in its own coroutine). While one is
+    // running, repeat taps on the mode selector are ignored so two
+    // switches can never overlap and patch from a stale snapshot.
+    // Set on the main thread, cleared in the coroutine's finally.
+    private var modeSwitchInFlight = false
+
     // "Update all subscriptions" batch tracking for the power
     // circle's long-press quick menu (1.4.1): the same tracker the
     // profiles screen uses, so a batch fired from home produces the
@@ -200,32 +207,95 @@ class MainActivity : BaseActivity<MainDesign>() {
                                 startClash()
                         }
                         is MainDesign.Request.SetMode -> {
-                            // Leaving Tor mode: disarm the Tor
-                            // egress first and wait for it, so the
-                            // mode patch below can never resurrect
-                            // the Tor marker from a stale snapshot.
-                            if (uiState.torActive) {
-                                TorEntryProvider.create()
-                                    .exitTorMode(this@MainActivity)
-                                uiState.torActive = false
+                            // 1.7.9 #24: the whole switch runs in its
+                            // own coroutine — exitTorMode() can block
+                            // indefinitely on the service binding, and
+                            // waiting for it here used to freeze the
+                            // whole home event loop. The four steps
+                            // keep their original order inside the
+                            // coroutine; the main loop returns to
+                            // select immediately.
+                            if (modeSwitchInFlight) {
+                                // A switch is already running; it
+                                // lands the UI when it finishes.
+                                // Swallow the repeat tap silently.
+                            } else {
+                                modeSwitchInFlight = true
+                                val targetMode = it.mode
+                                launch {
+                                    try {
+                                        // Leaving Tor mode: disarm the
+                                        // Tor egress first and wait
+                                        // for it, so the mode patch
+                                        // below can never resurrect
+                                        // the Tor marker from a stale
+                                        // snapshot.
+                                        if (uiState.torActive) {
+                                            try {
+                                                TorEntryProvider.create()
+                                                    .exitTorMode(this@MainActivity)
+                                                uiState.torActive = false
+                                            } catch (e: Exception) {
+                                                // Exit failed: stay on
+                                                // the old mode, patch
+                                                // nothing.
+                                                launch {
+                                                    uiState.snackbarHostState.showSnackbar(
+                                                        message = getString(
+                                                            DesignR.string.tor_exit_failed,
+                                                            e.message
+                                                                ?: e.javaClass.simpleName,
+                                                        ),
+                                                        duration = SnackbarDuration.Long,
+                                                    )
+                                                }
+                                                return@launch
+                                            }
+                                        }
+
+                                        try {
+                                            withClash {
+                                                val o = queryOverride(
+                                                    Clash.OverrideSlot.Session,
+                                                )
+
+                                                o.mode = targetMode
+
+                                                patchOverride(
+                                                    Clash.OverrideSlot.Session,
+                                                    o,
+                                                )
+                                            }
+                                        } catch (e: Exception) {
+                                            // Patch failed: the mode
+                                            // was not written, so the
+                                            // UI keeps the old one.
+                                            launch {
+                                                uiState.snackbarHostState.showSnackbar(
+                                                    message = getString(
+                                                        DesignR.string.mode_switch_failed,
+                                                        e.message
+                                                            ?: e.javaClass.simpleName,
+                                                    ),
+                                                    duration = SnackbarDuration.Long,
+                                                )
+                                            }
+                                            return@launch
+                                        }
+
+                                        uiState.mode = targetMode
+
+                                        launch {
+                                            uiState.snackbarHostState.showSnackbar(
+                                                message = getString(DesignR.string.mode_switch_tips),
+                                                duration = SnackbarDuration.Short,
+                                            )
+                                        }
+                                    } finally {
+                                        modeSwitchInFlight = false
+                                    }
+                                }
                             }
-
-                            launch {
-                                uiState.snackbarHostState.showSnackbar(
-                                    message = getString(DesignR.string.mode_switch_tips),
-                                    duration = SnackbarDuration.Short,
-                                )
-                            }
-
-                            withClash {
-                                val o = queryOverride(Clash.OverrideSlot.Session)
-
-                                o.mode = it.mode
-
-                                patchOverride(Clash.OverrideSlot.Session, o)
-                            }
-
-                            uiState.mode = it.mode
                         }
                         MainDesign.Request.OpenTor -> {
                             TorEntryProvider.create().launch(this@MainActivity)

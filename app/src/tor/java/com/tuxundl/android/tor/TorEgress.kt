@@ -5,6 +5,7 @@ import com.tuxundl.android.core.Clash
 import com.tuxundl.android.core.model.ConfigurationOverride
 import com.tuxundl.android.core.model.TunnelState
 import com.tuxundl.android.util.withClash
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -114,11 +115,16 @@ object TorEgress {
                     _state.value = State(Phase.STARTING, "Tor 正在连接…")
                 }
                 if (!awaitTorConnected(sid)) {
+                    // 1.7.9 #18: take the reason BEFORE stop() —
+                    // stop() rewrites the status to "停止中…"/"已停止"
+                    // and the real cause would be lost. Then
+                    // initiate the stop, and only then report the
+                    // failure (stop() is async: this only guarantees
+                    // the stop was initiated, not that tor is dead).
+                    val reason = TorManager.state.value.status
+                    TorManager.stop()
                     if (sid == connectSession) {
-                        _state.value = State(
-                            Phase.FAILED,
-                            TorManager.state.value.status
-                        )
+                        _state.value = State(Phase.FAILED, reason)
                     }
                     return@launch
                 }
@@ -160,8 +166,12 @@ object TorEgress {
                 // 5) Confirm the running core really flipped to
                 // global (Tor-only) before claiming success.
                 if (!confirmTorMode()) {
-                    disarm()
+                    // 1.7.9 #17: disarm and stop live inside the
+                    // session guard — an expired session must not
+                    // clear a new session's marker or stop its Tor.
                     if (sid == connectSession) {
+                        disarm()
+                        TorManager.stop()
                         _state.value = State(
                             Phase.FAILED,
                             "隧道没能切到洋葱出口，已恢复原来的出口"
@@ -172,8 +182,19 @@ object TorEgress {
                 if (sid == connectSession) {
                     _state.value = State(Phase.ACTIVE)
                 }
+            } catch (e: CancellationException) {
+                throw e // Real cancellation is not a switch failure
+                // (same guard as 1.7.7 #7; TorEgress.scope is
+                // normally never cancelled — this is a backstop).
             } catch (e: Exception) {
+                // 1.7.9 #19: clear the marker, then initiate the
+                // Tor stop, and only then report the failure. Each
+                // cleanup step has its own try/catch so one failing
+                // step cannot skip the rest; the FAILED state is
+                // always the last line.
                 if (sid == connectSession) {
+                    try { disarm() } catch (_: Exception) { /* 清标记失败不许跳过停 Tor */ }
+                    try { TorManager.stop() } catch (_: Exception) { /* 停 Tor 失败不许跳过报失败 */ }
                     _state.value = State(Phase.FAILED, "切换失败：${e.message}")
                 }
             }

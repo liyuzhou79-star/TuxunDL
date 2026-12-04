@@ -324,6 +324,8 @@
     <string name="version_updated_tips">The settings have been reseted and the old profiles needs to be saved again.</string>
 
     <string name="mode_switch_tips">Valid only for current session</string>
+    <string name="tor_exit_failed">Failed to leave Tor mode: %1$s — still on the previous mode</string>
+    <string name="mode_switch_failed">Failed to switch mode: %1$s — still on the previous mode</string>
 
     <string name="clash_meta_wiki">TuxunDL Wiki</string>
     <string name="clash_meta_wiki_url" translatable="false">https://wiki.metacubex.one</string>
