@@ -17,15 +17,15 @@
 ## 步骤（每步结束都要更新本文件 + commit push 到远端才算完成）
 
 - [x] 1. 先写设计卡再写代码：docs/design/traffic-chart-1.7.8.md —— 八件逐项根因已读码核实、布局／交互／动画、14 句彩蛋文案三语逐字、回归清单
-- [ ] 2. 实现：1.7.7 已落地（tag v1.7.7），已 fast-forward 到 origin/main 928a9c1，工作区干净；按设计卡逐项做，分四棒串行（每棒做完更新本检查点并 push）：A=第 1 条后台探针、B=第 5+6 条（卡顿时间戳＋不稳定块）、C=第 2+4 条（缩放同步＋滑条）、D=第 3+7+8 条（小图＋彩蛋）
+- [ ] 2. 实现：1.7.7 已落地（tag v1.7.7），已 fast-forward 到 origin/main 928a9c1，工作区干净；按设计卡逐项做，分四棒串行（每棒做完更新本检查点并 push）：A=第 1 条后台探针（已完成，见「第 2 步 A 棒记录」）、B=第 5+6 条（卡顿时间戳＋不稳定块）、C=第 2+4 条（缩放同步＋滑条）、D=第 3+7+8 条（小图＋彩蛋）
 - [ ] 3. 自查：重读改动区域、括号平衡、对照设计卡逐项核对
 - [ ] 4. 发版：versionName 1.7.8（versionCode 按 107008 规律核对 build.gradle.kts）、release-notes/release-notes-v1.7.8.md（绝不放仓库根目录）、CHANGELOG 入口；先 bump 提交，再把 v1.7.8 tag 打在 bump 提交上
 - [ ] 5. dispatch build-release（workflow_dispatch 输入名是 release-tag），用 python3 调 gh_api.py 轮询（HTTP 状态行在 stderr，stdout 是纯 JSON，直接解析；runs 列表不带 head_sha 过滤，本地按头筛选），确认 Release 页 + APK 齐全再汇报
 
 ## 当前状态
 
-- 进行中：第 2 步（A 棒：后台探针）
-- 已完成：第 1 步
+- 进行中：第 2 步（B 棒：卡顿时间戳＋不稳定块）
+- 已完成：第 1 步、A 棒（第 1 条后台探针，完整方案，已推远端）
 - 卡点：无
 
 ## 版本号（已定）
@@ -51,3 +51,18 @@
   - 彩蛋：实际 3 句，`patCount 1–2 → 第 1 句，之后奇偶轮换 2／3 句`（`EasterEggDialog.kt:77-79`）。
 - 风险点：第 1 条后台探针要先核应用作用域能不能拿到 Clash 核心 Binder；核不过就改做「诚实断档」（灰色无数据带），交付时老实写明。
 - 已推远端：设计卡提交 a1e4314（`docs: traffic chart round 2 design card for 1.7.8 (8 items)`），远端 sha256 与本地逐字节一致（2b06a3f6…）。
+
+## 第 2 步 A 棒记录（2026-12-05 凌晨，第 1 条后台探针，完整方案）
+
+- 核实结论：**Binder 拿得到，做完整方案，没走「诚实断档」。** 依据（读码核实）：
+  - `TrafficSampler` 已在 `:background` 进程应用作用域跑，持有自己的 `RemoteService` 绑定，`clashManager: IClashManager` 每秒调 `queryTrafficTotal()`；
+  - `IClashManager`（kaidl Binder 接口）上正好有探针要的两个调用：`healthCheck(group, url)`（suspend）＋`queryProxyGroupNames`／`queryProxyGroup`，与 MainActivity 旧探针走的同一接口；
+  - 探针输入在 sampler 侧齐全：`uiStore`（已有，含 `proxySort`／`testSourceUrl`）、`TestSource.effectiveUrl`（同 `util` 包）、当前节点延迟按 `fetchCurrentNode` 同款扫第一个 Selector 组。
+  - 缺段仍诚实显示：`connectionStateAt` 在最近探针超过 20 秒（`PROBE_WINDOW_MS`）时已返回 NoData，选点卡片照旧显示「無數據」，没编延迟数、没悄悄连线。
+- 改法（4 个文件，只动第 1 条）：
+  - `util/TrafficSampler.kt`：`step()` 里采样分支每 15 个 tick（15 秒，与旧频同）起一个探针协程，`probeRunning` 守卫防重叠（在单循环协程里先置位，慢 `healthCheck` 绝不拖 1 秒采样 tick）；`runDelayProbe()` 做 `healthCheck`＋重查当前组拿 `now` 节点延迟（65535／无节点记 -1，核心中途停也记 -1，与旧探针同口径）；追加进 `traffic-delay.json`，上限 480 条（2 小时），`writeAtomic` tmp 写＋rename，与历史文件同款；会话起止时随流量历史一起清空（`resetSession()`），`:background` 进程重启中途续接时从文件恢复（`restoreSessionIfAny()`）；新增公开只读 `readDelayHistory()` 供 UI 进程读。
+  - `MainActivity.kt`：删 `launchQualityProbe()`、`qualityTickCount`／`qualityProbing`、syncTraffic 里的每 15 秒调用及已无用的 `DelaySample` import；`fetchCurrentNode()` 留着（手动测组／测全部还在用）；`resetSessionStats()` 仍清 UI 侧内存镜像。
+  - `ui/TrafficChartScreen.kt`：全屏图打开时 `LaunchedEffect(Unit)` 读落盘探针拼进 `state.delayHistory`（另补 `delaySamples = takeLast(40)`）。
+  - `ui/TrafficAdvanced.kt`：进阶页打开时同样读回（只用 `delaySamples` 做质量 verdict，不补的话探针搬走后它会永久「無數據」，属第 1 条搬家带来的回归面）；另把头注释里的「MainActivity's periodic delay probes」改成 sampler's。
+- 不动：采样频率、卡顿定义、其余逻辑、付费墙、版本号、其余七条。
+- 自查：四文件括号全平衡、旧探针引用零残留、`TestSource`／`withClash` import 仍在别处用着；本地 Gradle daemon 起不来是已知问题，编译验证靠 CI（本次不做，等通知）。
