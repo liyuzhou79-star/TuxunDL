@@ -199,6 +199,7 @@
     <string name="empty">置空</string>
     <string name="import_from_clipboard">从剪切板导入</string>
     <string name="export_to_clipboard">导出至剪切板</string>
+    <string name="clipboard_no_text">剪贴板里没有文字</string>
     <string name="auto_update_minutes">自动更新 (分钟)</string>
     <string name="profile_url">配置 URL</string>
     <string name="should_not_be_blank">不能为空</string>

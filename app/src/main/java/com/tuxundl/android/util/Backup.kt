@@ -234,6 +234,7 @@ suspend fun restoreBackupJson(
         rulesDir.mkdirs()
 
         for (uuid in rulesJson.keys()) {
+            if (!uuid.matches(Regex("^[A-Za-z0-9_-]+$"))) continue
             val text = rulesJson.optString(uuid, "")
             if (text.isEmpty()) continue
 
