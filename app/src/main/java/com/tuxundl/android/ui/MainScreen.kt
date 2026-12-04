@@ -397,22 +397,34 @@ fun MainScreen(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            // Free-user bar (1.7.6): the very first home item, above
+            // the update card — "免费用户" + trial countdown on the
+            // left, a circled "?" on the right. It renders nothing in
+            // the free flavour or once bought out (see FreeUserBar).
+            Box(modifier = Modifier.homeEntrance(0, state.entranceTick)) {
+                FreeUserBar(
+                    uiStore = homeUiStore,
+                    entranceTick = state.entranceTick,
+                    onOpenPaywall = { state.showPaywall = true },
+                )
+            }
+
             UpdateCard(state = state, onRequest = onRequest)
 
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .homeEntrance(0, state.entranceTick),
+                    .homeEntrance(1, state.entranceTick),
                 contentAlignment = Alignment.Center,
             ) {
                 PowerCircle(state = state, onRequest = onRequest)
             }
 
-            Box(modifier = Modifier.homeEntrance(1, state.entranceTick)) {
+            Box(modifier = Modifier.homeEntrance(2, state.entranceTick)) {
                 ModeSelector(state = state, onRequest = onRequest)
             }
 
-            Box(modifier = Modifier.homeEntrance(2, state.entranceTick)) {
+            Box(modifier = Modifier.homeEntrance(3, state.entranceTick)) {
                 SchedulePanel()
             }
 
@@ -2462,7 +2474,7 @@ private fun HomeCards(
                             onDragDrop = onDragDrop,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .homeEntrance(2, entranceTick),
+                                .homeEntrance(3, entranceTick),
                         ) {
                             Column(
                                 verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -2485,7 +2497,7 @@ private fun HomeCards(
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .homeEntrance(3, entranceTick)
+                                    .homeEntrance(4, entranceTick)
                                     .onGloballyPositioned { coordinates ->
                                         drag.bounds["bricks"] = Rect(
                                             offset = coordinates.positionInRoot() -
@@ -2538,7 +2550,7 @@ private fun HomeCards(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .homeEntrance(4, entranceTick),
+                                        .homeEntrance(5, entranceTick),
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
                                     dockBricks.forEach { id ->

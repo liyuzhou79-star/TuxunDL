@@ -140,6 +140,7 @@ object TrafficSampler {
     private const val LIVE_FILE = "traffic-live.json"
     private const val HISTORY_FILE = "traffic-history.json"
     private const val DAILY_FILE = "traffic-daily.json"
+    private const val MONTHLY_FILE = "traffic-monthly.json"
 
     @Volatile
     var snapshot: TrafficSnapshot = TrafficSnapshot()
@@ -147,6 +148,15 @@ object TrafficSampler {
 
     /** The daily-totals store; owned here, read by MainActivity for the week views. */
     lateinit var dailyStore: DailyTrafficStore
+        private set
+
+    /**
+     * The monthly-totals store (1.7.6): what the home free-user bar's
+     * "how much traffic is left this month" is computed from. Same
+     * ownership as the daily store — the writer feeds it, the UI
+     * process only reads it.
+     */
+    lateinit var monthlyStore: MonthlyTrafficStore
         private set
 
     private var started = false
@@ -182,6 +192,8 @@ object TrafficSampler {
     private var readerDisconnects: List<Long> = emptyList()
     private var readerDailyModified = -1L
     private var readerDailyReloadAt = 0L
+    private var readerMonthlyModified = -1L
+    private var readerMonthlyReloadAt = 0L
 
     // Own binding to the remote service, held only while sampling.
     // (Remote.service's binding is visibility-driven and unbinds in
@@ -226,6 +238,8 @@ object TrafficSampler {
         uiStore = UiStore(application)
         dailyStore = DailyTrafficStore(File(application.filesDir, DAILY_FILE))
         runCatching { dailyStore.load() }
+        monthlyStore = MonthlyTrafficStore(File(application.filesDir, MONTHLY_FILE))
+        runCatching { monthlyStore.load() }
 
         // Role by process (1.6.1): the :background process records,
         // every other process (in practice: the UI) only reads. The
@@ -238,6 +252,16 @@ object TrafficSampler {
         writer = application.currentProcessName
             .endsWith(BACKGROUND_PROCESS_SUFFIX)
 
+        // First run of 1.7.6 (writer only — the reader never writes):
+        // seed the monthly file from the daily file's days of this
+        // month, then save it so the file exists from here on. From
+        // then on the monthly file accumulates itself.
+        if (writer && !monthlyStore.exists()) {
+            if (monthlyStore.seedFromDaily(dailyStore)) {
+                runCatching { monthlyStore.save() }
+            }
+        }
+
         if (writer) {
             restoreSessionIfAny()
             scope.launch { loop() }
@@ -247,16 +271,22 @@ object TrafficSampler {
     }
 
     /**
-     * Flush the daily totals (MainActivity still calls this on
-     * stop). Writer mode saves; reader mode must never overwrite
-     * the writer's file with its own staler in-memory copy, so it
-     * reloads from disk instead.
+     * Flush the daily and monthly totals (MainActivity still calls
+     * this on stop). Writer mode saves; reader mode must never
+     * overwrite the writer's file with its own staler in-memory
+     * copy, so it reloads from disk instead.
      */
     fun flush() {
         if (!::dailyStore.isInitialized) return
         synchronized(dailyStore) {
             runCatching {
                 if (writer) dailyStore.save() else dailyStore.load()
+            }
+        }
+        if (!::monthlyStore.isInitialized) return
+        synchronized(monthlyStore) {
+            runCatching {
+                if (writer) monthlyStore.save() else monthlyStore.load()
             }
         }
     }
@@ -533,6 +563,14 @@ object TrafficSampler {
             )
         }
 
+        // Monthly totals (1.7.6): the same deltas, the same
+        // measure — forwarded through the mihomo core, up+down —
+        // fed next to the daily add, under the monthly store's own
+        // lock.
+        synchronized(monthlyStore) {
+            monthlyStore.add(deltaUp, deltaDown)
+        }
+
         // This session's totals, for the advanced panel and for
         // snapshotting a saved connection.
         sessionUp += deltaUp
@@ -610,6 +648,8 @@ object TrafficSampler {
     private fun historyFile() = File(app.filesDir, HISTORY_FILE)
 
     private fun dailyFile() = File(app.filesDir, DAILY_FILE)
+
+    private fun monthlyFile() = File(app.filesDir, MONTHLY_FILE)
 
     private fun writeAtomic(file: File, text: String) {
         try {
@@ -812,6 +852,18 @@ object TrafficSampler {
             readerDailyReloadAt = now
             synchronized(dailyStore) {
                 runCatching { dailyStore.load() }
+            }
+        }
+
+        // The monthly store backs the free-user bar: same mirror.
+        val monthlyModified = monthlyFile().lastModified()
+        if (monthlyModified != readerMonthlyModified &&
+            now - readerMonthlyReloadAt > 4_000L
+        ) {
+            readerMonthlyModified = monthlyModified
+            readerMonthlyReloadAt = now
+            synchronized(monthlyStore) {
+                runCatching { monthlyStore.load() }
             }
         }
 
