@@ -187,6 +187,17 @@
     <string name="egg_pat_line_1">Hehe, that tickles.</string>
     <string name="egg_pat_line_2">Okay, pats are charged from now on.</string>
     <string name="egg_pat_line_3">Fully charged. Ready when you are.</string>
+    <string name="egg_pat_line_4">You\'re petting me to sleep… zzz.</string>
+    <string name="egg_pat_line_5">I\'ve carried so much traffic today — let me rest a bit.</string>
+    <string name="egg_pat_line_6">Stop, stop — I\'ll go bald at this rate.</string>
+    <string name="egg_pat_line_7">One more pat and I\'ll show you a little surprise.</string>
+    <string name="egg_pat_line_8">Full bars, full mood.</string>
+    <string name="egg_pat_line_9">Head-pat buff: −10 ms latency. (Not really.)</string>
+    <string name="egg_pat_line_10">You\'ve patted me so many times today — I\'m keeping count.</string>
+    <string name="egg_pat_line_11">Charged up. Back to carrying traffic tonight.</string>
+    <string name="egg_pat_line_12">Pats welcome — and maybe give TuxunChat a star too.</string>
+    <string name="egg_pat_line_13">My little antenna just received your affection.</string>
+    <string name="egg_pat_line_14">That\'s all fourteen — let\'s start over from the top.</string>
     <string name="egg_got_it">Got it</string>
     <string name="power_connecting">Connecting</string>
     <string name="power_handshaking">Handshaking</string>

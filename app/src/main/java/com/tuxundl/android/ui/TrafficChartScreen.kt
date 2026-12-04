@@ -85,6 +85,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.ln
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
@@ -1462,12 +1463,29 @@ internal fun HistoryChart(
     val style = animStyle()
 
     val dataEnd = points.lastOrNull()?.endMillis ?: System.currentTimeMillis()
-    val viewStart = dataEnd - windowMs
+    // 1.7.8 item 3: fit the X axis to the data span — with only 40
+    // minutes of data in a 2-hour window, draw those 40 minutes across
+    // the full width instead of leaving the left side blank. The window
+    // itself (and the "last 2 hours" title) is unchanged; only the
+    // canvas X mapping follows the data.
+    val viewStart = maxOf(dataEnd - windowMs, points.firstOrNull()?.startMillis ?: (dataEnd - windowMs))
+    val viewSpanMs = (dataEnd - viewStart).coerceAtLeast(1L)
     val visible = points.filter {
         it.endMillis > viewStart && it.startMillis < dataEnd
     }
-    val targetMax = visible.maxOfOrNull { maxOf(it.upRate, it.downRate) }
-        ?.toFloat() ?: 1f
+    // 1.7.8 item 7: the Y axis takes the 95th percentile of the
+    // visible points' rates x 1.1, so one lone spike no longer flattens
+    // the rest into the baseline. Fewer than 20 points still use the
+    // absolute peak. The spike itself runs off the top edge; the peak
+    // figure stays in the title-row label.
+    val targetMax = if (visible.size < 20) {
+        visible.maxOfOrNull { maxOf(it.upRate, it.downRate) }?.toFloat() ?: 1f
+    } else {
+        val sortedRates = visible.map { maxOf(it.upRate, it.downRate) }.sorted()
+        val p95Index = (ceil(0.95 * sortedRates.size) - 1).toInt()
+            .coerceIn(0, sortedRates.size - 1)
+        sortedRates[p95Index].toFloat() * 1.1f
+    }
     val animatedMax by animateFloatAsState(
         targetValue = targetMax.coerceAtLeast(1f),
         animationSpec = tween(durationMillis = 300, easing = androidx.compose.animation.core.FastOutSlowInEasing),
@@ -1495,7 +1513,7 @@ internal fun HistoryChart(
         )
         if (visible.size < 2) return@Canvas
         clipRect(right = size.width * sweep.value) {
-            drawHistoryRuns(visible, viewStart, windowMs, animatedMax, downColor, upColor)
+            drawHistoryRuns(visible, viewStart, viewSpanMs, animatedMax, downColor, upColor)
         }
     }
 }
