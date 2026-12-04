@@ -146,6 +146,15 @@ subprojects {
             create("meta") {
 
                 dimension = flavorDimensionList[0]
+                // VIP build (1.7.6): its own applicationId so it
+                // coexists with the free build on the same device.
+                // Same version and signature as the free build — but
+                // a different package means it can no longer install
+                // over 1.7.5 paid: back up exported subscriptions,
+                // uninstall the old paid build, then install this one.
+                if (isApp) {
+                    applicationId = "com.tuxundl.android.vip"
+                }
                 buildConfigField("boolean", "PREMIUM", "Boolean.parseBoolean(\"false\")")
                 buildConfigField("boolean", "IS_TV", "Boolean.parseBoolean(\"false\")")
                 // Paid build (1.7.5): the traffic-chart paywall gate is
@@ -159,10 +168,11 @@ subprojects {
             // Free build (1.7.5): the exact same app and version as
             // meta, except the paywall gate is compiled out — the
             // traffic chart opens directly, no paywall menu, no trial
-            // bookkeeping. Same applicationId, version and signature,
-            // so it installs over the paid build and vice versa. It
-            // ships in the same GitHub release, file names carry
-            // "-free-" instead of "-paid-".
+            // bookkeeping. Same version and signature as the paid
+            // build, and the same applicationId as before
+            // (com.tuxundl.android), so 1.7.5 free upgrades over it
+            // normally. It ships in the same GitHub release, file
+            // names carry "-free-" instead of "-paid-".
             create("free") {
                 dimension = flavorDimensionList[0]
                 buildConfigField("boolean", "PREMIUM", "Boolean.parseBoolean(\"false\")")
