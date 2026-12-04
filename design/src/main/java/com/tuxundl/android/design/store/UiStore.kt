@@ -3,6 +3,7 @@ package com.tuxundl.android.design.store
 import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
+import androidx.core.content.edit
 import com.tuxundl.android.common.store.Store
 import com.tuxundl.android.common.store.asStoreProvider
 import com.tuxundl.android.core.model.ProxySort
@@ -12,11 +13,9 @@ import com.tuxundl.android.design.model.DarkMode
 import com.tuxundl.android.design.model.ThemePalette
 
 class UiStore(context: Context) {
-    private val store = Store(
-        context
-            .getSharedPreferences(PREFERENCE_NAME, Context.MODE_PRIVATE)
-            .asStoreProvider()
-    )
+    private val preferences =
+        context.getSharedPreferences(PREFERENCE_NAME, Context.MODE_PRIVATE)
+    private val store = Store(preferences.asStoreProvider())
 
     var enableVpn: Boolean by store.boolean(
         key = "enable_vpn",
@@ -219,6 +218,22 @@ class UiStore(context: Context) {
         key = "onboarding_completed",
         defaultValue = false
     )
+
+    /**
+     * Finish onboarding in one synchronous transaction (1.7.6,
+     * design card onboarding-1.7.6.md §5): both flags commit()
+     * together, so killing the app the instant after "Start using" /
+     * "Skip" can no longer lose them — the 1.7.5 bug was two
+     * independent async apply() writes racing a process kill. True
+     * only when commit() reports the write landed on disk; callers
+     * must not enter the main screen on false.
+     */
+    fun finishOnboarding(): Boolean {
+        return preferences.edit(commit = true) {
+            putBoolean("onboarding_completed", true)
+            putBoolean("disclaimer_accepted", true)
+        }
+    }
 
     var showTrafficMonitorCard: Boolean by store.boolean(
         key = "show_traffic_monitor_card",
