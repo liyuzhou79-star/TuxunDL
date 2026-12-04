@@ -33,6 +33,10 @@ class DnsSettingsUiState {
     var nameserverText by mutableStateOf("")
     var fallbackText by mutableStateOf("")
 
+    /** Reason the override is not in effect, from the inject status
+     * sidecar (1.7.11 #13); null means nothing to flag. */
+    var notEffectiveReason by mutableStateOf<String?>(null)
+
     val snackbarHostState = SnackbarHostState()
 
     fun load(settings: CustomDnsSettings) {
@@ -90,6 +94,18 @@ fun DnsSettingsScreen(
                     checked = state.enabled,
                     onCheckedChange = { state.enabled = it },
                 )
+                // 1.7.11 #13: the switch only says the user wants the
+                // override on; the red line says whether it took effect.
+                state.notEffectiveReason?.let { reason ->
+                    Text(
+                        text = stringResource(R.string.custom_dns_not_effective, reason),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                    )
+                }
             }
 
             SectionCard(title = stringResource(R.string.dns_nameserver)) {

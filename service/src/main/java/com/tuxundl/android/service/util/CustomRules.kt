@@ -69,23 +69,45 @@ fun loadCustomRules(file: File): List<CustomRule> {
     if (!file.exists()) return emptyList()
 
     return try {
-        val array = JSONArray(file.readText())
-
-        List(array.length()) { index ->
-            val item = array.getJSONObject(index)
-
-            CustomRule(
-                type = item.optString("type", "DOMAIN"),
-                payload = item.optString("payload", ""),
-                target = item.optString("target", "DIRECT"),
-                noResolve = item.optBoolean("noResolve", false),
-                enabled = item.optBoolean("enabled", true),
-            )
-        }
+        parseCustomRules(file.readText())
     } catch (e: Exception) {
         Log.w("Read custom rules ${file.name} failed: $e", e)
 
         emptyList()
+    }
+}
+
+/**
+ * Strict read for the injection path (1.7.11 #13): unlike the tolerant
+ * [loadCustomRules] the settings UI keeps using, a rules file that
+ * exists but cannot be parsed is a hard failure — silently treating it
+ * as "no rules" would run the tunnel without the rules the user thinks
+ * are on. Throws [IllegalStateException] with a plain-language reason
+ * the caller can show as-is.
+ */
+fun loadCustomRulesStrict(file: File): List<CustomRule> {
+    if (!file.exists()) return emptyList()
+
+    try {
+        return parseCustomRules(file.readText())
+    } catch (e: Exception) {
+        throw IllegalStateException("自定义规则文件损坏，读不出来")
+    }
+}
+
+private fun parseCustomRules(text: String): List<CustomRule> {
+    val array = JSONArray(text)
+
+    return List(array.length()) { index ->
+        val item = array.getJSONObject(index)
+
+        CustomRule(
+            type = item.optString("type", "DOMAIN"),
+            payload = item.optString("payload", ""),
+            target = item.optString("target", "DIRECT"),
+            noResolve = item.optBoolean("noResolve", false),
+            enabled = item.optBoolean("enabled", true),
+        )
     }
 }
 
@@ -117,16 +139,27 @@ private const val CUSTOM_RULES_END = "# TuxunDL-CUSTOM-RULES-END"
  * any previously injected block is removed first, so repeated loads never
  * stack duplicates.
  *
- * Must never break profile loading: every failure is logged and the
- * original file is loaded as-is.
+ * Returns what happened (1.7.11 #13) instead of swallowing failures:
+ * [InjectResult.Failed] when the rules file is broken or the profile
+ * cannot be read/written — the caller fails the load; [InjectResult.Skipped]
+ * when the profile uses a flow-style `rules:` list the block cannot be
+ * spliced into — the load goes on, and the settings page shows "未生效"
+ * from the status sidecar file this writes. [InjectResult.Applied] also
+ * covers "no (enabled) rules".
  */
-fun injectCustomRules(context: Context, profileDir: File, uuid: UUID) {
+fun injectCustomRules(context: Context, profileDir: File, uuid: UUID): InjectResult {
+    val result = injectRulesInner(context, profileDir, uuid)
+    recordInjectStatus(context.customRulesStatusFile(uuid), result)
+    return result
+}
+
+private fun injectRulesInner(context: Context, profileDir: File, uuid: UUID): InjectResult {
     try {
         val configFile = profileDir.resolve("config.yaml")
 
-        if (!configFile.exists()) return
+        if (!configFile.exists()) return InjectResult.Applied
 
-        val rules = loadCustomRules(context.customRulesFile(uuid))
+        val rules = loadCustomRulesStrict(context.customRulesFile(uuid))
             .filter { it.enabled }
 
         val original = configFile.readText()
@@ -142,12 +175,15 @@ fun injectCustomRules(context: Context, profileDir: File, uuid: UUID) {
 
         stripInjectedBlock(lines)
 
+        var result: InjectResult = InjectResult.Applied
         if (rules.isNotEmpty()) {
             val block = mutableListOf(CUSTOM_RULES_BEGIN)
             rules.mapTo(block) { "  - " + it.toRuleText() }
             block += CUSTOM_RULES_END
 
-            insertRulesBlock(lines, block)
+            if (!insertRulesBlock(lines, block)) {
+                result = InjectResult.Skipped("该订阅用了流式 rules 写法，自定义内容插不进去")
+            }
         }
 
         val updated = lines.joinToString("\n") + "\n"
@@ -155,8 +191,18 @@ fun injectCustomRules(context: Context, profileDir: File, uuid: UUID) {
         if (updated != original) {
             configFile.writeText(updated)
         }
+
+        return result
     } catch (e: Exception) {
         Log.w("Inject custom rules for $uuid failed: $e", e)
+        // The strict loader already phrases its own failure in plain
+        // words; anything else is a profile read/write problem.
+        val reason = if (e is IllegalStateException) {
+            e.message ?: "自定义规则文件损坏，读不出来"
+        } else {
+            "自定义规则注入失败，配置文件读不出来或写不进去"
+        }
+        return InjectResult.Failed(reason)
     }
 }
 
@@ -185,8 +231,10 @@ private val RULES_KEY = Regex("""^rules\s*:.*$""")
 private val RULES_EMPTY_FLOW = Regex("""^rules\s*:\s*\[\s*]\s*$""")
 private val RULES_FLOW = Regex("""^rules\s*:\s*\[.*$""")
 
-/** Insert [block] at the top of the top-level `rules:` section. */
-private fun insertRulesBlock(lines: MutableList<String>, block: List<String>) {
+/** Insert [block] at the top of the top-level `rules:` section.
+ * Returns false when the profile uses a non-empty flow-style list the
+ * block cannot be spliced into (the caller reports a soft skip). */
+private fun insertRulesBlock(lines: MutableList<String>, block: List<String>): Boolean {
     val index = lines.indexOfFirst { RULES_KEY.matches(it) }
 
     when {
@@ -194,18 +242,22 @@ private fun insertRulesBlock(lines: MutableList<String>, block: List<String>) {
             // No rules section at all: append one at the end of the file.
             lines += "rules:"
             lines += block
+            return true
         }
         RULES_EMPTY_FLOW.matches(lines[index]) -> {
             lines[index] = "rules:"
             lines.addAll(index + 1, block)
+            return true
         }
         RULES_FLOW.matches(lines[index]) -> {
             // A non-empty flow-style list cannot take block entries;
             // leave the profile untouched rather than corrupting it.
             Log.w("Custom rules skipped: profile uses a flow-style rules list")
+            return false
         }
         else -> {
             lines.addAll(index + 1, block)
+            return true
         }
     }
 }

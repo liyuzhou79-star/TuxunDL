@@ -9,6 +9,7 @@ import com.tuxundl.android.service.data.AgeKeyStore
 import com.tuxundl.android.service.data.ImportedDao
 import com.tuxundl.android.service.data.SelectionDao
 import com.tuxundl.android.service.store.ServiceStore
+import com.tuxundl.android.service.util.InjectResult
 import com.tuxundl.android.service.util.importedDir
 import com.tuxundl.android.service.util.injectCustomDns
 import com.tuxundl.android.service.util.injectCustomRules
@@ -91,11 +92,21 @@ class ConfigurationModule(service: Service) : Module<ConfigurationModule.ConfigE
 
                 // Splice the user's custom routing rules into config.yaml
                 // before the core reads it (no-op when there are none).
-                injectCustomRules(service, profileDir, active.uuid)
+                // 1.7.11 #13: a hard injection failure fails the load
+                // through the existing machinery below — first load stops
+                // the service with the reason, a reload keeps the old
+                // config running and toasts. A soft skip never throws.
+                val rulesResult = injectCustomRules(service, profileDir, active.uuid)
+                if (rulesResult is InjectResult.Failed) {
+                    throw IllegalStateException(rulesResult.reason)
+                }
 
                 // Same for the custom DNS override: independent section,
                 // applied right after the rules, still before Clash.load.
-                injectCustomDns(service, profileDir)
+                val dnsResult = injectCustomDns(service, profileDir)
+                if (dnsResult is InjectResult.Failed) {
+                    throw IllegalStateException(dnsResult.reason)
+                }
 
                 // No timeout before: a lost Go callback hung the load
                 // forever. 30 seconds, then this counts as a load

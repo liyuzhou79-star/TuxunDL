@@ -27,6 +27,7 @@
     <string name="rules_no_profile">未选择设定档，请先选择设定档再编辑它的规则。</string>
     <string name="rules_empty">还没有自定义规则，点右上角 + 添加一条。</string>
     <string name="rules_saved">已保存，重启代理后生效。</string>
+    <string name="custom_rules_not_effective">自定义规则未生效：%1$s</string>
     <string name="rule_add">添加规则</string>
     <string name="rule_edit">编辑规则</string>
     <string name="rule_type">类型</string>
@@ -80,6 +81,7 @@
     <string name="dns_fallback">Fallback</string>
     <string name="dns_fallback_hint">每行一个，例如 1.1.1.1</string>
     <string name="dns_saved">已保存，重启代理后生效。</string>
+    <string name="custom_dns_not_effective">自定义 DNS 未生效：%1$s</string>
     <string name="card_traffic_monitor">流量监控卡片</string>
     <string name="traffic_monitor">流量监控</string>
     <string name="subscription">订阅</string>

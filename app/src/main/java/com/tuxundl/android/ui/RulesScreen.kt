@@ -54,6 +54,10 @@ class RulesUiState {
     var rules by mutableStateOf<List<CustomRule>>(emptyList())
     var groupNames by mutableStateOf<List<String>>(emptyList())
 
+    /** Reason the rules are not in effect, from the inject status
+     * sidecar (1.7.11 #13); null means nothing to flag. */
+    var notEffectiveReason by mutableStateOf<String?>(null)
+
     val snackbarHostState = SnackbarHostState()
 }
 
@@ -86,57 +90,74 @@ fun RulesScreen(
             )
         },
     ) { padding ->
-        when {
-            !state.hasProfile -> {
-                CenteredHint(
-                    text = stringResource(R.string.rules_no_profile),
-                    modifier = Modifier.padding(padding).tuxunPageEnter(),
-                )
-            }
-            state.rules.isEmpty() -> {
-                CenteredHint(
-                    text = stringResource(R.string.rules_empty),
-                    modifier = Modifier.padding(padding).tuxunPageEnter(),
-                )
-            }
-            else -> {
-                LazyColumn(
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .tuxunPageEnter(),
+        ) {
+            // 1.7.11 #13: the red "未生效" banner, above the list (and
+            // above the empty hint, so a broken rules file still flags).
+            state.notEffectiveReason?.let { reason ->
+                Text(
+                    text = stringResource(R.string.custom_rules_not_effective, reason),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error,
                     modifier = Modifier
-                        .fillMaxSize()
-                        .padding(padding)
-                        .tuxunPageEnter()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    itemsIndexed(
-                        state.rules,
-                        key = { index, rule -> "$index:${rule.type}:${rule.payload}:${rule.target}" },
-                    ) { index, rule ->
-                        RuleRow(
-                            rule = rule,
-                            isFirst = index == 0,
-                            isLast = index == state.rules.lastIndex,
-                            onToggleEnabled = { enabled ->
-                                onRulesChanged(
-                                    state.rules.toMutableList().apply {
-                                        set(index, rule.copy(enabled = enabled))
-                                    },
-                                )
-                            },
-                            onMoveUp = {
-                                onRulesChanged(state.rules.swapped(index, index - 1))
-                            },
-                            onMoveDown = {
-                                onRulesChanged(state.rules.swapped(index, index + 1))
-                            },
-                            onDelete = {
-                                onRulesChanged(
-                                    state.rules.toMutableList().apply { removeAt(index) },
-                                )
-                            },
-                            onClick = { editingIndex = index },
-                            modifier = Modifier.animateItem(),
-                        )
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, top = 12.dp),
+                )
+            }
+            when {
+                !state.hasProfile -> {
+                    CenteredHint(
+                        text = stringResource(R.string.rules_no_profile),
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                state.rules.isEmpty() -> {
+                    CenteredHint(
+                        text = stringResource(R.string.rules_empty),
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                else -> {
+                    LazyColumn(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        itemsIndexed(
+                            state.rules,
+                            key = { index, rule -> "$index:${rule.type}:${rule.payload}:${rule.target}" },
+                        ) { index, rule ->
+                            RuleRow(
+                                rule = rule,
+                                isFirst = index == 0,
+                                isLast = index == state.rules.lastIndex,
+                                onToggleEnabled = { enabled ->
+                                    onRulesChanged(
+                                        state.rules.toMutableList().apply {
+                                            set(index, rule.copy(enabled = enabled))
+                                        },
+                                    )
+                                },
+                                onMoveUp = {
+                                    onRulesChanged(state.rules.swapped(index, index - 1))
+                                },
+                                onMoveDown = {
+                                    onRulesChanged(state.rules.swapped(index, index + 1))
+                                },
+                                onDelete = {
+                                    onRulesChanged(
+                                        state.rules.toMutableList().apply { removeAt(index) },
+                                    )
+                                },
+                                onClick = { editingIndex = index },
+                                modifier = Modifier.animateItem(),
+                            )
+                        }
                     }
                 }
             }

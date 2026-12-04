@@ -301,7 +301,24 @@ object TorManager {
             } catch (e: Exception) {
                 appendLog("[错误] ${attemptMode.via} 启动失败: ${e.message}")
                 if (!auto) {
-                    _state.update { it.copy(running = false, status = "启动失败") }
+                    // 1.7.11 #14/#15: the first "第 N 行 …" reason goes
+                    // on the status line (the full list stays on the log
+                    // page); a one-line message (e.g. the empty-bridges
+                    // refusal) is shown whole. bootstrap = -1 so
+                    // TorEgress.awaitTorConnected notices the failure at
+                    // once instead of waiting out its 240 s budget.
+                    val firstReason = e.message
+                        ?.lines()
+                        ?.firstOrNull { it.startsWith("第 ") }
+                        ?: e.message?.lines()?.firstOrNull { it.isNotBlank() }
+                        ?: "未知原因"
+                    _state.update {
+                        it.copy(
+                            running = false,
+                            bootstrap = -1,
+                            status = "启动失败：$firstReason"
+                        )
+                    }
                     stopTransports()
                     return
                 }
@@ -447,6 +464,233 @@ object TorManager {
         Mode.AUTO -> "连接中… bootstrap $bootstrap%"
     }
 
+    // ---- custom bridge validation (1.7.11 #14/#15) ----------------
+    //
+    // launchAttempt's CUSTOM branch is the only choke point: the save
+    // step (TorLocalStore.addBridges) never validates, so every paste /
+    // edit / reorder reaches this check before any transport starts or
+    // torrc is written. A bad line is never echoed back — errors name
+    // only the line number and the missing field, never the line
+    // itself, a cert= value, a fingerprint or a pubkey.
+
+    private fun bridgeTokens(line: String): List<String> =
+        line.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+
+    private fun isValidPort(port: String): Boolean {
+        if (port.isEmpty() || port.any { !it.isDigit() }) return false
+        val value = port.toIntOrNull() ?: return false
+        return value in 1..65535
+    }
+
+    /** `host:port` — IPv4, `[IPv6]` or hostname, port 1–65535. */
+    private fun isValidHostPort(token: String): Boolean {
+        if (token.startsWith("[")) {
+            val close = token.indexOf(']')
+            if (close <= 1) return false
+            val rest = token.substring(close + 1)
+            if (!rest.startsWith(":")) return false
+            return isValidPort(rest.substring(1))
+        }
+        val parts = token.split(":")
+        if (parts.size != 2 || parts[0].isEmpty()) return false
+        return isValidPort(parts[1])
+    }
+
+    /** Null when the token is a valid host:port; otherwise the short problem name. */
+    private fun plainAddressProblem(token: String): String? {
+        if (token.startsWith("[")) {
+            val close = token.indexOf(']')
+            if (close <= 1) return "网桥不是 host:端口"
+            val rest = token.substring(close + 1)
+            if (!rest.startsWith(":")) return "网桥不是 host:端口"
+            val port = rest.substring(1)
+            if (port.isEmpty() || port.any { !it.isDigit() }) return "网桥不是 host:端口"
+            val value = port.toIntOrNull() ?: return "网桥不是 host:端口"
+            return if (value in 1..65535) null else "网桥端口越界"
+        }
+        val lastColon = token.lastIndexOf(':')
+        if (lastColon < 0) return "网桥不是 host:端口"
+        val host = token.substring(0, lastColon)
+        val port = token.substring(lastColon + 1)
+        if (host.isEmpty() || host.contains(":")) return "网桥不是 host:端口"
+        if (port.isEmpty() || port.any { !it.isDigit() }) return "网桥不是 host:端口"
+        val value = port.toIntOrNull() ?: return "网桥不是 host:端口"
+        return if (value in 1..65535) null else "网桥端口越界"
+    }
+
+    private fun isHex(value: String, length: Int): Boolean =
+        value.length == length && value.all { it.isDigit() || it in 'a'..'f' || it in 'A'..'F' }
+
+    private fun kvValue(tokens: List<String>, key: String): String? =
+        tokens.firstOrNull { it.startsWith("$key=") }?.substringAfter("=")
+
+    private fun isHttps(value: String?): Boolean =
+        value != null && value.startsWith("https://") && value.length > "https://".length
+
+    /** Address check shared by the known transports: null when fine, else the problem name. */
+    private fun addressProblem(tokens: List<String>): String? {
+        val address = tokens.getOrNull(1) ?: return "缺地址"
+        return if (isValidHostPort(address)) null else "地址不是 host:端口"
+    }
+
+    /** url= check shared by the known transports: null when fine, else the problem name. */
+    private fun urlProblem(tokens: List<String>): String? {
+        val url = kvValue(tokens, "url") ?: return "缺 url="
+        return if (isHttps(url)) null else "url= 不是 https"
+    }
+
+    /**
+     * Problems with one pasted bridge line, as short field names
+     * ("缺 cert=", "指纹不是 40 位 hex"); empty when the line is fine.
+     * Never includes any part of the line itself.
+     */
+    private fun validateBridgeLine(tokens: List<String>): List<String> {
+        val problems = mutableListOf<String>()
+        val head = tokens[0]
+        when (head) {
+            "obfs4" -> {
+                addressProblem(tokens)?.let { problems += it }
+                val fingerprint = tokens.getOrNull(2)?.takeIf { !it.contains("=") }
+                when {
+                    fingerprint == null -> problems += "缺指纹"
+                    !isHex(fingerprint, 40) -> problems += "指纹不是 40 位 hex"
+                }
+                if (kvValue(tokens, "cert").isNullOrEmpty()) problems += "缺 cert="
+                val iatMode = kvValue(tokens, "iat-mode")
+                if (iatMode != null && iatMode !in setOf("0", "1", "2")) problems += "iat-mode 非法"
+            }
+
+            "webtunnel" -> {
+                addressProblem(tokens)?.let { problems += it }
+                val fingerprint = tokens.getOrNull(2)?.takeIf { !it.contains("=") }
+                if (fingerprint != null && !isHex(fingerprint, 40)) {
+                    problems += "指纹不是 40 位 hex"
+                }
+                urlProblem(tokens)?.let { problems += it }
+            }
+
+            "snowflake" -> {
+                addressProblem(tokens)?.let { problems += it }
+                val fingerprint = tokens.getOrNull(2)?.takeIf { !it.contains("=") }
+                if (fingerprint != null && !isHex(fingerprint, 40)) {
+                    problems += "指纹不是 40 位 hex"
+                }
+                val fingerprintKv = kvValue(tokens, "fingerprint")
+                if (fingerprintKv != null && !isHex(fingerprintKv, 40)) {
+                    problems += "指纹不是 40 位 hex"
+                }
+                urlProblem(tokens)?.let { problems += it }
+                val front = kvValue(tokens, "front")
+                val fronts = kvValue(tokens, "fronts")
+                if (front.isNullOrEmpty() && fronts.isNullOrEmpty()) problems += "缺 front(s)="
+                if (kvValue(tokens, "ice").isNullOrEmpty()) problems += "缺 ice="
+            }
+
+            "meek_lite", "meek" -> {
+                addressProblem(tokens)?.let { problems += it }
+                urlProblem(tokens)?.let { problems += it }
+                val front = kvValue(tokens, "front")
+                if (front != null && front.isEmpty()) problems += "front= 为空"
+                val utls = kvValue(tokens, "utls")
+                if (utls != null && utls.isEmpty()) problems += "utls= 为空"
+            }
+
+            "dnstt" -> {
+                addressProblem(tokens)?.let { problems += it }
+                val fingerprint = tokens.getOrNull(2)?.takeIf { !it.contains("=") }
+                when {
+                    fingerprint == null -> problems += "缺指纹"
+                    !isHex(fingerprint, 40) -> problems += "指纹不是 40 位 hex"
+                }
+                val doh = kvValue(tokens, "doh")
+                val dot = kvValue(tokens, "dot")
+                val dohOk = isHttps(doh)
+                val dotOk = dot != null && isValidHostPort(dot)
+                if (!dohOk && !dotOk) problems += "缺 doh=/dot="
+                val pubkey = kvValue(tokens, "pubkey")
+                when {
+                    pubkey == null -> problems += "缺 pubkey="
+                    !isHex(pubkey, 64) -> problems += "pubkey 不是 64 位 hex"
+                }
+                if (kvValue(tokens, "domain").isNullOrEmpty()) problems += "缺 domain="
+            }
+
+            else -> {
+                // Plain relay bridge: the first token must be host:port.
+                // A token with neither "." nor ":" is not an address at
+                // all — and not a transport we know, so it is rejected
+                // instead of being silently skipped as before.
+                if (!head.contains(".") && !head.contains(":")) {
+                    problems += "不认得的传输方式"
+                } else {
+                    plainAddressProblem(head)?.let { problems += it }
+                    val fingerprint = tokens.getOrNull(1)?.takeIf { !it.contains("=") }
+                    if (fingerprint != null && !isHex(fingerprint, 40)) {
+                        problems += "指纹不是 40 位 hex"
+                    }
+                }
+            }
+        }
+        return problems
+    }
+
+    /**
+     * Validate pasted custom bridge lines (#14/#15) and return the
+     * usable ones. Throws [IllegalArgumentException] when any line is
+     * bad (all errors at once: first 5 lines, then "等 N 行也有问题")
+     * or when nothing usable is left. The message names only line
+     * numbers and missing fields — never any part of a bridge line.
+     */
+    private fun validateCustomBridges(customText: String): List<String> {
+        val usable = mutableListOf<String>()
+        val errors = mutableListOf<String>()
+        val warnings = mutableListOf<String>()
+        val known = setOf("obfs4", "webtunnel", "snowflake", "meek_lite", "meek", "dnstt")
+        for ((index, rawLine) in customText.lines().withIndex()) {
+            val lineNo = index + 1
+            val line = rawLine.trim()
+            if (line.isEmpty() || line.startsWith("#")) continue
+            val tokens = bridgeTokens(line)
+            val head = tokens[0]
+            val problems = validateBridgeLine(tokens)
+            if (problems.isEmpty()) {
+                usable += line
+                // meek's front is optional for the transport itself:
+                // warn only, never block the start.
+                if ((head == "meek_lite" || head == "meek") &&
+                    kvValue(tokens, "front") == null
+                ) {
+                    warnings += "第 $lineNo 行 $head 缺 front="
+                }
+            } else {
+                val prefix = if (head in known) "第 $lineNo 行 $head " else "第 $lineNo 行 "
+                errors += prefix + problems.joinToString("、")
+            }
+        }
+        for (warning in warnings) {
+            appendLog("[PT] 警告：$warning（只警告，不阻止启动）")
+        }
+        if (errors.isNotEmpty()) {
+            val shown = errors.take(5)
+            val rest = errors.size - shown.size
+            val summary = buildString {
+                append("${errors.size} 行都不合格：")
+                for (error in shown) append("\n").append(error)
+                if (rest > 0) append("\n等 $rest 行也有问题")
+                // Warnings ride along when there is already a
+                // rejection; they never block a start on their own.
+                for (warning in warnings) append("\n").append(warning).append("（警告）")
+            }
+            throw IllegalArgumentException(summary)
+        }
+        if (usable.isEmpty()) {
+            throw IllegalArgumentException(
+                "没有可用的网桥行：自定义网桥是空的。请粘贴至少一行完整的网桥（obfs4／webtunnel／snowflake），再点连接。"
+            )
+        }
+        return usable
+    }
+
     private fun launchAttempt(context: Context, mode: Mode, customText: String) {
         val baseDir = File(context.filesDir, "tor").apply { mkdirs() }
         val dataDir = File(baseDir, "data").apply { mkdirs() }
@@ -481,23 +725,17 @@ object TorManager {
             }
 
             Mode.CUSTOM -> {
-                val lines = customText.lines().map { it.trim() }.filter { it.isNotEmpty() }
-                val usable = mutableListOf<String>()
-                for (line in lines) {
-                    val token = line.substringBefore(" ")
+                // 1.7.11 #14/#15: validate before any transport starts
+                // or torrc is written; throws when a line is bad or
+                // nothing usable is left (the supervisor's catch
+                // reports it and nothing starts).
+                val usable = validateCustomBridges(customText)
+                for (line in usable) {
+                    val token = bridgeTokens(line)[0]
                     val constant = transportConstant(token)
-                    if (constant == null) {
-                        if (token.contains(".") || token.contains(":")) {
-                            // Vanilla bridge (a plain relay address, no transport).
-                            usable += line
-                        } else {
-                            appendLog("[PT] 不认识的传输方式「$token」，跳过该行")
-                        }
-                        continue
-                    }
+                    if (constant == null) continue // Plain relay bridge.
                     if (constant == IPtProxy.Snowflake) configureSnowflake(controller, line)
                     if (constant !in transports) transports += constant
-                    usable += line
                 }
                 bridgeLines = usable
             }

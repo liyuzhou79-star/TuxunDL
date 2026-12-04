@@ -4,6 +4,7 @@
     <string name="rules_no_profile">未選擇設定檔，請先選擇設定檔再編輯它的規則。</string>
     <string name="rules_empty">還沒有自定義規則，點右上角 + 新增一條。</string>
     <string name="rules_saved">已儲存，重啟代理後生效。</string>
+    <string name="custom_rules_not_effective">自訂規則未生效：%1$s</string>
     <string name="rule_add">新增規則</string>
     <string name="rule_edit">編輯規則</string>
     <string name="rule_type">類型</string>
@@ -57,6 +58,7 @@
     <string name="dns_fallback">Fallback</string>
     <string name="dns_fallback_hint">每行一個，例如 1.1.1.1</string>
     <string name="dns_saved">已儲存，重啟代理後生效。</string>
+    <string name="custom_dns_not_effective">自訂 DNS 未生效：%1$s</string>
     <string name="card_traffic_monitor">流量監控卡片</string>
     <string name="card_proxy">出口資訊卡片</string>
     <string name="traffic_monitor">流量監控</string>
