@@ -2862,9 +2862,12 @@ private fun TrafficMonitorCard(
                         // Paywall gate (1.7.5, design card "定案二补"):
                         // only this fullscreen entry is gated — the
                         // inline mini chart and the advanced panel are
-                        // not. Unlocked or in trial: straight to the
-                        // chart; otherwise the paywall menu opens.
-                        if (isPaywallUnlocked(cardUiStore)) {
+                        // not. Free flavour (PAYWALL_ENABLED = false)
+                        // opens the chart directly, no menu at all.
+                        // Paid flavour: unlocked or in trial goes
+                        // straight to the chart; otherwise the paywall
+                        // menu opens.
+                        if (!BuildConfig.PAYWALL_ENABLED || isPaywallUnlocked(cardUiStore)) {
                             state.showTrafficChart = true
                         } else {
                             state.showPaywall = true

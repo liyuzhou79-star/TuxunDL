@@ -2,6 +2,7 @@ package com.tuxundl.android.util
 
 import android.content.Context
 import android.os.Build
+import com.tuxundl.android.BuildConfig
 import com.tuxundl.android.common.util.packageName
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -526,8 +527,11 @@ object UpdateChecker {
      * Pick the APK asset matching this build: the legacy package
      * (applicationId ending in `.legacy`) takes the `legacy` + `armeabi-v7a`
      * asset; the standard package takes a non-legacy asset for the device's
-     * ABI (arm64 when supported, otherwise armeabi-v7a). Null when the
-     * release has no matching asset.
+     * ABI (arm64 when supported, otherwise armeabi-v7a). Since 1.7.5 the
+     * release page carries a `-paid-` and a `-free-` APK per ABI: stay on
+     * the same variant this build was compiled with, and fall back to the
+     * plain ABI match for older releases whose file names carry no variant
+     * marker. Null when the release has no matching asset.
      */
     private fun pickAsset(assets: JSONArray?): PickedAsset? {
         if (assets == null) return null
@@ -550,6 +554,7 @@ object UpdateChecker {
 
         val isLegacyPackage = packageName.endsWith(".legacy")
         val deviceSupportsArm64 = Build.SUPPORTED_ABIS.contains("arm64-v8a")
+        val variantMarker = if (BuildConfig.PAYWALL_ENABLED) "paid" else "free"
 
         return when {
             isLegacyPackage -> candidates.firstOrNull {
@@ -557,10 +562,14 @@ object UpdateChecker {
             }
 
             deviceSupportsArm64 -> candidates.firstOrNull {
+                !it.name.contains("legacy") && it.name.contains("arm64") && it.name.contains(variantMarker)
+            } ?: candidates.firstOrNull {
                 !it.name.contains("legacy") && it.name.contains("arm64")
             }
 
             else -> candidates.firstOrNull {
+                !it.name.contains("legacy") && it.name.contains("armeabi-v7a") && it.name.contains(variantMarker)
+            } ?: candidates.firstOrNull {
                 !it.name.contains("legacy") && it.name.contains("armeabi-v7a")
             }
         }

@@ -137,6 +137,7 @@ subprojects {
                 dimension = flavorDimensionList[0]
                 buildConfigField("boolean", "PREMIUM", "Boolean.parseBoolean(\"false\")")
                 buildConfigField("boolean", "IS_TV", "Boolean.parseBoolean(\"false\")")
+                buildConfigField("boolean", "PAYWALL_ENABLED", "false")
 
                 resValue("string", "launch_name", "@string/launch_name_alpha")
                 resValue("string", "application_name", "@string/application_name_alpha")
@@ -147,6 +148,26 @@ subprojects {
                 dimension = flavorDimensionList[0]
                 buildConfigField("boolean", "PREMIUM", "Boolean.parseBoolean(\"false\")")
                 buildConfigField("boolean", "IS_TV", "Boolean.parseBoolean(\"false\")")
+                // Paid build (1.7.5): the traffic-chart paywall gate is
+                // compiled in; the free flavor below turns it off.
+                buildConfigField("boolean", "PAYWALL_ENABLED", "true")
+
+                resValue("string", "launch_name", "@string/launch_name_meta")
+                resValue("string", "application_name", "@string/application_name_meta")
+            }
+
+            // Free build (1.7.5): the exact same app and version as
+            // meta, except the paywall gate is compiled out — the
+            // traffic chart opens directly, no paywall menu, no trial
+            // bookkeeping. Same applicationId, version and signature,
+            // so it installs over the paid build and vice versa. It
+            // ships in the same GitHub release, file names carry
+            // "-free-" instead of "-paid-".
+            create("free") {
+                dimension = flavorDimensionList[0]
+                buildConfigField("boolean", "PREMIUM", "Boolean.parseBoolean(\"false\")")
+                buildConfigField("boolean", "IS_TV", "Boolean.parseBoolean(\"false\")")
+                buildConfigField("boolean", "PAYWALL_ENABLED", "false")
 
                 resValue("string", "launch_name", "@string/launch_name_meta")
                 resValue("string", "application_name", "@string/application_name_meta")
@@ -175,6 +196,7 @@ subprojects {
                 }
                 buildConfigField("boolean", "PREMIUM", "Boolean.parseBoolean(\"false\")")
                 buildConfigField("boolean", "IS_TV", "Boolean.parseBoolean(\"true\")")
+                buildConfigField("boolean", "PAYWALL_ENABLED", "false")
 
                 resValue("string", "launch_name", "@string/launch_name_meta")
                 resValue("string", "application_name", "@string/application_name_meta")
@@ -185,6 +207,9 @@ subprojects {
 
         sourceSets {
             getByName("meta") {
+                java.srcDirs("src/foss/java")
+            }
+            getByName("free") {
                 java.srcDirs("src/foss/java")
             }
             getByName("alpha") {
