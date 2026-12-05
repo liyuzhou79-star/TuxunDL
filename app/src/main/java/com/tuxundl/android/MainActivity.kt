@@ -69,6 +69,7 @@ import kotlinx.coroutines.withContext
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import com.tuxundl.android.design.R as DesignR
+import com.tuxundl.android.log.CrashLog
 
 class MainActivity : BaseActivity<MainDesign>() {
     private val uiState = MainUiState()
@@ -131,7 +132,13 @@ class MainActivity : BaseActivity<MainDesign>() {
     }
 
     override suspend fun main() {
-        dailyTraffic = TrafficSampler.dailyStore
+        // 1.7.15: only bind the store when the sampler actually
+        // initialised it. When init failed, dailyTraffic stays
+        // uninitialised and every read goes through
+        // isDailyStoreReady() first — never touch it bare.
+        if (TrafficSampler.isDailyStoreReady()) {
+            dailyTraffic = TrafficSampler.dailyStore
+        }
         savedConnections = SavedConnectionStore(filesDir.resolve("saved-connections.json"))
 
         // First-launch day for the easter egg's "days used" counter.
@@ -143,6 +150,22 @@ class MainActivity : BaseActivity<MainDesign>() {
             uiState.savedConnections = savedConnections.load()
         }
         refreshDailyState()
+
+        // 1.7.15: the geo copy failed in MainApplication (hardening,
+        // not a fix — the 1.7.13 cause is still undiagnosed). Say so
+        // once, in a long Snackbar on the same channel as the other
+        // startup notices; the home power button stays OFF, the
+        // service simply never came up. Consumed here so a recreate
+        // does not show it again.
+        if (CrashLog.geoCopyFailure != null) {
+            CrashLog.geoCopyFailure = null
+            launch {
+                uiState.snackbarHostState.showSnackbar(
+                    message = getString(R.string.crash_geo_failed),
+                    duration = SnackbarDuration.Long,
+                )
+            }
+        }
 
         fetch()
         checkUpdateOnStartup()
@@ -684,6 +707,10 @@ class MainActivity : BaseActivity<MainDesign>() {
 
     /** Push the stored daily totals into the home-screen state. */
     private fun refreshDailyState() {
+        // 1.7.15: when the sampler never initialised, there is no
+        // store to read — leave the zero snapshot alone and let the
+        // traffic views show their empty state.
+        if (!TrafficSampler.isDailyStoreReady()) return
         // The store is fed by TrafficSampler on its own thread;
         // reads take the same lock as its writes.
         synchronized(dailyTraffic) {

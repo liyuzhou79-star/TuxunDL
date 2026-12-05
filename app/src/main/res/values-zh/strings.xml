@@ -441,4 +441,21 @@
     <string name="freebar_go_pay">去付款</string>
     <string name="freebar_go_tuxunchat">去 TuxunChat</string>
     <string name="freebar_footnote">自愿付费，不强制；TCPay 是站内虚拟币，不能充值、不能提现、不能换现金「娱乐」</string>
+    <!-- 1.7.15 诊断版：上次崩溃记录（crash_）与免费条“本月流量未知”兜底。 -->
+    <string name="crash_record_title">上次崩溃记录</string>
+    <string name="crash_record_empty_short">暂无记录</string>
+    <string name="crash_record_empty_title">暂无崩溃记录</string>
+    <string name="crash_record_empty_body">没有抓到过崩溃或启动异常。出现闪退后先重开一次，再来这里查看。</string>
+    <string name="crash_record_private_note">记录只保存在本机，不会自动上传。</string>
+    <string name="crash_record_guard_note">启动时拦下的异常（不是闪退本身）。</string>
+    <string name="crash_record_copy">复制</string>
+    <string name="crash_record_copied">已复制，可直接粘贴发回来。</string>
+    <string name="crash_record_share">分享</string>
+    <string name="crash_record_clear">清除记录</string>
+    <string name="crash_record_clear_title">清除崩溃记录？</string>
+    <string name="crash_record_clear_body">清除后就找不回来了，发给我们之前别点。</string>
+    <string name="crash_record_cleared">已清除。</string>
+    <string name="crash_record_read_failed">记录文件损坏，读不出来。</string>
+    <string name="crash_geo_failed">地理文件没拷好，代理可能起不来。详情见设置 → 上次崩溃记录。</string>
+    <string name="freebar_monthly_unknown">未知</string>
 </resources>

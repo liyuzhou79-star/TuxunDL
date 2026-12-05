@@ -441,4 +441,22 @@
     <string name="freebar_go_pay">Pay now</string>
     <string name="freebar_go_tuxunchat">Open TuxunChat</string>
     <string name="freebar_footnote">Voluntary, never forced. TCPay coins are in-app virtual coins — no top-up, no withdrawal, no cash value. For fun.</string>
+    <!-- 1.7.15 diagnostics: last crash record (crash_) and the
+         free-user bar's "monthly traffic unknown" fallback. -->
+    <string name="crash_record_title">Last crash record</string>
+    <string name="crash_record_empty_short">No record</string>
+    <string name="crash_record_empty_title">No crash record yet</string>
+    <string name="crash_record_empty_body">No crash or startup error has been recorded yet. If the app crashes, reopen it once, then come back here.</string>
+    <string name="crash_record_private_note">Records stay on this device and are never uploaded automatically.</string>
+    <string name="crash_record_guard_note">Startup issue caught before the crash (not a crash itself).</string>
+    <string name="crash_record_copy">Copy</string>
+    <string name="crash_record_copied">Copied — paste it back in chat.</string>
+    <string name="crash_record_share">Share</string>
+    <string name="crash_record_clear">Clear record</string>
+    <string name="crash_record_clear_title">Clear the crash record?</string>
+    <string name="crash_record_clear_body">Once cleared it cannot be recovered. Do not clear it before sending it to us.</string>
+    <string name="crash_record_cleared">Cleared.</string>
+    <string name="crash_record_read_failed">The record file is damaged and cannot be read.</string>
+    <string name="crash_geo_failed">The map data failed to copy, so the proxy may not start. See Settings → Last crash record for details.</string>
+    <string name="freebar_monthly_unknown">Unknown</string>
 </resources>
