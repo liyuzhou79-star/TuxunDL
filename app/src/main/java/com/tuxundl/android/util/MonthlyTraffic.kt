@@ -41,11 +41,17 @@ class MonthlyTrafficStore(private val file: File) {
     private var down: Long = 0L
     private var prevMonth: MonthlyTraffic? = null
 
-    private val monthFormat = SimpleDateFormat("yyyy-MM", Locale.US)
-    private val dateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.US)
-
+    /**
+     * Fresh instances per call (1.7.16): these used to be fields
+     * declared AFTER the `month` initializer above, so
+     * `currentMonthKey()` ran while they were still null and every
+     * construction threw NPE — the 1.7.13 silent crash. Creating
+     * them per call also respects SimpleDateFormat not being
+     * thread-safe; same precedent as CrashLog.kt.
+     */
     /** Key for the current month in the device's local timezone. */
-    fun currentMonthKey(): String = monthFormat.format(Calendar.getInstance().time)
+    fun currentMonthKey(): String =
+        SimpleDateFormat("yyyy-MM", Locale.US).format(Calendar.getInstance().time)
 
     /** True once the file exists on disk (seeded or written). */
     fun exists(): Boolean = file.exists()
@@ -112,6 +118,7 @@ class MonthlyTrafficStore(private val file: File) {
      */
     fun seedFromDaily(daily: DailyTrafficStore): Boolean {
         if (file.exists()) return false
+        val dateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.US)
         val cal = Calendar.getInstance()
         val today = dateFormat.format(cal.time)
         cal.set(Calendar.DAY_OF_MONTH, 1)
