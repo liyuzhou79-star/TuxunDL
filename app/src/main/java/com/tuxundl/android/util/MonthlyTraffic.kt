@@ -20,12 +20,10 @@ data class MonthlyTraffic(
  * `{"month": "2026-12", "up": 123, "down": 456,
  *   "prevMonth": {"month": "2026-11", "up": 1, "down": 2}}`.
  *
- * This is what the home free-user bar's "how much traffic is left
- * this month" is computed from (1.7.6, design card
- * docs/design/free-user-bar-1.7.6.md §4): 800 GiB minus this
- * month's up+down. The daily file only keeps 14 days, so it cannot
- * answer "this month" for a month older than two weeks — hence a
- * separate monthly accumulator, in the same shape as
+ * This is what "how much traffic was used this month" is computed
+ * from: this month's up+down. The daily file only keeps 14 days, so
+ * it cannot answer "this month" for a month older than two weeks —
+ * hence a separate monthly accumulator, in the same shape as
  * [DailyTrafficStore] (JSONObject + atomic tmp+rename write).
  *
  * Ownership mirrors the daily store exactly: only TrafficSampler's
