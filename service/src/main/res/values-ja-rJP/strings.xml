@@ -16,4 +16,9 @@
     <string name="provider_files">外部リソースファイル</string>
     <string name="profile_updater">プロファイルの更新</string>
     <string name="profile_updating">プロファイルを更新中</string>
+    <string name="notification_title_running">TuxunDL 実行中 · %1$s</string>
+    <string name="notification_no_profile">プロファイルが選択されていません</string>
+    <string name="notification_traffic_total">使用済み ↑ %1$s ↓ %2$s</string>
+    <string name="format_update_failure_retry">%1$sの更新に失敗しました：%2$s。%3$sに再試行します（2回中%4$d回目）。</string>
+    <string name="format_update_failure_final">%1$sの更新に失敗しました：%2$s。2回再試行しました。次回の定期更新は%3$sです。</string>
 </resources>
