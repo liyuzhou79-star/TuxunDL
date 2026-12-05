@@ -1390,7 +1390,7 @@ private fun PowerCircle(
             }
             if (state.torAvailable) {
                 DropdownMenuItem(
-                    text = { Text(text = "洋葱路由（Tor）") },
+                    text = { Text(text = stringResource(DesignR.string.tor_mode_menu)) },
                     onClick = {
                         menuOpen = false
                         onRequest(MainDesign.Request.OpenTor)
@@ -1510,7 +1510,7 @@ private fun ModeSelector(
         stringResource(DesignR.string.rule_mode),
         stringResource(DesignR.string.global_mode),
         stringResource(DesignR.string.direct_mode),
-    ) + if (state.torAvailable) listOf("洋葱路由") else emptyList()
+    ) + if (state.torAvailable) listOf(stringResource(DesignR.string.tor_mode)) else emptyList()
 
     // Sliding-pill segmented row: the selected background glides.
     TuxunSegmentedRow(

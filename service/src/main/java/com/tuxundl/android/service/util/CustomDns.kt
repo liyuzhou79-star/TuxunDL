@@ -2,6 +2,7 @@ package com.tuxundl.android.service.util
 
 import android.content.Context
 import com.tuxundl.android.common.log.Log
+import com.tuxundl.android.service.R
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -44,13 +45,13 @@ fun loadCustomDns(file: File): CustomDnsSettings {
  * thinks is on. Throws [IllegalStateException] with a plain-language
  * reason the caller can show as-is.
  */
-fun loadCustomDnsStrict(file: File): CustomDnsSettings {
+fun loadCustomDnsStrict(context: Context, file: File): CustomDnsSettings {
     if (!file.exists()) return CustomDnsSettings()
 
     try {
         return parseCustomDns(file.readText())
     } catch (e: Exception) {
-        throw IllegalStateException("自定义 DNS 设置文件损坏，读不出来")
+        throw IllegalStateException(context.getString(R.string.custom_dns_file_corrupt))
     }
 }
 
@@ -124,7 +125,7 @@ private fun injectDnsInner(context: Context, profileDir: File): InjectResult {
 
         if (!configFile.exists()) return InjectResult.Applied
 
-        val settings = loadCustomDnsStrict(context.customDnsFile())
+        val settings = loadCustomDnsStrict(context, context.customDnsFile())
 
         val original = configFile.readText()
         val lines = original.split("\n")
@@ -143,13 +144,13 @@ private fun injectDnsInner(context: Context, profileDir: File): InjectResult {
         var result: InjectResult = InjectResult.Applied
         if (settings.enabled && (nameservers.isNotEmpty() || fallback.isNotEmpty())) {
             if (!insertDnsBlock(lines, nameservers, fallback)) {
-                result = InjectResult.Skipped("该订阅用了流式 dns 写法，自定义内容插不进去")
+                result = InjectResult.Skipped(context.getString(R.string.custom_dns_streaming_skip))
             }
         } else if (settings.enabled) {
             // On but nothing to write: a soft skip, not a failure —
             // the user may be mid-edit, and blocking the load over an
             // empty list would be too heavy.
-            result = InjectResult.Skipped("已启用，但一个地址都没填")
+            result = InjectResult.Skipped(context.getString(R.string.custom_dns_nothing_entered))
         }
 
         val updated = lines.joinToString("\n") + "\n"
@@ -164,9 +165,9 @@ private fun injectDnsInner(context: Context, profileDir: File): InjectResult {
         // The strict loader already phrases its own failure in plain
         // words; anything else is a profile read/write problem.
         val reason = if (e is IllegalStateException) {
-            e.message ?: "自定义 DNS 设置文件损坏，读不出来"
+            e.message ?: context.getString(R.string.custom_dns_file_corrupt)
         } else {
-            "自定义 DNS 注入失败，配置文件读不出来或写不进去"
+            context.getString(R.string.custom_dns_inject_failed)
         }
         return InjectResult.Failed(reason)
     }

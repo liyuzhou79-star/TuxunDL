@@ -21,4 +21,13 @@
     <string name="profile_updating">配置更新中</string>
     <string name="profile_service_status">配置文件服务状态</string>
     <string name="profile_process_result">配置文件处理结果</string>
+    <string name="profile_save_interrupted">保存被并发修改打断，请重试</string>
+    <string name="custom_dns_file_corrupt">自定义 DNS 设置文件损坏，读不出来</string>
+    <string name="custom_dns_streaming_skip">该订阅用了流式 dns 写法，自定义内容插不进去</string>
+    <string name="custom_dns_nothing_entered">已启用，但一个地址都没填</string>
+    <string name="custom_dns_inject_failed">自定义 DNS 注入失败，配置文件读不出来或写不进去</string>
+    <string name="custom_rules_file_corrupt">自定义规则文件损坏，读不出来</string>
+    <string name="custom_rules_streaming_skip">该订阅用了流式 rules 写法，自定义内容插不进去</string>
+    <string name="custom_rules_inject_failed">自定义规则注入失败，配置文件读不出来或写不进去</string>
+    <string name="url_hidden">(链接已隐藏)</string>
 </resources>

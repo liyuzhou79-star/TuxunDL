@@ -107,7 +107,7 @@ object ProfileProcessor {
                         // the message arrives verbatim, and both call
                         // sites only use e.message — so the wording here
                         // is what the user sees.
-                        throw IllegalStateException("保存被并发修改打断，请重试")
+                        throw IllegalStateException(context.getString(R.string.profile_save_interrupted))
                     }
                 }
             }

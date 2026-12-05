@@ -445,4 +445,17 @@
     <string name="crash_record_read_failed">記錄檔案損壞，讀不出來。</string>
     <string name="crash_geo_failed">地理檔案沒拷好，代理可能起不來。詳情見設定 → 上次當機記錄。</string>
     <string name="freebar_monthly_unknown">未知</string>
+    <string name="add">新增</string>
+    <string name="card_profile">設定檔卡片</string>
+    <string name="card_providers">Providers 卡片</string>
+    <string name="card_traffic">流量卡片</string>
+    <string name="home_cards">首頁卡片</string>
+    <string name="theme_blue">藍色主題</string>
+    <string name="theme_default">預設</string>
+    <string name="theme_mono">灰黑</string>
+    <string name="theme_palette">主題</string>
+    <string name="theme_sakura">櫻花粉</string>
+    <string name="traffic">流量</string>
+    <string name="traffic_download">下載</string>
+    <string name="traffic_upload">上傳</string>
 </resources>

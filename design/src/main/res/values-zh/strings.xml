@@ -299,4 +299,26 @@
     <string name="shortcut_start_long">启动代理服务</string>
     <string name="shortcut_stop_short">停止代理</string>
     <string name="shortcut_stop_long">停止代理服务</string>
+    <string name="allow_origins">外部控制器允许来源</string>
+    <string name="allow_private_network">外部控制器允许私有网络</string>
+    <string name="application_name_alpha">TuxunDL</string>
+    <string name="application_name_meta">TuxunDL</string>
+    <string name="external_controller">外部控制器</string>
+    <string name="external_controller_tls">外部控制器 TLS</string>
+    <string name="launch_name_alpha">TuxunDL</string>
+    <string name="launch_name_meta">TuxunDL</string>
+    <string name="secret">密钥</string>
+    <string name="sniff_http_override_destination">嗅探 HTTP 覆盖目标</string>
+    <string name="sniff_http_ports">嗅探 HTTP 端口</string>
+    <string name="sniff_quic_override_destination">嗅探 QUIC 覆盖目标</string>
+    <string name="sniff_quic_ports">嗅探 QUIC 端口</string>
+    <string name="sniff_tls_override_destination">嗅探 TLS 覆盖目标</string>
+    <string name="sniff_tls_ports">嗅探 TLS 端口</string>
+    <string name="tun_stack_gvisor">Gvisor 协议栈</string>
+    <string name="tun_stack_mips">Mips 协议栈</string>
+    <string name="tun_stack_mixed">混合协议栈</string>
+    <string name="tun_stack_mode">协议栈模式</string>
+    <string name="tun_stack_system">系统协议栈</string>
+    <string name="tor_mode">洋葱路由</string>
+    <string name="tor_mode_menu">洋葱路由（Tor）</string>
 </resources>
