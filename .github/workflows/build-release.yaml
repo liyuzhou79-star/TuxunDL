@@ -130,23 +130,18 @@ jobs:
 
       # -PreleaseAbis=true trims the ABI splits to the two that ship
       # (arm64-v8a + armeabi-v7a, no universal / x86 / x86_64); see the
-      # splits block in the root build.gradle.kts. One run builds both
-      # variants: meta (paid, paywall compiled in) and free (same app
-      # and version, paywall compiled out). Same applicationId, version
-      # and signature, so either installs over the other.
+      # splits block in the root build.gradle.kts. This run builds
+      # only the free variant (1.7.18: the paid flavour no longer
+      # ships). Same applicationId, version and signature as before.
       - name: Release Build
         if: success()
-        run: ./gradlew --no-daemon app:assembleMetaRelease app:assembleFreeRelease -PreleaseAbis=true
+        run: ./gradlew --no-daemon app:assembleFreeRelease -PreleaseAbis=true
 
-      # Rename the two variants into plain file names that say which is
-      # which, and stage them for upload. The raw outputs are
-      # tuxundl-<version>-<flavor>-<abi>-release.apk; "meta" says
-      # nothing to a user, so the paid one becomes "-paid-" and the
-      # free one "-free-". Free files are listed first in the upload
-      # below on purpose: the in-app updater in 1.7.4 and earlier
-      # takes the first matching arm64 asset, and free-first keeps
-      # those users on the free build; 1.7.5's updater picks by
-      # variant instead (UpdateCheck.pickAsset).
+      # Rename the free outputs into plain file names and stage them
+      # for upload. The raw outputs are
+      # tuxundl-<version>-<flavor>-<abi>-release.apk; the free one
+      # becomes "-free-". The in-app updater picks by variant
+      # (UpdateCheck.pickAsset).
       - name: Stage release artifacts
         if: success()
         run: |
@@ -155,9 +150,6 @@ jobs:
           cp "app/build/outputs/apk/free/release/tuxundl-$V-free-arm64-v8a-release.apk" "release-assets/tuxundl-$V-free-arm64-v8a.apk"
           cp "app/build/outputs/apk/free/release/tuxundl-$V-free-armeabi-v7a-release.apk" "release-assets/tuxundl-$V-free-armeabi-v7a.apk"
           cp "app/build/outputs/apk/free/release/output-metadata.json" "release-assets/output-metadata-free.json"
-          cp "app/build/outputs/apk/meta/release/tuxundl-$V-meta-arm64-v8a-release.apk" "release-assets/tuxundl-$V-paid-arm64-v8a.apk"
-          cp "app/build/outputs/apk/meta/release/tuxundl-$V-meta-armeabi-v7a-release.apk" "release-assets/tuxundl-$V-paid-armeabi-v7a.apk"
-          cp "app/build/outputs/apk/meta/release/output-metadata.json" "release-assets/output-metadata-paid.json"
           ls -l release-assets
 
       - name: Tag Repo
@@ -176,9 +168,6 @@ jobs:
             release-assets/tuxundl-${{ steps.process-version.outputs.versonName }}-free-arm64-v8a.apk
             release-assets/tuxundl-${{ steps.process-version.outputs.versonName }}-free-armeabi-v7a.apk
             release-assets/output-metadata-free.json
-            release-assets/tuxundl-${{ steps.process-version.outputs.versonName }}-paid-arm64-v8a.apk
-            release-assets/tuxundl-${{ steps.process-version.outputs.versonName }}-paid-armeabi-v7a.apk
-            release-assets/output-metadata-paid.json
           generate_release_notes: true
 
       - name: Release Changelog Builder

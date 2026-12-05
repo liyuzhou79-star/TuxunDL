@@ -233,13 +233,6 @@
     <string name="onboarding_done_title">You are all set</string>
     <string name="onboarding_done_body">Welcome to TuxunDL. Tap the big button on the home screen to connect.</string>
     <string name="onboarding_start">Start using</string>
-    <string name="onboarding_paid_title">Free is enough to start</string>
-    <string name="onboarding_paid_subtitle">800GiB free every month — plenty for everyday use.</string>
-    <string name="onboarding_paid_free">Free: 800GiB every month, resets on the 1st</string>
-    <string name="onboarding_paid_buyout">Buyout: 120 TCPay coins, once, all features forever</string>
-    <string name="onboarding_paid_trial">Trial: new users get all features free for 365 days</string>
-    <string name="onboarding_paid_learn_more">Learn more</string>
-    <string name="onboarding_paid_footnote">Voluntary, never forced. TCPay coins are in-app virtual coins — no top-up, no withdrawal, no cash value. For fun.</string>
     <string name="onboarding_skip_top">Skip</string>
     <string name="onboarding_save_failed">Couldn’t save — tap again</string>
     <string name="home_edit_done">Done</string>
@@ -402,45 +395,6 @@
     <string name="schedule_start_failed_text">The system blocked the background start. Tap to start now.</string>
     <string name="schedule_start_consent_text">VPN permission is still needed. Open the app and tap start once.</string>
     <string name="schedule_start_now">Start now</string>
-    <string name="paywall_title">Traffic Monitor is a paid feature</string>
-    <string name="paywall_desc">Free 800 GiB of traffic every month; pay 120 TCPay coins once to unlock all features</string>
-    <string name="paywall_download_label">Download TuxunChat</string>
-    <string name="paywall_download_hint">Enter the code or scan to pay 120 coins in TuxunChat\'s TCPay</string>
-    <string name="paywall_order_code_label">Order code</string>
-    <string name="paywall_copy_code">Copy order code</string>
-    <string name="paywall_code_copied">Copied</string>
-    <string name="paywall_close">Close</string>
-    <string name="paywall_trial">Try free</string>
-    <string name="paywall_open_releases">Open download page</string>
-    <string name="paywall_channel_not_ready">Payments aren\'t open yet — start a free trial first</string>
-    <string name="paywall_checking">Checking payment…</string>
-    <string name="paywall_trial_title">Free trial for 365 days</string>
-    <string name="paywall_trial_body">This is a non-profit community project — claiming gives you 365 days, and you can keep claiming after it expires. If you like it, we\'d really love you to visit our TuxunChat — even just a star means a lot</string>
-    <string name="paywall_trial_star">Star TuxunChat</string>
-    <string name="paywall_trial_got_it">Got it</string>
-    <string name="paywall_trial_expire_soon">Your trial has %1$d days left — Traffic Monitor will lock again when it ends</string>
-    <string name="paywall_trial_expired">Your trial has expired — claim again for another 365 days</string>
-    <string name="paywall_section_about">Free is enough</string>
-    <string name="paywall_section_download">Download TuxunChat</string>
-    <string name="paywall_section_payment">Pay with order code</string>
-    <string name="freebar_free_user">Free user</string>
-    <string name="freebar_trial_days_left">%1$d days of trial left</string>
-    <string name="freebar_trial_not_claimed">Trial not claimed</string>
-    <string name="freebar_trial_expired">Trial expired — claim again</string>
-    <string name="freebar_monthly_title">This month’s traffic</string>
-    <string name="freebar_monthly_used">Used %1$s of 800 GiB</string>
-    <string name="freebar_monthly_left">%1$s left</string>
-    <string name="freebar_monthly_over">%1$s over</string>
-    <string name="freebar_monthly_reset">Resets on the 1st of next month</string>
-    <string name="freebar_trial_title">Trial</string>
-    <string name="freebar_trial_started">Started: %1$s</string>
-    <string name="freebar_trial_ends">Ends: %1$s</string>
-    <string name="freebar_trial_claim">Claim 365-day trial</string>
-    <string name="freebar_renew_title">Renew / pay</string>
-    <string name="freebar_buyout">120 TCPay coins, once, all features forever</string>
-    <string name="freebar_go_pay">Pay now</string>
-    <string name="freebar_go_tuxunchat">Open TuxunChat</string>
-    <string name="freebar_footnote">Voluntary, never forced. TCPay coins are in-app virtual coins — no top-up, no withdrawal, no cash value. For fun.</string>
     <!-- 1.7.15 diagnostics: last crash record (crash_) and the
          free-user bar's "monthly traffic unknown" fallback. -->
     <string name="crash_record_title">Last crash record</string>
@@ -458,5 +412,4 @@
     <string name="crash_record_cleared">Cleared.</string>
     <string name="crash_record_read_failed">The record file is damaged and cannot be read.</string>
     <string name="crash_geo_failed">The map data failed to copy, so the proxy may not start. See Settings → Last crash record for details.</string>
-    <string name="freebar_monthly_unknown">Unknown</string>
 </resources>
