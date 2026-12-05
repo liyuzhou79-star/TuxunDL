@@ -170,6 +170,15 @@ object TrafficSampler {
         private set
 
     /**
+     * True once init() has created the daily store (1.7.15). UI code
+     * must ask here instead of `TrafficSampler::dailyStore
+     * .isInitialized` — the private setter makes the backing field
+     * inaccessible from outside this object. Same precedent as
+     * [isMonthlyStoreReady].
+     */
+    fun isDailyStoreReady(): Boolean = ::dailyStore.isInitialized
+
+    /**
      * True once init() has created the monthly store (1.7.6). UI code
      * must ask here instead of `TrafficSampler::monthlyStore
      * .isInitialized` — the private setter makes the backing field
@@ -270,13 +279,17 @@ object TrafficSampler {
 
     fun init(application: Application) {
         if (started) return
-        started = true
         app = application
         uiStore = UiStore(application)
         dailyStore = DailyTrafficStore(File(application.filesDir, DAILY_FILE))
         runCatching { dailyStore.load() }
         monthlyStore = MonthlyTrafficStore(File(application.filesDir, MONTHLY_FILE))
         runCatching { monthlyStore.load() }
+        // 1.7.15: only mark started once the stores exist. If a
+        // constructor above throws, started stays false so the next
+        // process start can retry instead of being locked in a
+        // "started but never initialised" state.
+        started = true
 
         // Role by process (1.6.1): the :background process records,
         // every other process (in practice: the UI) only reads. The

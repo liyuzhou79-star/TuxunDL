@@ -15,6 +15,7 @@ import com.tuxundl.android.core.model.ConfigurationOverride
 import com.tuxundl.android.design.SettingsDesign
 import com.tuxundl.android.design.model.DarkMode
 import com.tuxundl.android.design.store.UiStore.Companion.mainActivityAlias
+import com.tuxundl.android.log.CrashLog
 import com.tuxundl.android.ui.SettingsScreen
 import com.tuxundl.android.ui.SettingsUiState
 import com.tuxundl.android.ui.theme.TuxunDLTheme
@@ -93,6 +94,9 @@ class SettingsActivity : BaseActivity<SettingsDesign>() {
             uiState.privacyOverrideLoaded = true
         }
 
+        // 1.7.15: one-line crash-record state for the settings entry.
+        uiState.crashRecordSummary = CrashLog.peekSummary(this)
+
         while (isActive) {
             select<Unit> {
                 events.onReceive {
@@ -118,6 +122,8 @@ class SettingsActivity : BaseActivity<SettingsDesign>() {
                             startActivity(DnsSettingsActivity::class.intent)
                         SettingsDesign.Request.StartBackup ->
                             startActivity(BackupActivity::class.intent)
+                        SettingsDesign.Request.OpenCrashRecord ->
+                            startActivity(CrashRecordActivity::class.intent)
                         SettingsDesign.Request.CheckUpdate ->
                             checkUpdate()
                     }
@@ -270,6 +276,14 @@ class SettingsActivity : BaseActivity<SettingsDesign>() {
                 android.Manifest.permission.POST_NOTIFICATIONS,
             )
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+
+        // 1.7.15: the user may have cleared the record on the
+        // record page — re-read so the entry subtitle follows.
+        uiState.crashRecordSummary = CrashLog.peekSummary(this)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

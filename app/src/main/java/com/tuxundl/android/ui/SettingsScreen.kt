@@ -63,6 +63,14 @@ class SettingsUiState {
      */
     var updateCheckSummary by mutableStateOf<String?>(null)
 
+    /**
+     * One-line crash-record state under the "last crash record"
+     * entry (1.7.15): the record's time, or null when there is no
+     * record. Refreshed in main() and onResume so a clear on the
+     * record page is reflected when coming back here.
+     */
+    var crashRecordSummary by mutableStateOf<String?>(null)
+
     /** Non-null while the update-check result dialog is shown. */
     var updateMessage by mutableStateOf<String?>(null)
 
@@ -392,6 +400,19 @@ fun SettingsScreen(
                 icon = DesignR.drawable.ic_baseline_meta,
                 title = stringResource(DesignR.string.meta_features),
                 onClick = { onRequest(SettingsDesign.Request.StartMetaFeature) },
+            )
+            // 1.7.15 diagnostics: the last crash / startup-guard
+            // record. Sits outside the TV gate below so the TV
+            // build sees it too — TV needs the diagnosis entry
+            // just as much. Always tappable: opening it with no
+            // record shows the empty state, which itself confirms
+            // the feature is there and nothing was caught.
+            SettingsEntryCard(
+                icon = DesignR.drawable.ic_baseline_info,
+                title = stringResource(R.string.crash_record_title),
+                summary = state.crashRecordSummary
+                    ?: stringResource(R.string.crash_record_empty_short),
+                onClick = { onRequest(SettingsDesign.Request.OpenCrashRecord) },
             )
             // TV Beta: no update entries at all — the checker only
             // knows the phone line's tags, and the Windows-edition

@@ -170,10 +170,14 @@ private fun formatDay(millis: Long): String =
     SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date(millis))
 
 /** Fresh monthly totals from the shared file (UI process only reads). */
-private fun readMonthly(): MonthlyTraffic {
+private fun readMonthly(): MonthlyTraffic? {
     return try {
+        // 1.7.15: when the sampler never initialised, the monthly
+        // store does not exist — null, not a zeroed record, so the
+        // sheet can say the numbers are unknown instead of making
+        // up a full 800 GiB remaining.
         if (!TrafficSampler.isMonthlyStoreReady()) {
-            MonthlyTraffic("", 0L, 0L)
+            null
         } else {
             synchronized(TrafficSampler.monthlyStore) {
                 TrafficSampler.monthlyStore.load()
@@ -181,7 +185,7 @@ private fun readMonthly(): MonthlyTraffic {
             }
         }
     } catch (e: Exception) {
-        MonthlyTraffic("", 0L, 0L)
+        null
     }
 }
 
@@ -196,12 +200,18 @@ private fun FreeUserSheet(
     var showTrial by remember { mutableStateOf(false) }
     var trialTick by remember { mutableStateOf(0) }
     val trialUntil = remember(trialTick) { uiStore.trialUntilMillis }
-    var monthly by remember { mutableStateOf(MonthlyTraffic("", 0L, 0L)) }
+    // 1.7.15: null = the monthly store could not be read (the
+    // sampler never initialised). The sheet then shows "unknown"
+    // for this month's numbers instead of a made-up zero.
+    var monthly by remember { mutableStateOf<MonthlyTraffic?>(null) }
+    var monthlyKnown by remember { mutableStateOf(false) }
 
     // Read the numbers when the sheet opens, and again after a
     // trial claim (the trial rows refresh in place).
     LaunchedEffect(trialTick) {
-        monthly = readMonthly()
+        val fresh = readMonthly()
+        monthly = fresh
+        monthlyKnown = fresh != null
     }
 
     fun openUrl(url: String) {
@@ -217,15 +227,16 @@ private fun FreeUserSheet(
         showTrial = true
     }
 
-    val used = monthly.up + monthly.down
+    val used = (monthly?.up ?: 0L) + (monthly?.down ?: 0L)
     val quota = PAYWALL_FREE_MONTHLY_BYTES
     val fraction = (used.toFloat() / quota.toFloat()).coerceIn(0f, 1f)
     val progress by animateFloatAsState(
         targetValue = fraction,
         label = "freebarProgress",
     )
-    val over = used > quota
-    val nearlyOut = !over && used * 5 >= quota * 4
+    val over = monthlyKnown && used > quota
+    val nearlyOut = monthlyKnown && !over && used * 5 >= quota * 4
+    val unknown = stringResource(R.string.freebar_monthly_unknown)
     val barColor = when {
         over -> MaterialTheme.colorScheme.error
         nearlyOut -> MaterialTheme.colorScheme.tertiary
@@ -265,17 +276,29 @@ private fun FreeUserSheet(
             iconRes = DesignR.drawable.ic_baseline_cloud_download,
             label = stringResource(
                 R.string.freebar_monthly_used,
-                formatGiB(used),
+                // 1.7.15: unknown when the monthly store could not be
+                // read — never show a made-up 0.0 GiB used.
+                if (monthlyKnown) formatGiB(used) else unknown,
             ),
         )
         Spacer(modifier = Modifier.height(8.dp))
-        LinearProgressIndicator(
-            progress = progress,
-            color = barColor,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-        if (over) {
+        if (monthlyKnown) {
+            LinearProgressIndicator(
+                progress = progress,
+                color = barColor,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+        }
+        if (!monthlyKnown) {
+            Text(
+                text = stringResource(
+                    R.string.freebar_monthly_left,
+                    unknown,
+                ),
+                style = MaterialTheme.typography.bodyLarge,
+            )
+        } else if (over) {
             Text(
                 text = stringResource(
                     R.string.freebar_monthly_over,

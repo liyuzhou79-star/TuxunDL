@@ -196,6 +196,11 @@
             android:exported="false"
             android:label="@string/settings" />
         <activity
+            android:name=".CrashRecordActivity"
+            android:configChanges="uiMode"
+            android:exported="false"
+            android:label="@string/crash_record_title" />
+        <activity
             android:name=".NetworkSettingsActivity"
             android:configChanges="uiMode"
             android:exported="false"

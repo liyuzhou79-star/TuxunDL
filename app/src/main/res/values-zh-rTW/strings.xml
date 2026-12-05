@@ -428,4 +428,21 @@
     <string name="freebar_go_pay">去付款</string>
     <string name="freebar_go_tuxunchat">去 TuxunChat</string>
     <string name="freebar_footnote">自願付費，不強制；TCPay 是站內虛擬幣，不能充值、不能提現、不能換現金「娱樂」</string>
+    <!-- 1.7.15 診斷版：上次當機記錄（crash_）與免費條「本月流量未知」兜底。 -->
+    <string name="crash_record_title">上次當機記錄</string>
+    <string name="crash_record_empty_short">暫無記錄</string>
+    <string name="crash_record_empty_title">暫無當機記錄</string>
+    <string name="crash_record_empty_body">沒有抓到過當機或啟動異常。出現閃退後先重開一次，再來這裡查看。</string>
+    <string name="crash_record_private_note">記錄只保存在本機，不會自動上傳。</string>
+    <string name="crash_record_guard_note">啟動時攔下的異常（不是閃退本身）。</string>
+    <string name="crash_record_copy">複製</string>
+    <string name="crash_record_copied">已複製，可直接貼上傳回來。</string>
+    <string name="crash_record_share">分享</string>
+    <string name="crash_record_clear">清除記錄</string>
+    <string name="crash_record_clear_title">清除當機記錄？</string>
+    <string name="crash_record_clear_body">清除後就找不回來了，傳給我們之前別點。</string>
+    <string name="crash_record_cleared">已清除。</string>
+    <string name="crash_record_read_failed">記錄檔案損壞，讀不出來。</string>
+    <string name="crash_geo_failed">地理檔案沒拷好，代理可能起不來。詳情見設定 → 上次當機記錄。</string>
+    <string name="freebar_monthly_unknown">未知</string>
 </resources>

@@ -5,6 +5,7 @@ import android.content.Context
 import com.tuxundl.android.common.Global
 import com.tuxundl.android.common.compat.currentProcessName
 import com.tuxundl.android.common.log.Log
+import com.tuxundl.android.log.CrashLog
 import com.tuxundl.android.remote.Remote
 import com.tuxundl.android.service.util.sendServiceRecreated
 import com.tuxundl.android.util.AppLockManager
@@ -18,6 +19,10 @@ class MainApplication : Application() {
 
     override fun attachBaseContext(base: Context?) {
         super.attachBaseContext(base)
+
+        // 1.7.15 diagnostics: install the crash handler first, before
+        // Global.init — anything init throws must already be caught.
+        CrashLog.install(this)
 
         Global.init(this)
     }
@@ -35,59 +40,90 @@ class MainApplication : Application() {
             AppLockManager.attach(this)
             // The UI process only mirrors the sampler's shared
             // files into the home UI state (1.6.1).
-            TrafficSampler.init(this)
+            // 1.7.15 startup guard: a sampler that fails to start
+            // must not kill the process — record it and keep going;
+            // the UI degrades to its empty traffic state.
+            try {
+                TrafficSampler.init(this)
+            } catch (t: Throwable) {
+                CrashLog.writeGuard(this, step = "TrafficSampler.init", error = t)
+            }
         } else {
             sendServiceRecreated()
             // Traffic sampling runs in the tunnel's own process
             // (1.6.1; application scope since 1.5.3): it follows
             // the tunnel, not any activity, visibility — or the UI
             // process being alive at all.
-            TrafficSampler.init(this)
+            try {
+                TrafficSampler.init(this)
+            } catch (t: Throwable) {
+                CrashLog.writeGuard(this, step = "TrafficSampler.init", error = t)
+            }
         }
     }
 
+    /**
+     * 1.7.15 startup guard: this is the only unprotected throw site
+     * in Application.onCreate, and a failure here used to kill the
+     * process before any activity existed. Now a failure is recorded
+     * (kind startup-guard, with the file being copied when it failed)
+     * and parked in [CrashLog.geoCopyFailure] for MainActivity to
+     * show once, and onCreate keeps running. This is hardening, not
+     * a fix for the 1.7.13 crash — its cause is still undiagnosed.
+     * The catch is deliberately Throwable and deliberately only here.
+     */
     private fun extractGeoFiles() {
-        clashDir.mkdirs()
+        var currentFile = ""
+        try {
+            clashDir.mkdirs()
 
-        val updateDate = packageManager.getPackageInfo(packageName, 0).lastUpdateTime
-        val geoipFile = File(clashDir, "geoip.metadb")
-        if (geoipFile.exists() && geoipFile.lastModified() < updateDate) {
-            geoipFile.delete()
-        }
-        if (!geoipFile.exists()) {
-            FileOutputStream(geoipFile).use {
-                assets.open("geoip.metadb").copyTo(it)
+            val updateDate = packageManager.getPackageInfo(packageName, 0).lastUpdateTime
+            currentFile = "geoip.metadb"
+            val geoipFile = File(clashDir, "geoip.metadb")
+            if (geoipFile.exists() && geoipFile.lastModified() < updateDate) {
+                geoipFile.delete()
             }
-        }
+            if (!geoipFile.exists()) {
+                FileOutputStream(geoipFile).use {
+                    assets.open("geoip.metadb").copyTo(it)
+                }
+            }
 
-        val geositeFile = File(clashDir, "geosite.dat")
-        if (geositeFile.exists() && geositeFile.lastModified() < updateDate) {
-            geositeFile.delete()
-        }
-        if (!geositeFile.exists()) {
-            FileOutputStream(geositeFile).use {
-                assets.open("geosite.dat").copyTo(it)
+            currentFile = "geosite.dat"
+            val geositeFile = File(clashDir, "geosite.dat")
+            if (geositeFile.exists() && geositeFile.lastModified() < updateDate) {
+                geositeFile.delete()
             }
-        }
+            if (!geositeFile.exists()) {
+                FileOutputStream(geositeFile).use {
+                    assets.open("geosite.dat").copyTo(it)
+                }
+            }
 
-        val asnFile = File(clashDir, "ASN.mmdb")
-        if (asnFile.exists() && asnFile.lastModified() < updateDate) {
-            asnFile.delete()
-        }
-        if (!asnFile.exists()) {
-            FileOutputStream(asnFile).use {
-                assets.open("ASN.mmdb").copyTo(it)
+            currentFile = "ASN.mmdb"
+            val asnFile = File(clashDir, "ASN.mmdb")
+            if (asnFile.exists() && asnFile.lastModified() < updateDate) {
+                asnFile.delete()
             }
-        }
+            if (!asnFile.exists()) {
+                FileOutputStream(asnFile).use {
+                    assets.open("ASN.mmdb").copyTo(it)
+                }
+            }
 
-        val bundleMRSFile = File(clashDir, "BundleMRS.7z")
-        if (bundleMRSFile.exists() && bundleMRSFile.lastModified() < updateDate) {
-            bundleMRSFile.delete()
-        }
-        if (!bundleMRSFile.exists()) {
-            FileOutputStream(bundleMRSFile).use {
-                assets.open("BundleMRS.7z").copyTo(it)
+            currentFile = "BundleMRS.7z"
+            val bundleMRSFile = File(clashDir, "BundleMRS.7z")
+            if (bundleMRSFile.exists() && bundleMRSFile.lastModified() < updateDate) {
+                bundleMRSFile.delete()
             }
+            if (!bundleMRSFile.exists()) {
+                FileOutputStream(bundleMRSFile).use {
+                    assets.open("BundleMRS.7z").copyTo(it)
+                }
+            }
+        } catch (t: Throwable) {
+            CrashLog.writeGuard(this, step = "extractGeoFiles", error = t, file = currentFile)
+            CrashLog.geoCopyFailure = t
         }
     }
 
