@@ -21,4 +21,13 @@
     <string name="notification_traffic_total">사용량 ↑ %1$s ↓ %2$s</string>
     <string name="format_update_failure_retry">%1$s 업데이트 실패: %2$s. %3$s에 다시 시도합니다(2회 중 %4$d번째).</string>
     <string name="format_update_failure_final">%1$s 업데이트 실패: %2$s. 2번 재시도했습니다. 다음 예약 업데이트 %3$s.</string>
+    <string name="profile_save_interrupted">동시 변경으로 인해 저장이 중단되었습니다. 다시 시도해 주세요</string>
+    <string name="custom_dns_file_corrupt">사용자 지정 DNS 설정 파일이 손상되어 읽을 수 없습니다</string>
+    <string name="custom_dns_streaming_skip">이 구독은 스트리밍 DNS 구문을 사용하므로 사용자 지정 콘텐츠를 삽입할 수 없습니다</string>
+    <string name="custom_dns_nothing_entered">활성화되어 있지만 입력된 주소가 없습니다</string>
+    <string name="custom_dns_inject_failed">사용자 지정 DNS 삽입에 실패했습니다. 구성 파일을 읽거나 쓸 수 없습니다</string>
+    <string name="custom_rules_file_corrupt">사용자 지정 규칙 파일이 손상되어 읽을 수 없습니다</string>
+    <string name="custom_rules_streaming_skip">이 구독은 스트리밍 규칙 구문을 사용하므로 사용자 지정 콘텐츠를 삽입할 수 없습니다</string>
+    <string name="custom_rules_inject_failed">사용자 지정 규칙 삽입에 실패했습니다. 구성 파일을 읽거나 쓸 수 없습니다</string>
+    <string name="url_hidden">(링크 숨김)</string>
 </resources>

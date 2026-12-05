@@ -21,4 +21,13 @@
     <string name="notification_traffic_total">使用済み ↑ %1$s ↓ %2$s</string>
     <string name="format_update_failure_retry">%1$sの更新に失敗しました：%2$s。%3$sに再試行します（2回中%4$d回目）。</string>
     <string name="format_update_failure_final">%1$sの更新に失敗しました：%2$s。2回再試行しました。次回の定期更新は%3$sです。</string>
+    <string name="profile_save_interrupted">同時変更により保存が中断されました。もう一度お試しください</string>
+    <string name="custom_dns_file_corrupt">カスタムDNS設定ファイルが破損していて読み取れません</string>
+    <string name="custom_dns_streaming_skip">このサブスクリプションはストリーミング形式のDNS構文を使用しているため、カスタムコンテンツを挿入できません</string>
+    <string name="custom_dns_nothing_entered">有効になっていますが、アドレスが一つも入力されていません</string>
+    <string name="custom_dns_inject_failed">カスタムDNSの挿入に失敗しました。設定ファイルを読み取れないか書き込めません</string>
+    <string name="custom_rules_file_corrupt">カスタムルールファイルが破損していて読み取れません</string>
+    <string name="custom_rules_streaming_skip">このサブスクリプションはストリーミング形式のルール構文を使用しているため、カスタムコンテンツを挿入できません</string>
+    <string name="custom_rules_inject_failed">カスタムルールの挿入に失敗しました。設定ファイルを読み取れないか書き込めません</string>
+    <string name="url_hidden">（リンク非表示）</string>
 </resources>
