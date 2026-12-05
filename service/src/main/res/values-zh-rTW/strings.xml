@@ -4,7 +4,7 @@
     <string name="notification_title_running">TuxunDL 運行中 · %1$s</string>
     <string name="notification_no_profile">未選擇設定檔</string>
     <string name="notification_traffic_total">已用 ↑ %1$s  ↓ %2$s</string>
-    <string name="running">正在運作</string>
+    <string name="running">執行中</string>
     <string name="format_update_complete">更新 %s 成功</string>
     <string name="format_update_failure">"更新 %1$s: %2$s "</string>
     <string name="format_update_failure_retry">更新 %1$s 失敗：%2$s，將於 %3$s 再試一次（第 %4$d 次補試，共 2 次）</string>
