@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -391,27 +392,39 @@ private fun ProfileMenuSheet(
                 onClick = onTogglePin,
             )
             if (profile.imported && profile.type != Profile.Type.File) {
+                MenuDivider()
                 MenuItem(
                     text = stringResource(DesignR.string.update),
                     onClick = { onRequest(ProfilesDesign.Request.Update(profile)) },
                 )
             }
+            MenuDivider()
             MenuItem(
                 text = stringResource(DesignR.string.edit),
                 onClick = { onRequest(ProfilesDesign.Request.Edit(profile)) },
             )
             if (profile.imported) {
+                MenuDivider()
                 MenuItem(
                     text = stringResource(DesignR.string.duplicate),
                     onClick = { onRequest(ProfilesDesign.Request.Duplicate(profile)) },
                 )
             }
+            MenuDivider()
             MenuItem(
                 text = stringResource(DesignR.string.delete),
                 onClick = { onRequest(ProfilesDesign.Request.Delete(profile)) },
             )
         }
     }
+}
+
+@Composable
+private fun MenuDivider() {
+    HorizontalDivider(
+        modifier = Modifier.padding(vertical = 4.dp),
+        color = MaterialTheme.colorScheme.outlineVariant,
+    )
 }
 
 @Composable
