@@ -49,9 +49,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.tuxundl.android.R
 import com.tuxundl.android.design.store.UiStore
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import com.tuxundl.android.design.R as DesignR
 
 /**
@@ -72,9 +70,12 @@ import com.tuxundl.android.design.R as DesignR
  * language pick is applied by the host when the flow finishes (it
  * recreates into the main screen in the new language). The two
  * completion flags, though, are written only once, together, by
- * [UiStore.finishOnboarding] — a single synchronous commit — so
- * killing the app the instant after "Start using" / "Skip" can no
- * longer lose them (the 1.7.5 bug: two async apply() writes).
+ * [UiStore.finishOnboarding] — a single synchronous commit, done
+ * right on the tap thread inside [finish] — so killing the app the
+ * instant after "Start using" / "Skip" can no longer lose them
+ * (the 1.7.5 bug: two async apply() writes; the 1.7.18 bug: the
+ * commit was dispatched to Dispatchers.IO, and a kill inside that
+ * dispatch window lost the flags before the commit ever ran).
  */
 @Composable
 fun OnboardingScreen(
@@ -100,15 +101,22 @@ fun OnboardingScreen(
     fun finish() {
         if (finishing) return
         finishing = true
-        scope.launch {
-            var ok = withContext(Dispatchers.IO) { store.finishOnboarding() }
-            if (!ok) ok = withContext(Dispatchers.IO) { store.finishOnboarding() }
-            finishing = false
-            if (ok) {
-                onFinish()
-            } else {
-                snackbarHostState.showSnackbar(saveFailedText)
-            }
+        // Synchronous commit on this thread (the tap thread): the two
+        // flags must be on disk before this function returns. The old
+        // code only launched a coroutine and committed on
+        // Dispatchers.IO — a kill in the dispatch window (tap "Skip",
+        // then swipe the app from recents at once) lost the flags, so
+        // onboarding came back on the next launch while everything
+        // else persisted (1.7.18). commit() on this small file is a
+        // few ms and runs once in the app's lifetime; retry once on
+        // failure, and only enter the main screen on success.
+        var ok = store.finishOnboarding()
+        if (!ok) ok = store.finishOnboarding()
+        finishing = false
+        if (ok) {
+            onFinish()
+        } else {
+            scope.launch { snackbarHostState.showSnackbar(saveFailedText) }
         }
     }
 
