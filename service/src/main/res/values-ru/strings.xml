@@ -18,4 +18,18 @@
     <string name="provider_files">Файлы провайдера</string>
     <string name="profile_updater">Обновление профиля</string>
     <string name="profile_updating">Профиль обновляется</string>
+    <string name="notification_title_running">TuxunDL работает · %1$s</string>
+    <string name="notification_no_profile">Профиль не выбран</string>
+    <string name="notification_traffic_total">Использовано ↑ %1$s  ↓ %2$s</string>
+    <string name="format_update_failure_retry">Обновление %1$s не удалось: %2$s. Повторная попытка в %3$s (попытка %4$d из 2).</string>
+    <string name="format_update_failure_final">Обновление %1$s не удалось: %2$s. Повторено 2 раза. Следующее запланированное обновление %3$s.</string>
+    <string name="profile_save_interrupted">Сохранение прервано из-за одновременного изменения, попробуйте ещё раз</string>
+    <string name="custom_dns_file_corrupt">Файл настроек пользовательского DNS повреждён, прочитать нельзя</string>
+    <string name="custom_dns_streaming_skip">В этой подписке используется потоковый синтаксис DNS, вставить пользовательское содержимое нельзя</string>
+    <string name="custom_dns_nothing_entered">Включено, но адрес не введён</string>
+    <string name="custom_dns_inject_failed">Не удалось внедрить пользовательский DNS: файл конфигурации не читается или не записывается</string>
+    <string name="custom_rules_file_corrupt">Файл пользовательских правил повреждён, прочитать нельзя</string>
+    <string name="custom_rules_streaming_skip">В этой подписке используется потоковый синтаксис правил, вставить пользовательское содержимое нельзя</string>
+    <string name="custom_rules_inject_failed">Не удалось внедрить пользовательские правила: файл конфигурации не читается или не записывается</string>
+    <string name="url_hidden">(Ссылка скрыта)</string>
 </resources>

@@ -1,0 +1,33 @@
+<resources xmlns:tools="http://schemas.android.com/tools" tools:ignore="PluralsCandidate">
+    <!-- from https://github.com/shadowsocks/shadowsocks-android/blob/master/core/src/main/res/values/strings.xml -->
+    <string name="clash_service_status_channel">Trạng thái TuxunDL</string>
+    <string name="notification_title_running">TuxunDL đang kết nối · %1$s</string>
+    <string name="notification_no_profile">Chưa chọn hồ sơ</string>
+    <string name="notification_traffic_total">Đã dùng ↑ %1$s  ↓ %2$s</string>
+    <string name="profile_service_status">Trạng thái dịch vụ cấu hình</string>
+    <string name="profile_process_status">Trạng thái xử lý cấu hình</string>
+    <string name="profile_process_result">Kết quả xử lý cấu hình</string>
+    <string name="update_successfully">Cập nhật thành công</string>
+    <string name="update_failure">Cập nhật thất bại</string>
+    <string name="format_update_complete">Cập nhật %s thành công</string>
+    <string name="format_update_failure">Cập nhật %1$s: %2$s</string>
+    <string name="format_update_failure_retry">Cập nhật %1$s thất bại: %2$s. Sẽ thử lại lúc %3$s (lần thử %4$d trên 2).</string>
+    <string name="format_update_failure_final">Cập nhật %1$s thất bại: %2$s. Đã thử lại 2 lần. Lần cập nhật theo lịch tiếp theo %3$s.</string>
+    <string name="running">Đang kết nối</string>
+    <string name="loading">Đang tải</string>
+    <string name="clash_meta_for_android">TuxunDL</string>
+    <string name="profiles_and_providers">Hồ sơ và nhà cung cấp</string>
+    <string name="configuration_yaml">Configuration.yaml</string>
+    <string name="provider_files">Tệp nhà cung cấp</string>
+    <string name="profile_updater">Trình cập nhật cấu hình</string>
+    <string name="profile_updating">Cập nhật cấu hình</string>
+    <string name="profile_save_interrupted">Lưu bị gián đoạn do thay đổi đồng thời, vui lòng thử lại</string>
+    <string name="custom_dns_file_corrupt">Tệp cài đặt DNS tùy chỉnh bị hỏng và không thể đọc</string>
+    <string name="custom_dns_streaming_skip">Gói đăng ký này dùng cú pháp DNS dạng streaming, không thể chèn nội dung tùy chỉnh</string>
+    <string name="custom_dns_nothing_entered">Đã bật, nhưng chưa nhập địa chỉ</string>
+    <string name="custom_dns_inject_failed">Chèn DNS tùy chỉnh thất bại: không thể đọc hoặc ghi tệp cấu hình</string>
+    <string name="custom_rules_file_corrupt">Tệp quy tắc tùy chỉnh bị hỏng và không thể đọc</string>
+    <string name="custom_rules_streaming_skip">Gói đăng ký này dùng cú pháp quy tắc dạng streaming, không thể chèn nội dung tùy chỉnh</string>
+    <string name="custom_rules_inject_failed">Chèn quy tắc tùy chỉnh thất bại: không thể đọc hoặc ghi tệp cấu hình</string>
+    <string name="url_hidden">(Liên kết đã ẩn)</string>
+</resources>

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="receive_clash_broadcasts">Nhận thông báo từ TuxunDL</string>
+    <string name="receive_broadcasts_of_clash">Nhận thông báo từ các dịch vụ TuxunDL</string>
+</resources>
