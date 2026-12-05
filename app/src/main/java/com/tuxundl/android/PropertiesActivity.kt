@@ -139,7 +139,7 @@ class PropertiesActivity : BaseActivity<PropertiesDesign>() {
                     // the scrubbed text in the snackbar, never the raw
                     // link.
                     uiState.snackbarHostState.showSnackbar(
-                        message = scrubUrl(e.message ?: e.toString()),
+                        message = scrubUrl(this, e.message ?: e.toString()),
                         duration = SnackbarDuration.Long,
                     )
                 }

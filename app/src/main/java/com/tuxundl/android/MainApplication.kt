@@ -2,9 +2,13 @@ package com.tuxundl.android
 
 import android.app.Application
 import android.content.Context
+import android.content.res.Configuration
+import android.os.Build
+import android.os.LocaleList
 import com.tuxundl.android.common.Global
 import com.tuxundl.android.common.compat.currentProcessName
 import com.tuxundl.android.common.log.Log
+import com.tuxundl.android.design.store.UiStore
 import com.tuxundl.android.log.CrashLog
 import com.tuxundl.android.remote.Remote
 import com.tuxundl.android.service.util.sendServiceRecreated
@@ -13,18 +17,42 @@ import com.tuxundl.android.util.TrafficSampler
 import com.tuxundl.android.util.clashDir
 import java.io.File
 import java.io.FileOutputStream
+import java.util.Locale
 
 @Suppress("unused")
 class MainApplication : Application() {
 
     override fun attachBaseContext(base: Context?) {
-        super.attachBaseContext(base)
+        super.attachBaseContext(base?.let { applyAppLanguage(it) })
 
         // 1.7.15 diagnostics: install the crash handler first, before
         // Global.init — anything init throws must already be caught.
         CrashLog.install(this)
 
         Global.init(this)
+    }
+
+    /**
+     * Same in-app language wrap as [BaseActivity.applyAppLanguage]:
+     * the Application (and therefore the foreground service and its
+     * notification strings) reads resources through this context, so
+     * without the wrap the notification bar follows the system
+     * language instead of the language picked inside the app.
+     */
+    private fun applyAppLanguage(base: Context): Context {
+        val tag = UiStore(base).appLanguage
+
+        if (tag.isEmpty()) return base
+
+        val locale = Locale.forLanguageTag(tag)
+        val config = Configuration(base.resources.configuration)
+        config.setLocale(locale)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            config.setLocales(LocaleList(locale))
+        }
+
+        return base.createConfigurationContext(config)
     }
 
     override fun onCreate() {

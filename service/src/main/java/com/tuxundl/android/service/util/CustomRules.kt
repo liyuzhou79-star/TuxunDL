@@ -2,6 +2,7 @@ package com.tuxundl.android.service.util
 
 import android.content.Context
 import com.tuxundl.android.common.log.Log
+import com.tuxundl.android.service.R
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -85,13 +86,13 @@ fun loadCustomRules(file: File): List<CustomRule> {
  * are on. Throws [IllegalStateException] with a plain-language reason
  * the caller can show as-is.
  */
-fun loadCustomRulesStrict(file: File): List<CustomRule> {
+fun loadCustomRulesStrict(context: Context, file: File): List<CustomRule> {
     if (!file.exists()) return emptyList()
 
     try {
         return parseCustomRules(file.readText())
     } catch (e: Exception) {
-        throw IllegalStateException("自定义规则文件损坏，读不出来")
+        throw IllegalStateException(context.getString(R.string.custom_rules_file_corrupt))
     }
 }
 
@@ -159,7 +160,7 @@ private fun injectRulesInner(context: Context, profileDir: File, uuid: UUID): In
 
         if (!configFile.exists()) return InjectResult.Applied
 
-        val rules = loadCustomRulesStrict(context.customRulesFile(uuid))
+        val rules = loadCustomRulesStrict(context, context.customRulesFile(uuid))
             .filter { it.enabled }
 
         val original = configFile.readText()
@@ -182,7 +183,7 @@ private fun injectRulesInner(context: Context, profileDir: File, uuid: UUID): In
             block += CUSTOM_RULES_END
 
             if (!insertRulesBlock(lines, block)) {
-                result = InjectResult.Skipped("该订阅用了流式 rules 写法，自定义内容插不进去")
+                result = InjectResult.Skipped(context.getString(R.string.custom_rules_streaming_skip))
             }
         }
 
@@ -198,9 +199,9 @@ private fun injectRulesInner(context: Context, profileDir: File, uuid: UUID): In
         // The strict loader already phrases its own failure in plain
         // words; anything else is a profile read/write problem.
         val reason = if (e is IllegalStateException) {
-            e.message ?: "自定义规则文件损坏，读不出来"
+            e.message ?: context.getString(R.string.custom_rules_file_corrupt)
         } else {
-            "自定义规则注入失败，配置文件读不出来或写不进去"
+            context.getString(R.string.custom_rules_inject_failed)
         }
         return InjectResult.Failed(reason)
     }

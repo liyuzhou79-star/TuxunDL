@@ -104,7 +104,7 @@ class ProfileWorker : BaseService() {
             // subscription URL (with token). Scrub once here: this
             // covers both the failure notification and the broadcast
             // reason that ProfilesActivity shows in a snackbar.
-            val reason = scrubUrl(e.message ?: "Unknown")
+            val reason = scrubUrl(this, e.message ?: "Unknown")
 
             // #9: only scheduled updates are retried; a manual update
             // fails once and stays failed, as before.

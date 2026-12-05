@@ -24,4 +24,13 @@
     <string name="provider_files">Provider Files</string>
     <string name="profile_updater">Profile Updater</string>
     <string name="profile_updating">Profile Updating</string>
+    <string name="profile_save_interrupted">Save interrupted by a concurrent change, please try again</string>
+    <string name="custom_dns_file_corrupt">Custom DNS settings file is damaged and cannot be read</string>
+    <string name="custom_dns_streaming_skip">This subscription uses streaming dns syntax, custom content cannot be inserted</string>
+    <string name="custom_dns_nothing_entered">Enabled, but no address has been entered</string>
+    <string name="custom_dns_inject_failed">Custom DNS injection failed: the config file could not be read or written</string>
+    <string name="custom_rules_file_corrupt">Custom rules file is damaged and cannot be read</string>
+    <string name="custom_rules_streaming_skip">This subscription uses streaming rules syntax, custom content cannot be inserted</string>
+    <string name="custom_rules_inject_failed">Custom rules injection failed: the config file could not be read or written</string>
+    <string name="url_hidden">(Link hidden)</string>
 </resources>

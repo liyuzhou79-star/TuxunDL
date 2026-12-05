@@ -143,7 +143,7 @@ class ConfigurationModule(service: Service) : Module<ConfigurationModule.ConfigE
                 // via sendProfileLoadFailed -> toast — and a config
                 // load error can name a remote provider URL, so scrub
                 // it once here instead of trusting the raw message).
-                val reason = scrubUrl(e.message ?: "Unknown")
+                val reason = scrubUrl(service, e.message ?: "Unknown")
 
                 if (loaded == null) {
                     // First load failed: nothing to fall back to, the

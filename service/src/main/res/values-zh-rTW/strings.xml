@@ -21,4 +21,13 @@
     <string name="profile_updating">設定檔更新中</string>
     <string name="profile_service_status">設定檔服務狀態</string>
     <string name="profile_process_result">設定檔處理結果</string>
+    <string name="profile_save_interrupted">保存被並行修改打斷，請重試</string>
+    <string name="custom_dns_file_corrupt">自訂 DNS 設定檔損毀，無法讀取</string>
+    <string name="custom_dns_streaming_skip">該訂閱使用串流 dns 寫法，自訂內容無法插入</string>
+    <string name="custom_dns_nothing_entered">已啟用，但尚未填寫任何地址</string>
+    <string name="custom_dns_inject_failed">自訂 DNS 注入失敗，設定檔無法讀取或寫入</string>
+    <string name="custom_rules_file_corrupt">自訂規則檔案損毀，無法讀取</string>
+    <string name="custom_rules_streaming_skip">該訂閱使用串流 rules 寫法，自訂內容無法插入</string>
+    <string name="custom_rules_inject_failed">自訂規則注入失敗，設定檔無法讀取或寫入</string>
+    <string name="url_hidden">（連結已隱藏）</string>
 </resources>
