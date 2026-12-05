@@ -25,7 +25,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -46,7 +45,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.tuxundl.android.R
@@ -62,13 +60,13 @@ import com.tuxundl.android.design.R as DesignR
  * accepted the disclaimer on an older version count as completed
  * and never see this.
  *
- * Steps (1.7.6): 1 language, 2 disclaimer & terms, 3 add a
- * subscription URL, 4 free-vs-paid explainer. Pages slide
+ * Steps (1.7.6; paid page cut in 1.7.18): 1 language,
+ * 2 disclaimer & terms, 3 add a subscription URL. Pages slide
  * horizontally with a spring and fade, the progress dots morph (the
  * active one stretches into a pill), and each step's elements
  * stagger in. The theme step and the done page were cut in 1.7.6
- * (theme lives in Settings now; "Start using" sits on the paid
- * page instead).
+ * (theme lives in Settings now; the paid page was cut in 1.7.18,
+ * so the subscription page's skip finishes the flow).
  *
  * Every choice persists to [UiStore] the moment it is made: the
  * language pick is applied by the host when the flow finishes (it
@@ -87,12 +85,11 @@ fun OnboardingScreen(
     val style = animStyle()
     var page by remember { mutableStateOf(0) }
     var disclaimerRead by remember { mutableStateOf(false) }
-    var showPaywall by remember { mutableStateOf(false) }
     var finishing by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val saveFailedText = stringResource(R.string.onboarding_save_failed)
-    val pageCount = 4
+    val pageCount = 3
 
     // Every road into the main screen runs through here (design card
     // §4): walk-through, top skip, and "skip for now" all write the
@@ -195,9 +192,8 @@ fun OnboardingScreen(
                     )
                     2 -> SubscriptionStep(
                         onAddSubscription = onAddSubscription,
-                        onAdded = { page = 3 },
+                        onAdded = { finish() },
                     )
-                    else -> PaidStep(onLearnMore = { showPaywall = true })
                 }
             }
 
@@ -259,14 +255,6 @@ fun OnboardingScreen(
         }
     }
 
-    // "Learn more" opens the full paywall (1.7.5); coming back from
-    // it stays on this page, ready for "Start using".
-    if (showPaywall) {
-        PaywallDialog(
-            onClose = { showPaywall = false },
-            onUnlocked = { showPaywall = false },
-        )
-    }
 }
 
 /** A step's headline block: title plus an optional subtitle. */
@@ -485,70 +473,5 @@ private fun SubscriptionStep(
                 else -> Unit
             }
         }
-    }
-}
-
-/**
- * Step 4: free-vs-paid explainer (1.7.6, design card §3). Only a
- * one-line summary and a "Learn more" door into the full paywall —
- * no QR code, no order code, no redeem box lives on this page.
- */
-@Composable
-private fun PaidStep(onLearnMore: () -> Unit) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState()),
-    ) {
-        StepTitle(
-            title = stringResource(R.string.onboarding_paid_title),
-            subtitle = stringResource(R.string.onboarding_paid_subtitle),
-            staggerIndex = 0,
-        )
-        Spacer(modifier = Modifier.height(20.dp))
-
-        Column(modifier = Modifier.tuxunStagger(1)) {
-            PaidRow(
-                icon = DesignR.drawable.ic_outline_check_circle,
-                text = stringResource(R.string.onboarding_paid_free),
-            )
-            Spacer(modifier = Modifier.height(12.dp))
-            PaidRow(
-                icon = DesignR.drawable.ic_baseline_vpn_lock,
-                text = stringResource(R.string.onboarding_paid_buyout),
-            )
-            Spacer(modifier = Modifier.height(12.dp))
-            PaidRow(
-                icon = DesignR.drawable.ic_baseline_schedule,
-                text = stringResource(R.string.onboarding_paid_trial),
-            )
-            Spacer(modifier = Modifier.height(20.dp))
-            OutlinedButton(
-                onClick = onLearnMore,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(text = stringResource(R.string.onboarding_paid_learn_more))
-            }
-            Spacer(modifier = Modifier.height(16.dp))
-            Text(
-                text = stringResource(R.string.onboarding_paid_footnote),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
-}
-
-@Composable
-private fun PaidRow(icon: Int, text: String) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Icon(
-            painter = painterResource(icon),
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(20.dp),
-        )
-        Spacer(modifier = Modifier.width(12.dp))
-        Text(text = text, style = MaterialTheme.typography.bodyLarge)
     }
 }
