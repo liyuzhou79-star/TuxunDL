@@ -256,6 +256,11 @@ fun TrafficChartDialog(
         ),
         label = "bodyScrollBar",
     )
+    // 1.7.19, item 3 (compile fix): the thumb colour is resolved
+    // here, in composition scope — MaterialTheme is @Composable and
+    // cannot be called from the DrawScope lambda below; the draw code
+    // only copies this already-resolved colour with its animated alpha.
+    val scrollBarThumbColor = MaterialTheme.colorScheme.onSurfaceVariant
     val scrollBarScope = rememberCoroutineScope()
     val scrollBarHideJob = remember { mutableStateOf<Job?>(null) }
     LaunchedEffect(Unit) {
@@ -385,7 +390,7 @@ fun TrafficChartDialog(
                                     maxValue * (viewportH - thumbH)
                                 val thumbW = 4.dp.toPx()
                                 drawRoundRect(
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = scrollBarThumbColor
                                         .copy(alpha = 0.45f * thumbAlpha),
                                     topLeft = Offset(
                                         size.width - 2.dp.toPx() - thumbW,
@@ -1124,6 +1129,36 @@ private fun computeNoDataZones(
 }
 
 /**
+ * 1.7.19, item 2: one no-data zone's fade. A separate @Composable
+ * so each zone owns its own animateFloatAsState — calling key() or
+ * animateFloatAsState inside a mapIndexed lambda would be illegal,
+ * because that lambda is not a @Composable scope. Callers loop over
+ * the zones directly in composition scope instead. Animation per the
+ * design card: 200ms FastOutSlowIn across the 8dp threshold,
+ * 120ms when Reduced.
+ */
+@Composable
+private fun noDataZoneAlpha(
+    zone: Pair<Long, Long>,
+    viewSpanMs: Long,
+    chartWidthPx: Int,
+    reduced: Boolean,
+): Float {
+    val density = LocalDensity.current
+    val widthDp = with(density) {
+        ((zone.second - zone.first).toFloat() / viewSpanMs * chartWidthPx).toDp()
+    }
+    return animateFloatAsState(
+        targetValue = if (widthDp >= 8.dp) 1f else 0f,
+        animationSpec = tween(
+            durationMillis = if (reduced) 120 else 200,
+            easing = androidx.compose.animation.core.FastOutSlowInEasing,
+        ),
+        label = "noDataZoneAlpha",
+    ).value
+}
+
+/**
  * The interactive chart itself: pinch zoom (10 s … the whole
  * window), two-finger pan, double-tap reset, one-finger scrub with
  * a crosshair. Health overlays come from [segments] (yellow poor
@@ -1235,21 +1270,21 @@ private fun InteractiveChart(
     val noDataZones = remember(points, viewStart, viewSpanMs) {
         computeNoDataZones(points, viewStart, viewSpanMs)
     }
-    val noDataDensity = LocalDensity.current
-    val noDataAlphas = noDataZones.mapIndexed { index, zone ->
+    // The for loop calls the @Composable helper directly in
+    // composition scope — a mapIndexed lambda is not one, so key()
+    // and animateFloatAsState cannot live there (same class of
+    // compile error as the scrollbar thumb above).
+    val noDataAlphas = ArrayList<Float>(noDataZones.size)
+    for ((index, zone) in noDataZones.withIndex()) {
         key(index) {
-            val widthDp = with(noDataDensity) {
-                ((zone.second - zone.first).toFloat() / viewSpanMs *
-                    chartWidthPx.value).toDp()
-            }
-            animateFloatAsState(
-                targetValue = if (widthDp >= 8.dp) 1f else 0f,
-                animationSpec = tween(
-                    durationMillis = if (style == com.tuxundl.android.design.model.AnimationStyle.Reduced) 120 else 200,
-                    easing = androidx.compose.animation.core.FastOutSlowInEasing,
+            noDataAlphas.add(
+                noDataZoneAlpha(
+                    zone = zone,
+                    viewSpanMs = viewSpanMs,
+                    chartWidthPx = chartWidthPx.value,
+                    reduced = style == com.tuxundl.android.design.model.AnimationStyle.Reduced,
                 ),
-                label = "noDataZoneAlpha",
-            ).value
+            )
         }
     }
 
