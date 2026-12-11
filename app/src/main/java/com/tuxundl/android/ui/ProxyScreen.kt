@@ -968,8 +968,8 @@ private fun ProxyRow(
  * Display states, in priority order:
  * - testing: a breathing dot + "Testing…" (never a stale number);
  * - a real delay (1..65534): "X ms", coloured by tier — the same
- *   tiers as the desktop node list (1.3.6): green under 100 ms,
- *   yellow up to 300 ms, red beyond that;
+ *   tiers as the desktop node list (1.3.6): green up to 200 ms,
+ *   yellow 201–400 ms, orange 401–600 ms, red beyond 600 ms;
  * - tested but the core sentinel (65535 / 0): red "Timeout";
  * - group rows without a delay: "-";
  * - otherwise: "Not tested".
@@ -982,9 +982,10 @@ private fun DelayCell(
     onTestClick: () -> Unit,
 ) {
     val delayColor = when {
-        proxy.delay < 100 -> Color(0xFF4ADE80)
-        proxy.delay <= 300 -> Color(0xFFFACC15)
-        else -> Color(0xFFFF6B6B)
+        proxy.delay <= 200 -> Color(0xFF22C55E)
+        proxy.delay <= 400 -> Color(0xFFEAB308)
+        proxy.delay <= 600 -> Color(0xFFF97316)
+        else -> Color(0xFFEF4444)
     }
 
     Box(
