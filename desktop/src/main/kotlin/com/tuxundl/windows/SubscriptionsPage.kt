@@ -60,6 +60,7 @@ private fun updateFailureReason(error: Throwable): String {
     return when {
         message.startsWith("HTTP ") -> "服务器返回 $message"
         message.contains("不像订阅配置") -> "返回的内容不像订阅配置，链接可能已失效"
+        message.contains("10 MB") -> "订阅文件超过 10 MB 上限"
         error is java.net.http.HttpTimeoutException ||
             message.contains("timed out", ignoreCase = true) ->
             "网络超时，请检查网络后重试"
@@ -76,14 +77,28 @@ private fun updateFailureReason(error: Throwable): String {
  */
 @Composable
 fun SubscriptionsPage() {
+    val initialLoad = remember { SubscriptionStore.loadResult() }
     val subscriptions = remember {
         mutableStateListOf<Subscription>().apply {
-            addAll(SubscriptionStore.load())
+            addAll(initialLoad.getOrDefault(emptyList()))
         }
     }
     var name by remember { mutableStateOf("") }
     var url by remember { mutableStateOf("") }
-    var status by remember { mutableStateOf<String?>(null) }
+    // A damaged subscriptions.json fails the load instead of
+    // silently emptying the list; tell the user here (the old file
+    // is kept as subscriptions.json.corrupt). The failure may also
+    // have happened earlier, at startup auto-update, before this
+    // page ever opened — consumeLoadError() surfaces that one.
+    var status by remember {
+        mutableStateOf<String?>(
+            (initialLoad.exceptionOrNull() ?: SubscriptionStore.consumeLoadError())
+                ?.let {
+                    "订阅列表读取失败，旧文件已备份保留：" +
+                        (it.message?.take(80) ?: "未知错误")
+                },
+        )
+    }
     var busy by remember { mutableStateOf(false) }
     var updateAllProgress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     // Why the last update of a subscription failed, by subscription
@@ -224,11 +239,17 @@ fun SubscriptionsPage() {
                     SubscriptionStore.fetch(sub)
                         .onSuccess { fetched ->
                             subscriptions.add(fetched)
-                            SubscriptionStore.activate(fetched)
                             persist()
                             name = ""
                             url = ""
-                            status = "已添加并设为当前订阅"
+                            SubscriptionStore.activate(fetched)
+                                .onSuccess {
+                                    status = "已添加并设为当前订阅"
+                                }
+                                .onFailure {
+                                    status = "已添加，但设为当前失败：" +
+                                        (it.message ?: "未知错误")
+                                }
                         }
                         .onFailure {
                             status = "拉取失败：${it.message}"
@@ -319,7 +340,14 @@ fun SubscriptionsPage() {
                     },
                     onActivate = {
                         SubscriptionStore.activate(sub)
-                        status = "已把 ${sub.name} 设为当前订阅，重新连接后生效"
+                            .onSuccess {
+                                status = "已把 ${sub.name} 设为当前订阅，" +
+                                    "重新连接后生效"
+                            }
+                            .onFailure {
+                                status = "设为当前失败：" +
+                                    (it.message ?: "未知错误")
+                            }
                     },
                     onDelete = {
                         val remaining = SubscriptionStore.delete(sub, subscriptions.toList())
