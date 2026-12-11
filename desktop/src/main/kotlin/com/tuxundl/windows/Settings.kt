@@ -62,13 +62,11 @@ object SettingsStore {
                 StandardCopyOption.ATOMIC_MOVE,
                 StandardCopyOption.REPLACE_EXISTING,
             )
-        }.getOrElse {
-            runCatching {
-                Files.move(
-                    tmp.toPath(), file.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING,
-                )
-            }
+        }.recoverCatching {
+            Files.move(
+                tmp.toPath(), file.toPath(),
+                StandardCopyOption.REPLACE_EXISTING,
+            )
         }
         if (moved.isFailure) {
             log("settings.json 原子写入失败：${moved.exceptionOrNull()?.message}")
