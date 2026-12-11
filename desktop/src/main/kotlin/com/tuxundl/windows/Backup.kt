@@ -5,6 +5,8 @@ import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 
 /**
@@ -30,6 +32,15 @@ object BackupManager {
         prettyPrint = true
     }
 
+    /** A legal subscription id, the one rule the whole codebase shares (audit #9). */
+    private val ID_PATTERN = Regex("^[A-Za-z0-9_-]+$")
+
+    /** Log levels the app itself ever offers (SettingsPage). */
+    private val LOG_LEVELS = setOf("info", "warning", "error", "silent")
+
+    /** Core modes the app itself ever offers (Main). */
+    private val CORE_MODES = setOf("rule", "global", "direct")
+
     /** Write the backup file; returns how many subscriptions it holds. */
     fun export(to: File): Result<Int> = runCatching {
         val backup = Backup(
@@ -37,17 +48,98 @@ object BackupManager {
             subscriptions = SubscriptionStore.load(),
             settings = SettingsStore.snapshot(),
         )
-        to.writeText(json.encodeToString(backup))
+        writeAtomically(to, json.encodeToString(backup))
         backup.subscriptions.size
     }
 
-    /** Restore from a backup file; returns the subscription count. */
+    /**
+     * Restore from a backup file; returns the subscription count.
+     *
+     * Audit #9: besides format == 1, every subscription id must match
+     * [A-Za-z0-9_-]+ and the settings' logLevel / coreMode must be on
+     * their whitelists — anything illegal rejects the whole import,
+     * before any existing data is touched.
+     *
+     * Audit #16: the current state is snapshotted into backups/
+     * first, and the restore is validated before it replaces
+     * anything; if the restore itself throws, the snapshot is put
+     * back so the existing subscriptions and settings survive
+     * untouched.
+     */
     fun import(from: File): Result<Int> = runCatching {
         val backup = json.decodeFromString<Backup>(from.readText())
         require(backup.format == 1) { "备份格式版本不支持：${backup.format}" }
+        // Validate everything before touching any existing data.
+        backup.subscriptions.forEach { sub ->
+            require(sub.id.matches(ID_PATTERN)) {
+                "备份里有非法订阅 id，已整单拒绝：${sub.id}"
+            }
+        }
+        backup.settings["logLevel"]?.jsonPrimitive?.contentOrNull?.let { level ->
+            require(level in LOG_LEVELS) { "备份里日志级别非法，已整单拒绝：$level" }
+        }
+        backup.settings["coreMode"]?.jsonPrimitive?.contentOrNull?.let { mode ->
+            require(mode in CORE_MODES) { "备份里核心模式非法，已整单拒绝：$mode" }
+        }
+        // Snapshot the current state first: a failed restore rolls
+        // back to exactly this. If the snapshot itself cannot be
+        // written, cancel the import rather than risk the old data.
+        val snapshot = writePreImportSnapshot().getOrElse {
+            throw IllegalStateException("写导入前快照失败，已取消导入：${it.message}", it)
+        }
+        try {
+            SubscriptionStore.replaceAll(backup.subscriptions)
+            SettingsStore.restore(backup.settings)
+        } catch (e: Exception) {
+            runCatching { restoreSnapshot(snapshot) }
+            throw IllegalStateException("导入失败，已恢复到导入前状态：${e.message}", e)
+        }
+        backup.subscriptions.size
+    }
+
+    /**
+     * Write [text] to [target] via a temp file in the same folder,
+     * renamed into place only once the write is complete — a crash
+     * mid-write never leaves a truncated file at the target path.
+     */
+    private fun writeAtomically(target: File, text: String) {
+        val dir = target.parentFile ?: File(".")
+        dir.mkdirs()
+        val tmp = File(dir, target.name + ".tmp")
+        try {
+            tmp.writeText(text)
+            // On Windows renameTo fails when the target already
+            // exists, so retry once after removing the old file.
+            val renamed = tmp.renameTo(target) ||
+                (target.exists() && target.delete() && tmp.renameTo(target))
+            check(renamed) { "无法写入备份文件：${target.name}" }
+        } catch (e: Exception) {
+            tmp.delete()
+            throw e
+        }
+    }
+
+    /** Export the current state as a pre-import snapshot under backups/. */
+    private fun writePreImportSnapshot(): Result<File> = runCatching {
+        val dir = autoBackupDir().apply { mkdirs() }
+        val stamp = java.time.LocalDateTime.now().format(
+            java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmmssSSS"),
+        )
+        val target = File(dir, "tuxundl-backup-pre-import-$stamp.json")
+        val backup = Backup(
+            exportedAt = System.currentTimeMillis(),
+            subscriptions = SubscriptionStore.load(),
+            settings = SettingsStore.snapshot(),
+        )
+        writeAtomically(target, json.encodeToString(backup))
+        target
+    }
+
+    /** Put a pre-import snapshot back: subscriptions first, then settings. */
+    private fun restoreSnapshot(snapshot: File) {
+        val backup = json.decodeFromString<Backup>(snapshot.readText())
         SubscriptionStore.replaceAll(backup.subscriptions)
         SettingsStore.restore(backup.settings)
-        backup.subscriptions.size
     }
 
     /** One week in milliseconds: the automatic backup interval. */
