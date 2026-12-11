@@ -1,5 +1,8 @@
 package com.tuxundl.windows
 
+import com.sun.jna.Library
+import com.sun.jna.Native
+import com.sun.jna.Pointer
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -28,12 +31,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 import kotlin.system.exitProcess
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,6 +57,9 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.painter.BitmapPainter
+import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
@@ -71,7 +81,306 @@ private val WarnRed = Color(0xFFFF6B6B)
 private val NAV_ITEMS =
     listOf("首页", "节点", "连接", "订阅", "规则", "日志", "设置")
 
+// #1: bumped by the watchdog thread when a second launch asks the
+// running instance to show its window.
+private val bringToFrontRequests = mutableStateOf(0)
+
+// #2: bumped by the watchdog thread when Explorer restarted (or
+// our tray icon vanished); keying the Tray on it rebuilds the icon.
+private val trayRebuildRequests = mutableStateOf(0)
+
+// #5: set at startup when an orphan core was found and not cleaned
+// up (user said no, the dialog could not open, or the kill failed).
+// Shown on the home page; auto-connect stays off while it is set.
+private var orphanCoreNote: String? = null
+
+// #3: the crash dialog is shown at most once per process, so the
+// uncaught handler and the main() catch cannot pop two dialogs
+// for the same failure.
+private val crashDialogShown = java.util.concurrent.atomic.AtomicBoolean(false)
+
+/** #3: write an uncaught error to app.log (same file CoreBridge uses). */
+private fun logCrash(error: Throwable) {
+    val stamp = java.time.LocalDateTime.now().format(
+        java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"),
+    )
+    val line = "[$stamp] [ERROR] Uncaught ${error::class.java.name}: " +
+        "${error.message}\n${error.stackTraceToString()}\n"
+    runCatching {
+        val dir = runCatching { CoreBridge.workDir }.getOrNull()
+            ?: File(System.getProperty("user.home"), ".tuxundl-windows")
+        dir.mkdirs()
+        File(dir, "app.log").appendText(line)
+    }
+}
+
+/** #3: tell the user visibly instead of vanishing silently. */
+private fun showCrashDialog(error: Throwable) {
+    if (!crashDialogShown.compareAndSet(false, true)) return
+    runCatching {
+        javax.swing.JOptionPane.showMessageDialog(
+            null,
+            "TuxunDL 遇到未处理的错误，即将退出：\n" +
+                "${error::class.java.simpleName}: ${error.message}\n\n" +
+                "详情已写入 app.log（数据目录里），可以在日志页查看。",
+            "TuxunDL 出现错误",
+            javax.swing.JOptionPane.ERROR_MESSAGE,
+        )
+    }
+}
+
+/**
+ * Minimal Win32 surface for the single-instance mutex and the
+ * taskbar handle check, declared by hand so the build only needs
+ * the JNA core jar (no jna-platform). Top-level internal
+ * interfaces: JNA builds a proxy for them, so they must stay
+ * public at bytecode level (internal is). Windows-only; every
+ * call site tolerates a null library — JNA missing must never
+ * block startup.
+ */
+internal interface Win32Kernel32 : Library {
+    fun CreateMutexA(
+        lpMutexAttributes: Pointer?,
+        bInitialOwner: Boolean,
+        lpName: String?,
+    ): Pointer?
+
+    fun GetLastError(): Int
+}
+
+internal interface Win32User32 : Library {
+    fun FindWindowA(lpClassName: String?, lpWindowName: String?): Pointer?
+    fun ShowWindow(hWnd: Pointer?, nCmdShow: Int): Boolean
+    fun SetForegroundWindow(hWnd: Pointer?): Boolean
+    fun IsIconic(hWnd: Pointer?): Boolean
+}
+
+private object Win32 {
+    val kernel32: Win32Kernel32? = runCatching {
+        Native.load("kernel32", Win32Kernel32::class.java)
+    }.getOrNull()
+
+    val user32: Win32User32? = runCatching {
+        Native.load("user32", Win32User32::class.java)
+    }.getOrNull()
+}
+
+/**
+ * #1: one running instance. The named mutex is held for the life
+ * of the process; a second launch wakes the running window and
+ * exits instead of fighting over the same ports, proxy and
+ * settings file. "Global\" first (per the design card); a plain
+ * user without the privilege to create a global object falls back
+ * to the session-local name, which still covers the case that
+ * matters — a second launch in the same session.
+ */
+private object SingleInstance {
+    private const val MUTEX_NAME = "Global\\TuxunDL-SingleInstance"
+    private const val FALLBACK_MUTEX_NAME = "Local\\TuxunDL-SingleInstance"
+    private const val ERROR_ALREADY_EXISTS = 183
+    private const val SW_RESTORE = 9
+
+    /** Held for the life of the process; closing it would release
+     * the mutex. Never read on purpose — the reference itself is
+     * the lock. */
+    @Suppress("unused")
+    private var mutexHandle: Pointer? = null
+
+    /** True when this process owns the mutex (or the mutex could
+     * not be created at all — a broken lock must never brick
+     * startup, it only risks a second instance). */
+    fun tryAcquire(): Boolean {
+        val k32 = Win32.kernel32 ?: return true
+        val handle = runCatching {
+            k32.CreateMutexA(null, false, MUTEX_NAME)
+        }.getOrNull()
+            ?: runCatching {
+                k32.CreateMutexA(null, false, FALLBACK_MUTEX_NAME)
+            }.getOrNull()
+            ?: return true
+        return if (Native.getLastError() == ERROR_ALREADY_EXISTS) {
+            false
+        } else {
+            mutexHandle = handle
+            true
+        }
+    }
+
+    /** Wake the running instance: its window if it is open, plus
+     * the wake file the running instance's watchdog watches, so a
+     * window hidden to the tray comes back too. */
+    fun requestBringToFront() {
+        runCatching {
+            val u32 = Win32.user32
+            val hwnd = u32?.FindWindowA(null, "TuxunDL")
+            if (hwnd != null) {
+                if (u32.IsIconic(hwnd)) u32.ShowWindow(hwnd, SW_RESTORE)
+                u32.SetForegroundWindow(hwnd)
+            }
+        }
+        runCatching {
+            File(CoreBridge.workDir, "bring-to-front.request")
+                .writeText(System.currentTimeMillis().toString())
+        }
+    }
+}
+
+/**
+ * Background watchdog for #1 (wake requests from a second launch)
+ * and #2 (the tray icon going missing when Explorer restarts). It
+ * only bumps Compose state; the UI thread does the actual showing
+ * and rebuilding. Daemon thread, polls every 2 seconds.
+ */
+private fun startWatchdogThread() {
+    Thread({
+        var lastTaskbarHwnd: Pointer? = null
+        var seenTrayIcon = false
+        while (true) {
+            runCatching { Thread.sleep(2000) }
+            // #1: a second launch left a wake request.
+            runCatching {
+                val request = File(CoreBridge.workDir, "bring-to-front.request")
+                if (request.exists()) {
+                    request.delete()
+                    bringToFrontRequests.value++
+                }
+            }
+            if (!Platform.isWindows) continue
+            // #2: Explorer restarts hand out a new Shell_TrayWnd.
+            runCatching {
+                val hwnd = Win32.user32?.FindWindowA("Shell_TrayWnd", null)
+                if (hwnd != null) {
+                    if (lastTaskbarHwnd == null) {
+                        lastTaskbarHwnd = hwnd
+                    } else if (hwnd != lastTaskbarHwnd) {
+                        lastTaskbarHwnd = hwnd
+                        trayRebuildRequests.value++
+                    }
+                }
+            }
+            // #2, second signal: our AWT tray icon vanished from
+            // the tray. Only fires once it was seen, so the window
+            // before the icon first appears does not trigger a
+            // rebuild.
+            runCatching {
+                if (java.awt.SystemTray.isSupported()) {
+                    val ours = java.awt.SystemTray.getSystemTray().trayIcons
+                        .any { it.toolTip?.startsWith("TuxunDL") == true }
+                    if (ours) {
+                        seenTrayIcon = true
+                    } else if (seenTrayIcon) {
+                        seenTrayIcon = false
+                        trayRebuildRequests.value++
+                    }
+                }
+            }
+        }
+    }, "tuxundl-watchdog").apply { isDaemon = true; start() }
+}
+
+/**
+ * #3: program-drawn spare tray icon — an indigo rounded square
+ * with a white window glyph, echoing the WindowMascot. Used when
+ * tray-icon.png cannot be loaded, so a broken resource can never
+ * kill startup.
+ */
+private fun fallbackTrayPainter(): Painter {
+    val size = 64
+    val image = java.awt.image.BufferedImage(
+        size, size, java.awt.image.BufferedImage.TYPE_INT_ARGB,
+    )
+    val g = image.createGraphics()
+    try {
+        g.setRenderingHint(
+            java.awt.RenderingHints.KEY_ANTIALIASING,
+            java.awt.RenderingHints.VALUE_ANTIALIAS_ON,
+        )
+        g.color = java.awt.Color(0x5B, 0x5B, 0xD6)
+        g.fillRoundRect(2, 2, size - 4, size - 4, 16, 16)
+        g.color = java.awt.Color.WHITE
+        val pane = 18
+        val gap = 6
+        val x0 = (size - pane * 2 - gap) / 2
+        val y0 = (size - pane * 2 - gap) / 2
+        for (row in 0..1) {
+            for (col in 0..1) {
+                g.fillRoundRect(
+                    x0 + col * (pane + gap), y0 + row * (pane + gap),
+                    pane, pane, 5, 5,
+                )
+            }
+        }
+    } finally {
+        g.dispose()
+    }
+    return BitmapPainter(image.toComposeImageBitmap())
+}
+
 fun main() {
+    // #3: no more silent deaths — a jpackage GUI process has no
+    // console, so an uncaught exception used to vanish with the
+    // core and the proxy left behind. Everything uncaught is now
+    // written to app.log and shown in a dialog.
+    Thread.setDefaultUncaughtExceptionHandler { _, error ->
+        logCrash(error)
+        showCrashDialog(error)
+    }
+    try {
+        runMain()
+    } catch (t: Throwable) {
+        logCrash(t)
+        showCrashDialog(t)
+        exitProcess(1)
+    }
+}
+
+private fun runMain() {
+    // #1: single instance — grab the named mutex before anything
+    // else touches settings, ports or the proxy. A second launch
+    // wakes the running window and exits; it never starts a second
+    // core or a second tray icon.
+    if (Platform.isWindows && !SingleInstance.tryAcquire()) {
+        SingleInstance.requestBringToFront()
+        return
+    }
+
+    // #5: an orphan core from a run that did not exit cleanly —
+    // ask before touching it; never kill silently. A "no" (or a
+    // dialog that could not open, or a kill that failed) leaves a
+    // note on the home page and skips auto-connect instead of
+    // ploughing into a busy port.
+    if (runCatching { CoreBridge.isOrphanCoreRunning() }.getOrDefault(false)) {
+        val answer = runCatching {
+            javax.swing.JOptionPane.showConfirmDialog(
+                null,
+                "检测到上次残留的核心进程，端口还被占着。\n停止旧核心并继续吗？",
+                "TuxunDL",
+                javax.swing.JOptionPane.YES_NO_OPTION,
+                javax.swing.JOptionPane.WARNING_MESSAGE,
+            )
+        }.getOrNull()
+        when (answer) {
+            javax.swing.JOptionPane.YES_OPTION -> {
+                val stopped = runCatching { CoreBridge.stopOrphanCore() }
+                    .getOrDefault(false)
+                if (!stopped) {
+                    orphanCoreNote = "上次残留的核心进程停不掉（端口还被占着），" +
+                        "请手动结束 mihomo 进程后再点连接"
+                }
+            }
+            javax.swing.JOptionPane.NO_OPTION -> {
+                orphanCoreNote = "检测到上次残留的核心进程，你点了取消、没有清理；" +
+                    "端口还被占着，连接可能会失败"
+            }
+            else -> {
+                orphanCoreNote = "检测到上次残留的核心进程（确认框没能弹出来），" +
+                    "端口还被占着，连接可能会失败"
+            }
+        }
+    }
+
+    startWatchdogThread()
+
     // Refresh stale subscription configs in the background; the UI
     // never waits on the network to open.
     kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
@@ -82,7 +391,108 @@ fun main() {
     }
     application {
     var windowVisible by remember { mutableStateOf(true) }
-    val trayIcon = painterResource("tray-icon.png")
+    // #3: a missing or broken tray-icon.png used to kill startup
+    // outright; fall back to a program-drawn icon instead.
+    val trayIcon = runCatching { painterResource("tray-icon.png") }
+        .getOrElse { fallbackTrayPainter() }
+
+    // #1: a second launch asks to be shown through the watchdog
+    // thread; bring the window back even if it is hidden to tray.
+    LaunchedEffect(bringToFrontRequests.value) {
+        if (bringToFrontRequests.value > 0) windowVisible = true
+    }
+
+    // #12: live traffic state, sampled at this top level (next to
+    // the tray poll) so leaving the home page — or hiding the
+    // window — no longer stops sampling. The home page only reads
+    // these values and draws them.
+    var liveRateText by remember { mutableStateOf("↓ 0 B/s   ↑ 0 B/s") }
+    var liveSessionText by remember { mutableStateOf("本次会话 0 B") }
+    var liveDurationText by remember { mutableStateOf("") }
+    var liveCurrentNode by remember { mutableStateOf<String?>(null) }
+    var liveSamples by remember { mutableStateOf<List<Pair<Long, Long>>>(emptyList()) }
+    var liveDayHistory by remember { mutableStateOf(TrafficHistory.last24Hours()) }
+    var liveWeekHistory by remember { mutableStateOf(TrafficHistory.last7Days()) }
+    // #4: set when the watchdog below decides the core died; the
+    // home page and the tray show it until the user reconnects or
+    // disconnects by hand.
+    var coreDiedNote by remember { mutableStateOf<String?>(null) }
+
+    // While connected, poll the core every two seconds: live rates
+    // for the home cards, and — #4 — a watchdog that stops
+    // claiming "connected" when the core is gone. A failed poll is
+    // counted, never silently skipped the way
+    // `api.totals()?.let { ... }` used to skip it.
+    LaunchedEffect(CoreBridge.running) {
+        if (!CoreBridge.running) {
+            liveRateText = "↓ 0 B/s   ↑ 0 B/s"
+            liveSessionText = "本次会话 0 B"
+            liveDurationText = ""
+            liveCurrentNode = null
+            return@LaunchedEffect
+        }
+        val startedAt = System.currentTimeMillis()
+        var prevDown = 0L
+        var prevUp = 0L
+        var first = true
+        var failures = 0
+        while (true) {
+            val api = CoreBridge.api ?: break
+            val totals = api.totals()
+            // isAlive() blocks (up to ~2 s when the API is wedged),
+            // so it runs on IO, never on the UI thread.
+            val alive = withContext(Dispatchers.IO) {
+                runCatching { CoreBridge.isAlive() }.getOrDefault(true)
+            }
+            if (totals == null || !alive) {
+                failures++
+                if (failures >= 3) {
+                    coreDiedNote = if (totals == null) {
+                        "核心已退出（连续 $failures 次读不到核心数据），" +
+                            "已清理系统代理，请重新连接"
+                    } else {
+                        "核心已退出（核心进程不在了），已清理系统代理，" +
+                            "请重新连接"
+                    }
+                    // stop() flips running to false and restores
+                    // the system proxy; disable() once more,
+                    // explicitly, so the cleanup does not depend
+                    // on stop()'s internals.
+                    CoreBridge.stop()
+                    SystemProxy.disable()
+                    break
+                }
+            } else {
+                failures = 0
+                val (down, up) = totals
+                if (first) {
+                    prevDown = down
+                    prevUp = up
+                    first = false
+                }
+                val downDelta = (down - prevDown).coerceAtLeast(0)
+                val upDelta = (up - prevUp).coerceAtLeast(0)
+                val downRate = downDelta / 2
+                val upRate = upDelta / 2
+                prevDown = down
+                prevUp = up
+                liveRateText = "↓ ${fmtBytes(downRate)}/s   ↑ ${fmtBytes(upRate)}/s"
+                liveSessionText = "本次会话 ${fmtBytes(down + up)}"
+                liveSamples = (liveSamples + (downRate to upRate)).takeLast(60)
+                if (downDelta > 0 || upDelta > 0) {
+                    TrafficHistory.add(downDelta, upDelta)
+                    liveDayHistory = TrafficHistory.last24Hours()
+                    liveWeekHistory = TrafficHistory.last7Days()
+                }
+            }
+            api.currentNode()?.let { liveCurrentNode = it }
+            val elapsed = (System.currentTimeMillis() - startedAt) / 1000
+            liveDurationText = " · %02d:%02d:%02d".format(
+                elapsed / 3600, elapsed / 60 % 60, elapsed % 60,
+            )
+            delay(2000)
+        }
+    }
 
     // The tray menu names the current exit node while connected.
     var trayNode by remember { mutableStateOf<String?>(null) }
@@ -110,9 +520,18 @@ fun main() {
     // desktop proxy client. With the setting off, closing quits —
     // stopping the core first, which also restores the system proxy.
     // Quitting from the tray menu works either way.
+    // #2: Explorer restarts wipe every tray icon. The watchdog
+    // thread bumps trayRebuildRequests when it sees the taskbar
+    // handle change (or our icon vanish); keying the Tray on it
+    // makes Compose drop the dead icon and add a fresh one.
+    key(trayRebuildRequests.value) {
     Tray(
         icon = trayIcon,
-        tooltip = if (CoreBridge.running) "TuxunDL — 已连接" else "TuxunDL — 未连接",
+        tooltip = when {
+            coreDiedNote != null -> "TuxunDL — 核心已退出"
+            CoreBridge.running -> "TuxunDL — 已连接"
+            else -> "TuxunDL — 未连接"
+        },
         onAction = { windowVisible = true },
         menu = {
             Item(
@@ -123,6 +542,10 @@ fun main() {
                 text = if (CoreBridge.running) "断开连接" else "连接（打开主界面）",
                 onClick = {
                     if (CoreBridge.running) {
+                        // A manual disconnect means the user is
+                        // handling the connection; the "core died"
+                        // note stops applying either way.
+                        coreDiedNote = null
                         CoreBridge.stop()
                     } else {
                         windowVisible = true
@@ -176,6 +599,7 @@ fun main() {
             )
         },
     )
+    }
 
     // Single-clicking the tray icon toggles the window. Compose's
     // Tray only reports an action on double-click (and the handler
@@ -185,7 +609,10 @@ fun main() {
     // menu and the double-click action keep working untouched. On
     // desktops without an AWT system tray (some Linux setups) the
     // icon never appears and nothing changes.
-    DisposableEffect(Unit) {
+    // Keyed on the tray rebuild counter (#2): after the Tray is
+    // recreated, the AWT icon is a new object and the listener
+    // must be attached to that one, not the dead one.
+    DisposableEffect(trayRebuildRequests.value) {
         val disposed = java.util.concurrent.atomic.AtomicBoolean(false)
         var trayIcon: java.awt.TrayIcon? = null
         val listener = object : java.awt.event.MouseAdapter() {
@@ -252,7 +679,19 @@ fun main() {
         ) {
             MaterialTheme {
                 if (onboardingDone) {
-                    App()
+                    App(
+                        liveRateText = liveRateText,
+                        liveSessionText = liveSessionText,
+                        liveDurationText = liveDurationText,
+                        liveCurrentNode = liveCurrentNode,
+                        liveSamples = liveSamples,
+                        liveDayHistory = liveDayHistory,
+                        liveWeekHistory = liveWeekHistory,
+                        coreDiedNote = coreDiedNote,
+                        onClearCoreDiedNote = { coreDiedNote = null },
+                        orphanNote = orphanCoreNote,
+                        autoConnectAllowed = orphanCoreNote == null,
+                    )
                 } else {
                     OnboardingScreen(
                         onFinish = { onboardingDone = true },
@@ -269,7 +708,22 @@ fun main() {
 }
 
 @Composable
-internal fun App() {
+internal fun App(
+    // Live traffic values sampled at the application top level
+    // (#12); defaults keep the off-screen preview (PreviewMain)
+    // compiling without a running core.
+    liveRateText: String = "↓ 0 B/s   ↑ 0 B/s",
+    liveSessionText: String = "本次会话 0 B",
+    liveDurationText: String = "",
+    liveCurrentNode: String? = null,
+    liveSamples: List<Pair<Long, Long>> = emptyList(),
+    liveDayHistory: List<HourTraffic> = TrafficHistory.last24Hours(),
+    liveWeekHistory: List<HourTraffic> = TrafficHistory.last7Days(),
+    coreDiedNote: String? = null,
+    onClearCoreDiedNote: () -> Unit = {},
+    orphanNote: String? = null,
+    autoConnectAllowed: Boolean = true,
+) {
     var selectedNav by remember { mutableStateOf(0) }
 
     // Ctrl+F targets for the pages that have a search field; the
@@ -313,7 +767,19 @@ internal fun App() {
 
         Box(modifier = Modifier.fillMaxSize()) {
             when (selectedNav) {
-                0 -> HomePage()
+                0 -> HomePage(
+                    liveRateText = liveRateText,
+                    liveSessionText = liveSessionText,
+                    liveDurationText = liveDurationText,
+                    liveCurrentNode = liveCurrentNode,
+                    liveSamples = liveSamples,
+                    liveDayHistory = liveDayHistory,
+                    liveWeekHistory = liveWeekHistory,
+                    coreDiedNote = coreDiedNote,
+                    onClearCoreDiedNote = onClearCoreDiedNote,
+                    orphanNote = orphanNote,
+                    autoConnectAllowed = autoConnectAllowed,
+                )
                 1 -> NodesPage(nodesSearchFocus)
                 2 -> ConnectionsPage(connectionsSearchFocus)
                 3 -> SubscriptionsPage()
@@ -383,81 +849,34 @@ private fun Sidebar(selected: Int, onSelect: (Int) -> Unit) {
 }
 
 @Composable
-private fun HomePage() {
+private fun HomePage(
+    liveRateText: String = "↓ 0 B/s   ↑ 0 B/s",
+    liveSessionText: String = "本次会话 0 B",
+    liveDurationText: String = "",
+    liveCurrentNode: String? = null,
+    liveSamples: List<Pair<Long, Long>> = emptyList(),
+    liveDayHistory: List<HourTraffic> = TrafficHistory.last24Hours(),
+    liveWeekHistory: List<HourTraffic> = TrafficHistory.last7Days(),
+    coreDiedNote: String? = null,
+    onClearCoreDiedNote: () -> Unit = {},
+    orphanNote: String? = null,
+    autoConnectAllowed: Boolean = true,
+) {
     // Connection state lives in CoreBridge (Compose state), so this
     // page and the tray menu never disagree about it.
     val connected = CoreBridge.running
     var busy by remember { mutableStateOf(false) }
-    var statusNote by remember { mutableStateOf<String?>(null) }
-    var currentNode by remember { mutableStateOf<String?>(null) }
+    var statusNote by remember { mutableStateOf(orphanNote) }
     // Routing mode (rule / global / direct), edited right here under
     // the power button; stored in SettingsStore and written into the
     // generated config, so a change applies on the next connect —
     // the same behaviour as the log level and port settings.
     var coreMode by remember { mutableStateOf(SettingsStore.coreMode()) }
-    var rateText by remember { mutableStateOf("↓ 0 B/s   ↑ 0 B/s") }
-    var sessionText by remember { mutableStateOf("本次会话 0 B") }
-    var durationText by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
     // Leftover system proxy from an unclean exit (crash, killed
     // process): Windows still points browsers at our port while the
     // core is down. Detected read-only; the banner offers the fix.
     var staleProxy by remember { mutableStateOf(false) }
-    // (down, up) bytes-per-second samples for the home traffic chart,
-    // one every two seconds, the last two minutes kept.
-    var samples by remember { mutableStateOf<List<Pair<Long, Long>>>(emptyList()) }
-    // Hourly totals for the 24-hour chart, persisted by
-    // TrafficHistory so they survive restarts.
-    var dayHistory by remember { mutableStateOf(TrafficHistory.last24Hours()) }
-    // The same persisted history summed per day, for the chart's
-    // 7-day view.
-    var weekHistory by remember { mutableStateOf(TrafficHistory.last7Days()) }
-    val scope = rememberCoroutineScope()
-
-    // While connected, poll the core every two seconds so the home
-    // cards show the live exit node and traffic rates.
-    LaunchedEffect(connected) {
-        if (!connected) {
-            currentNode = null
-            rateText = "↓ 0 B/s   ↑ 0 B/s"
-            sessionText = "本次会话 0 B"
-            durationText = ""
-            return@LaunchedEffect
-        }
-        val startedAt = System.currentTimeMillis()
-        var prevDown = 0L
-        var prevUp = 0L
-        var first = true
-        while (true) {
-            val api = CoreBridge.api ?: break
-            api.totals()?.let { (down, up) ->
-                if (first) {
-                    prevDown = down
-                    prevUp = up
-                    first = false
-                }
-                val downDelta = (down - prevDown).coerceAtLeast(0)
-                val upDelta = (up - prevUp).coerceAtLeast(0)
-                val downRate = downDelta / 2
-                val upRate = upDelta / 2
-                prevDown = down
-                prevUp = up
-                rateText = "↓ ${fmtBytes(downRate)}/s   ↑ ${fmtBytes(upRate)}/s"
-                sessionText = "本次会话 ${fmtBytes(down + up)}"
-                samples = (samples + (downRate to upRate)).takeLast(60)
-                if (downDelta > 0 || upDelta > 0) {
-                    TrafficHistory.add(downDelta, upDelta)
-                    dayHistory = TrafficHistory.last24Hours()
-                    weekHistory = TrafficHistory.last7Days()
-                }
-            }
-            api.currentNode()?.let { currentNode = it }
-            val elapsed = (System.currentTimeMillis() - startedAt) / 1000
-            durationText = " · %02d:%02d:%02d".format(
-                elapsed / 3600, elapsed / 60 % 60, elapsed % 60,
-            )
-            delay(2000)
-        }
-    }
 
     // Check for a leftover system proxy whenever the connection
     // state settles to stopped (page open included).
@@ -470,6 +889,10 @@ private fun HomePage() {
     // user turned it on and a profile is ready. This is the same
     // start path as the power button below, elevation included.
     LaunchedEffect(Unit) {
+        // #5: an orphan core the user did not agree to stop (or
+        // that could not be stopped) blocks auto-connect —
+        // ploughing on would only hit the busy port and fail.
+        if (!autoConnectAllowed) return@LaunchedEffect
         if (CoreBridge.running || !SettingsStore.autoConnect()) {
             return@LaunchedEffect
         }
@@ -495,7 +918,11 @@ private fun HomePage() {
             tunMode = SettingsStore.tunMode(),
             mixedPort = SettingsStore.mixedPort(),
         )
-        if (!ok) statusNote = CoreBridge.lastStartError ?: "自动连接失败，细节在日志页"
+        if (ok) {
+            onClearCoreDiedNote()
+        } else {
+            statusNote = CoreBridge.lastStartError ?: "自动连接失败，细节在日志页"
+        }
         busy = false
     }
 
@@ -552,6 +979,10 @@ private fun HomePage() {
             onClick = {
                 if (busy) return@PowerButton
                 scope.launch {
+                    // A manual toggle means the user is handling
+                    // the connection themselves; the "core died"
+                    // note stops applying either way.
+                    onClearCoreDiedNote()
                     busy = true
                     if (CoreBridge.running) {
                         CoreBridge.stop()
@@ -605,10 +1036,15 @@ private fun HomePage() {
             text = when {
                 busy -> "处理中…"
                 statusNote != null -> statusNote!!
-                connected -> "已连接$durationText"
+                coreDiedNote != null -> coreDiedNote!!
+                connected -> "已连接$liveDurationText"
                 else -> "未连接"
             },
-            color = if (connected) IndigoSoft else TextDim,
+            color = when {
+                coreDiedNote != null -> WarnRed
+                connected -> IndigoSoft
+                else -> TextDim
+            },
             fontSize = 17.sp,
             fontWeight = FontWeight.Medium,
         )
@@ -639,14 +1075,14 @@ private fun HomePage() {
         ) {
             InfoCard(
                 title = "当前节点",
-                main = if (connected) (currentNode ?: "读取中…") else "尚未选择",
+                main = if (connected) (liveCurrentNode ?: "读取中…") else "尚未选择",
                 sub = "到节点页选择",
                 modifier = Modifier.weight(1f),
             )
             InfoCard(
                 title = "流量",
-                main = rateText,
-                sub = sessionText,
+                main = liveRateText,
+                sub = liveSessionText,
                 modifier = Modifier.weight(1f),
             )
         }
@@ -664,13 +1100,13 @@ private fun HomePage() {
 
         if (connected) {
             Spacer(Modifier.height(16.dp))
-            TrafficChart(samples = samples, modifier = Modifier.fillMaxWidth())
+            TrafficChart(samples = liveSamples, modifier = Modifier.fillMaxWidth())
         }
 
         Spacer(Modifier.height(16.dp))
         TrafficDayCard(
-            buckets = dayHistory,
-            weekBuckets = weekHistory,
+            buckets = liveDayHistory,
+            weekBuckets = liveWeekHistory,
             modifier = Modifier.fillMaxWidth(),
         )
     }
