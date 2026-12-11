@@ -1,5 +1,7 @@
 package com.tuxundl.windows
 
+import java.io.File
+
 /**
  * The per-user system proxy switch.
  *
@@ -9,7 +11,10 @@ package com.tuxundl.windows
  * values before overwriting them, and [disable] only ever switches
  * off a proxy this app opened — putting the user's values back
  * exactly — so a proxy the user configured for something else is
- * never touched.
+ * never touched. The snapshot also records the port that was
+ * enabled, so a leftover is still recognised after the mixed-port
+ * setting changes; and [disable] refuses to restore over a proxy
+ * somebody else changed while connected, leaving it alone instead.
  *
  * Linux: the GNOME system proxy (`org.gnome.system.proxy`), driven
  * through `gsettings` — the settings GNOME apps and browsers on
@@ -60,6 +65,17 @@ object SystemProxy {
     @Volatile
     private var savedProxyOverride: String? = null
 
+    /**
+     * The mixed port [enable] wrote the proxy to, saved with the
+     * snapshot (#17). The leftover check must use this port, not the
+     * current setting: the user may have changed the mixed port
+     * after connecting, and the proxy in the registry still points
+     * at the port from when it was enabled. Null when no snapshot
+     * has been taken.
+     */
+    @Volatile
+    private var savedEnabledPort: Int? = null
+
     /** True once a snapshot has been taken for this connection. */
     @Volatile
     private var proxySnapshotTaken = false
@@ -96,7 +112,14 @@ object SystemProxy {
             // snapshot once per connection: a repeated enable()
             // must not overwrite the snapshot with our own values.
             if (!proxySnapshotTaken) {
-                if (pointsAtAppPort(port)) {
+                // Strict single-port test here, not the widened
+                // pointsAtAppPort(): after a crash the port in
+                // config.yaml may now belong to another tool, and
+                // mistaking it for a leftover would snapshot "proxy
+                // was off" and destroy that tool's proxy on
+                // disconnect. Only the port about to be enabled
+                // counts as a leftover at this point.
+                if (proxyAlreadyPointsAt(port)) {
                     // A leftover proxy already points at our port
                     // (a crashed run). The user's true values were
                     // lost with that crash, so snapshot "proxy was
@@ -110,6 +133,10 @@ object SystemProxy {
                     savedProxyServer = queryValue("ProxyServer")
                     savedProxyOverride = queryValue("ProxyOverride")
                 }
+                // #17: remember which port was enabled, so the
+                // leftover check keeps recognising it even after
+                // the mixed-port setting is changed.
+                savedEnabledPort = port
                 proxySnapshotTaken = true
             }
             val server = reg(
@@ -147,10 +174,33 @@ object SystemProxy {
             val ours = windowsEnabledByUs ||
                 pointsAtAppPort(SettingsStore.mixedPort())
             if (!ours) return true
+            // #18: before restoring the snapshot, check the
+            // registry still holds what this process wrote. If
+            // the user (or another tool) changed the proxy while
+            // connected, restoring would silently wipe their new
+            // setup — so leave everything exactly as it is, log
+            // it, and report failure: the proxy is still on, and
+            // it is no longer ours to switch off. The stale
+            // snapshot is dropped so a later enable() takes a
+            // fresh one of the user's current values.
+            if (proxySnapshotTaken && !registryStillOurs()) {
+                log(
+                    "SystemProxy: the system proxy was changed " +
+                        "while connected (ProxyServer/ProxyEnable " +
+                        "no longer match what this app wrote), so " +
+                        "the saved proxy was left untouched " +
+                        "instead of restoring the snapshot.",
+                )
+                windowsEnabledByUs = false
+                proxySnapshotTaken = false
+                clearSnapshot()
+                return false
+            }
             val ok = restoreSavedProxy()
             if (ok) {
                 windowsEnabledByUs = false
                 proxySnapshotTaken = false
+                clearSnapshot()
             }
             return ok
         }
@@ -161,11 +211,15 @@ object SystemProxy {
 
     /**
      * True when the system proxy is switched on and points at this
-     * app's own mixed port on loopback — the leftover state a crashed
+     * app's own port on loopback — the leftover state a crashed
      * or killed app leaves behind: the core is gone, but the desktop
      * still sends browsers to the dead port. Read-only; only the
      * exact loopback address of this app counts, so another program's
-     * proxy setup is never mistaken for ours.
+     * proxy setup is never mistaken for ours. Besides the port
+     * passed in, the port this process enabled (snapshot) counts,
+     * and with no snapshot the port the app last started with
+     * (config.yaml) counts — the user may have changed the mixed
+     * port since, and the leftover still points at the old one.
      */
     fun pointsAtAppPort(port: Int): Boolean {
         if (isWindows) {
@@ -173,9 +227,33 @@ object SystemProxy {
                 ?.let { it == "0x1" || it == "1" } ?: false
             if (!enabled) return false
             val server = queryValue("ProxyServer")?.trim() ?: return false
-            return server == "127.0.0.1:$port" ||
-                server == "http://127.0.0.1:$port" ||
-                server == "https://127.0.0.1:$port"
+            if (serverPointsAtPort(server, port)) return true
+            // #17: the port this process enabled, not just the
+            // current setting — the user may have changed the
+            // mixed port after connecting, and the leftover still
+            // points at the enabled port. Only consulted while a
+            // snapshot is held, so a stale port can never match
+            // after the snapshot was cleared.
+            if (proxySnapshotTaken) {
+                val snapshotPort = savedEnabledPort
+                if (snapshotPort != null &&
+                    serverPointsAtPort(server, snapshotPort)
+                ) {
+                    return true
+                }
+            } else {
+                // No snapshot in this process (a crashed run): also
+                // accept the port the app last started with, from
+                // config.yaml — the leftover of a crashed run
+                // whose port was changed afterwards. This is the
+                // only record of that port; the snapshot itself
+                // died with the crashed process.
+                val lastPort = lastStartedMixedPort()
+                if (lastPort != null && serverPointsAtPort(server, lastPort)) {
+                    return true
+                }
+            }
+            return false
         }
         if (isLinux) {
             if (!gnomeProxyAvailable()) return false
@@ -234,8 +312,12 @@ object SystemProxy {
      * deleted (it did not exist before). When there is no snapshot
      * — a leftover cleaned up after a restart, or the "清理" button
      * — there are no user values to restore: switch the proxy off
-     * and delete the server values, so a later manual switch-on
-     * does not send browsers to a dead port.
+     * and delete the server value, so a later manual switch-on
+     * does not send browsers to a dead port. ProxyOverride is
+     * deliberately left alone in that case (#20): without a
+     * snapshot there is no way to tell the user's own bypass list
+     * from a leftover, and deleting it would silently drop e.g.
+     * "<local>;*.corp.com".
      */
     private fun restoreSavedProxy(): Boolean {
         if (proxySnapshotTaken) {
@@ -249,8 +331,11 @@ object SystemProxy {
             "add", KEY, "/v", "ProxyEnable", "/t", "REG_DWORD",
             "/d", "0", "/f",
         )
+        // #20: only the server value is deleted — it was confirmed
+        // to point at this app's dead port by pointsAtAppPort().
+        // ProxyOverride stays: it may be the user's own bypass
+        // list, and there is no snapshot to restore it from.
         regDelete("ProxyServer")
-        regDelete("ProxyOverride")
         return off
     }
 
@@ -280,6 +365,81 @@ object SystemProxy {
     private fun regDelete(name: String): Boolean {
         if (queryValue(name) == null) return true
         return reg("delete", KEY, "/v", name, "/f")
+    }
+
+    /** True when a ProxyServer string points at 127.0.0.1:[port]. */
+    private fun serverPointsAtPort(server: String, port: Int): Boolean =
+        server == "127.0.0.1:$port" ||
+            server == "http://127.0.0.1:$port" ||
+            server == "https://127.0.0.1:$port"
+
+    /**
+     * Strict single-port leftover test, used only by [enable]
+     * before it takes a snapshot: only the port about to be enabled
+     * counts. The widened [pointsAtAppPort] must not be used there
+     * — after a crash the last-started port in config.yaml may now
+     * belong to another tool, and mistaking it for a leftover would
+     * snapshot "proxy was off" and destroy that tool's proxy on
+     * disconnect.
+     */
+    private fun proxyAlreadyPointsAt(port: Int): Boolean {
+        val enabled = queryValue("ProxyEnable")
+            ?.let { it == "0x1" || it == "1" } ?: false
+        if (!enabled) return false
+        val server = queryValue("ProxyServer")?.trim() ?: return false
+        return serverPointsAtPort(server, port)
+    }
+
+    /**
+     * The mixed port the app last started with, read from the
+     * generated config.yaml — ConfigFactory always writes a
+     * column-0 `mixed-port:` line. Only consulted when this process
+     * never took a snapshot (see [pointsAtAppPort]); null when the
+     * file is missing or unreadable. Best-effort: a stale or
+     * missing value only means the no-snapshot leftover check falls
+     * back to the current port.
+     */
+    private fun lastStartedMixedPort(): Int? = runCatching {
+        val config = File(CoreBridge.workDir, "config.yaml")
+        if (!config.exists()) return@runCatching null
+        config.bufferedReader().useLines { lines ->
+            lines.firstOrNull { it.startsWith("mixed-port:") }
+                ?.substringAfter(":")?.trim()?.toIntOrNull()
+        }
+    }.getOrNull()
+
+    /**
+     * #18: true when the registry still holds exactly what this
+     * process wrote in [enable] — ProxyEnable on, and ProxyServer
+     * exactly `127.0.0.1:` plus the snapshot port (the string this
+     * app wrote, without any http(s):// prefix). Only the two
+     * values this app writes are compared: ProxyOverride is never
+     * written by enable(), so a change to it alone does not mean
+     * someone took the proxy over.
+     */
+    private fun registryStillOurs(): Boolean {
+        val port = savedEnabledPort ?: return false
+        val enabled = queryValue("ProxyEnable")
+            ?.let { it == "0x1" || it == "1" } ?: false
+        if (!enabled) return false
+        val server = queryValue("ProxyServer")?.trim() ?: return false
+        return server == "127.0.0.1:$port"
+    }
+
+    /** Drop the whole snapshot (all four saved values). */
+    private fun clearSnapshot() {
+        savedProxyEnable = null
+        savedProxyServer = null
+        savedProxyOverride = null
+        savedEnabledPort = null
+    }
+
+    /** Append one line to app.log, best-effort (same file CoreBridge uses). */
+    private fun log(message: String) {
+        runCatching {
+            CoreBridge.workDir.mkdirs()
+            File(CoreBridge.workDir, "app.log").appendText("$message\n")
+        }
     }
 
     // ---- Linux (GNOME gsettings) ----
