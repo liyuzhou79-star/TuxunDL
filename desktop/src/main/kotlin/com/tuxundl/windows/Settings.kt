@@ -11,6 +11,8 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 /**
  * User settings for the Windows edition, stored as plain JSON in the
@@ -28,13 +30,62 @@ object SettingsStore {
         if (!file.exists()) return emptyMap()
         return runCatching {
             json.parseToJsonElement(file.readText()).jsonObject
-        }.getOrDefault(emptyMap())
+        }.getOrElse {
+            // #15: a corrupt settings.json used to fail silently and
+            // be overwritten with defaults on the next write. Keep
+            // the damaged file as one copy and log it instead.
+            runCatching {
+                file.copyTo(
+                    File(CoreBridge.workDir, "settings.json.corrupt"),
+                    overwrite = true,
+                )
+                log("settings.json 解析失败，已保留损坏副本 settings.json.corrupt：${it.message}")
+            }
+            emptyMap()
+        }
+    }
+
+    /**
+     * #15: write settings.json atomically — write a temp file in the
+     * same directory, then move it over the real file, so a crash
+     * mid-write never leaves a half-written settings.json behind.
+     * Falls back to a plain (non-atomic) move when the filesystem
+     * does not support ATOMIC_MOVE.
+     */
+    private fun writeTextAtomic(text: String) {
+        CoreBridge.workDir.mkdirs()
+        val tmp = File(CoreBridge.workDir, "settings.json.tmp")
+        tmp.writeText(text)
+        val moved = runCatching {
+            Files.move(
+                tmp.toPath(), file.toPath(),
+                StandardCopyOption.ATOMIC_MOVE,
+                StandardCopyOption.REPLACE_EXISTING,
+            )
+        }.getOrElse {
+            runCatching {
+                Files.move(
+                    tmp.toPath(), file.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                )
+            }
+        }
+        if (moved.isFailure) {
+            log("settings.json 原子写入失败：${moved.exceptionOrNull()?.message}")
+        }
+    }
+
+    /** Same app.log line format as CoreBridge.log (private there). */
+    private fun log(message: String) {
+        runCatching {
+            CoreBridge.workDir.mkdirs()
+            File(CoreBridge.workDir, "app.log").appendText("$message\n")
+        }
     }
 
     private fun write(values: Map<String, kotlinx.serialization.json.JsonElement>) {
-        CoreBridge.workDir.mkdirs()
         val merged = read() + values
-        file.writeText(buildJsonObject {
+        writeTextAtomic(buildJsonObject {
             merged.forEach { (key, value) -> put(key, value) }
         }.toString())
     }
@@ -237,8 +288,7 @@ object SettingsStore {
 
     /** Replace all settings at once, for backup restore. */
     fun restore(snapshot: kotlinx.serialization.json.JsonObject) {
-        CoreBridge.workDir.mkdirs()
-        file.writeText(snapshot.toString())
+        writeTextAtomic(snapshot.toString())
         // The system autostart entry is a side effect of its
         // setting; re-apply it so a restored value actually takes hold.
         applyAutoStart(autoStart())
@@ -271,8 +321,7 @@ object SettingsStore {
      */
     fun resetToDefaults() {
         val kept = read().filterKeys { it !in preferenceKeys }
-        CoreBridge.workDir.mkdirs()
-        file.writeText(buildJsonObject {
+        writeTextAtomic(buildJsonObject {
             kept.forEach { (key, value) -> put(key, value) }
         }.toString())
         // Autostart has a system side effect; re-apply it so the
