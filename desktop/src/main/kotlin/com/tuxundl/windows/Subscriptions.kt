@@ -6,11 +6,15 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.time.Duration
 import java.util.UUID
 
@@ -54,11 +58,25 @@ internal fun expiryWarning(expireAt: Long): ExpiryWarning? {
     }
 }
 
+/** A subscription id is only safe as a file name when it matches this. */
+internal fun isValidSubscriptionId(id: String): Boolean =
+    id.matches(Regex("[A-Za-z0-9_-]+"))
+
+/** Largest subscription body fetch() will read (10 MB); larger fails. */
+private const val MAX_FETCH_BYTES = 10L * 1024 * 1024
+
 /**
  * Subscription storage under the app data dir: the list lives in
  * `subscriptions.json`, each fetched config in `profiles/<id>.yaml`,
  * and the active one is copied to the profile file CoreBridge reads.
  * Configs are the same mihomo YAML the Android edition consumes.
+ *
+ * Failure rules (1.6.13): a damaged `subscriptions.json` is never
+ * silently treated as "no subscriptions" — loadResult() fails, the
+ * damaged file is renamed to `subscriptions.json.corrupt` and kept,
+ * and the error is held in [consumeLoadError] so the UI can tell the
+ * user. save() writes a temp file and atomically renames it over the
+ * target, so a crash mid-write cannot leave a truncated list.
  */
 object SubscriptionStore {
 
@@ -72,53 +90,184 @@ object SubscriptionStore {
         .followRedirects(HttpClient.Redirect.NORMAL)
         .build()
 
+    /**
+     * The error from the most recent failed load(), if any. It is
+     * sticky on purpose: the app loads subscriptions at startup
+     * (auto-update) before the user ever opens the subscriptions
+     * page, so the page consumes it there instead of the failure
+     * vanishing silently. Cleared by [consumeLoadError] and by a
+     * successful [save].
+     */
+    @Volatile
+    private var lastLoadError: Throwable? = null
+
+    /** Take the pending load error, if any, and clear it. */
+    fun consumeLoadError(): Throwable? {
+        val error = lastLoadError
+        lastLoadError = null
+        return error
+    }
+
     private fun listFile(): File = File(CoreBridge.workDir, "subscriptions.json")
 
     private fun profilesDir(): File =
         File(CoreBridge.workDir, "profiles").apply { mkdirs() }
 
-    fun load(): List<Subscription> = runCatching {
+    /**
+     * Load the list, failing instead of returning an empty list when
+     * the file is damaged. On failure the damaged file is renamed to
+     * `subscriptions.json.corrupt` (one copy, replaced) so a later
+     * save() cannot overwrite it, and the error is recorded for
+     * [consumeLoadError]. A missing file is not an error — it just
+     * means no subscriptions yet. Loaded ids are sanitised (see
+     * [sanitizeIds]): illegal ids and duplicates get a fresh id, and
+     * the fixed list is written back.
+     */
+    fun loadResult(): Result<List<Subscription>> {
         val file = listFile()
-        if (!file.exists()) {
-            emptyList()
-        } else {
-            json.decodeFromString<List<Subscription>>(file.readText())
+        if (!file.exists()) return Result.success(emptyList())
+        return runCatching {
+            sanitizeIds(json.decodeFromString<List<Subscription>>(file.readText()))
+        }.onFailure { error ->
+            lastLoadError = error
+            runCatching {
+                Files.move(
+                    file.toPath(),
+                    File(CoreBridge.workDir, "subscriptions.json.corrupt").toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                )
+            }
         }
-    }.getOrDefault(emptyList())
+    }
 
+    /**
+     * Best-effort load for callers that only need "whatever is
+     * there" (backup export, onboarding): a damaged file still
+     * yields an empty list here, but the damage is recorded and the
+     * file is preserved — see [loadResult]. The subscriptions page
+     * uses [loadResult] so the user gets told.
+     */
+    fun load(): List<Subscription> = loadResult().getOrDefault(emptyList())
+
+    /**
+     * Atomically replace the stored list: write the whole file to
+     * `subscriptions.json.tmp` first, then rename it over the
+     * target (ATOMIC_MOVE, with a plain rename as fallback), so a
+     * crash mid-write leaves the old complete file, never a
+     * truncated one.
+     */
     fun save(list: List<Subscription>) {
         CoreBridge.workDir.mkdirs()
-        listFile().writeText(json.encodeToString(list))
+        val target = listFile()
+        val tmp = File(CoreBridge.workDir, "subscriptions.json.tmp")
+        tmp.writeText(json.encodeToString(list))
+        runCatching {
+            Files.move(
+                tmp.toPath(),
+                target.toPath(),
+                StandardCopyOption.ATOMIC_MOVE,
+                StandardCopyOption.REPLACE_EXISTING,
+            )
+        }.onFailure {
+            // ATOMIC_MOVE is not guaranteed on every filesystem;
+            // fall back to a plain rename of the complete temp file.
+            runCatching {
+                Files.move(
+                    tmp.toPath(),
+                    target.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                )
+            }.onFailure { moveError ->
+                runCatching { tmp.delete() }
+                throw moveError
+            }
+        }
+        lastLoadError = null
+    }
+
+    /**
+     * Reassign ids that are illegal (anything outside
+     * `[A-Za-z0-9_-]+`, so they can never escape `profiles/` as a
+     * file name) or duplicated (the second and later owners get a
+     * fresh id, so two subscriptions can no longer overwrite each
+     * other's config or delete each other's file). When [persist] is
+     * true and anything changed, the fixed list is written back so
+     * the repair sticks.
+     */
+    private fun sanitizeIds(
+        list: List<Subscription>,
+        persist: Boolean = true,
+    ): List<Subscription> {
+        val seen = mutableSetOf<String>()
+        var changed = false
+        val fixed = list.map { sub ->
+            var id = sub.id
+            if (!isValidSubscriptionId(id) || !seen.add(id)) {
+                id = UUID.randomUUID().toString()
+                seen.add(id)
+                changed = true
+            }
+            if (id != sub.id) sub.copy(id = id) else sub
+        }
+        if (changed && persist) runCatching { save(fixed) }
+        return fixed
     }
 
     fun newSubscription(name: String, url: String): Subscription =
         Subscription(
-            id = UUID.randomUUID().toString().take(8),
+            id = UUID.randomUUID().toString(),
             name = name,
             url = url,
         )
 
-    fun profileFile(sub: Subscription): File =
-        File(profilesDir(), "${sub.id}.yaml")
+    /**
+     * The fetched config file of a subscription. Refuses illegal
+     * ids instead of letting them become a path outside `profiles/`;
+     * every id that reaches here has already passed [sanitizeIds]
+     * (load/replaceAll) or is a fresh full UUID, so this only fires
+     * on a hand-built Subscription.
+     */
+    fun profileFile(sub: Subscription): File {
+        require(isValidSubscriptionId(sub.id)) { "订阅 id 非法：${sub.id}" }
+        return File(profilesDir(), "${sub.id}.yaml")
+    }
 
     /**
-     * Download the subscription's config and store it. The body must
-     * look like a mihomo config (it has to name its proxies), which
-     * filters out HTML error pages and login walls.
+     * Download the subscription's config and store it. The URL must
+     * be http/https with a host; the body is read with a 10 MB cap
+     * (larger fails instead of filling memory); and the body must
+     * structurally look like a mihomo config — a top-level
+     * `proxies:` list, each item carrying `name`, `type` and
+     * `server` — otherwise it fails as "内容不像订阅配置". That
+     * keeps HTML error pages and login walls out of the profile dir.
      */
     suspend fun fetch(sub: Subscription): Result<Subscription> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val request = HttpRequest.newBuilder(URI.create(sub.url))
+                val uri = runCatching { URI.create(sub.url) }.getOrNull()
+                    ?: error("订阅链接格式不正确")
+                val scheme = uri.scheme?.lowercase()
+                check(scheme == "http" || scheme == "https") {
+                    "只支持 http/https 订阅链接"
+                }
+                check(!uri.host.isNullOrBlank()) { "订阅链接缺少主机名" }
+
+                val request = HttpRequest.newBuilder(uri)
                     .timeout(Duration.ofSeconds(30))
                     .header("User-Agent", "clash.meta")
                     .GET()
                     .build()
-                val response = client.send(request, HttpResponse.BodyHandlers.ofString())
+                val response = client.send(
+                    request,
+                    HttpResponse.BodyHandlers.ofInputStream(),
+                )
                 check(response.statusCode() == 200) { "HTTP ${response.statusCode()}" }
 
-                val body = response.body()
-                check(body.contains("proxies:")) { "返回的内容不像订阅配置" }
+                val body = readCapped(response.body(), MAX_FETCH_BYTES)
+                    ?: error("订阅内容超过 10 MB 上限")
+                check(looksLikeSubscriptionConfig(body)) {
+                    "返回的内容不像订阅配置"
+                }
 
                 profileFile(sub).writeText(body)
                 val userInfo = response.headers()
@@ -139,6 +288,252 @@ object SubscriptionStore {
                 }
             }
         }
+
+    /**
+     * Read at most [maxBytes] bytes from [stream] as UTF-8 text.
+     * Returns null as soon as the stream passes the cap, without
+     * reading the rest into memory.
+     */
+    private fun readCapped(stream: InputStream, maxBytes: Long): String? {
+        stream.use {
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            var total = 0L
+            while (true) {
+                val n = it.read(buf)
+                if (n < 0) break
+                total += n
+                if (total > maxBytes) return null
+                out.write(buf, 0, n)
+            }
+            return out.toString(Charsets.UTF_8)
+        }
+    }
+
+    /**
+     * Minimal structural check that [body] is a mihomo subscription
+     * config: a top-level `proxies:` key holding a non-empty list,
+     * each item a mapping with non-blank `name`, `type` and `server`
+     * keys. This is a validator, not a general YAML parser — it only
+     * understands the block mappings and sequences it needs (plus
+     * the `proxies: [{...}, ...]` flow form), and anything it cannot
+     * recognise fails closed instead of guessing. There is no YAML
+     * library in the desktop dependencies, so this is hand-rolled.
+     */
+    private fun looksLikeSubscriptionConfig(body: String): Boolean {
+        val lines = body.lines()
+        var index = 0
+
+        /** Leading-space count; -1 when the line uses tab indentation. */
+        fun indentOf(line: String): Int {
+            var i = 0
+            while (i < line.length && line[i] == ' ') i++
+            if (i < line.length && line[i] == '\t') return -1
+            return i
+        }
+
+        /** Cut a ` # comment` tail, keeping `#` inside quotes. */
+        fun stripComment(line: String): String {
+            var inSingle = false
+            var inDouble = false
+            var i = 0
+            while (i < line.length) {
+                val c = line[i]
+                when {
+                    c == '\'' && !inDouble -> inSingle = !inSingle
+                    c == '"' && !inSingle -> inDouble = !inDouble
+                    c == '#' && !inSingle && !inDouble &&
+                        (i == 0 || line[i - 1] == ' ' || line[i - 1] == '\t') ->
+                        return line.substring(0, i)
+                }
+                i++
+            }
+            return line
+        }
+
+        fun isIgnorable(line: String): Boolean {
+            val trimmed = line.trim()
+            return trimmed.isEmpty() || trimmed.startsWith("#") ||
+                trimmed == "---" || trimmed == "..."
+        }
+
+        /** The key of a `key:` / `key: value` line, or null. */
+        fun mappingKey(text: String): String? =
+            Regex("""^["']?([A-Za-z0-9_-]+)["']?\s*:""")
+                .find(text.trimStart())?.groupValues?.get(1)
+
+        /** The (comment-free, unquoted) value after a `key:`. */
+        fun valueAfterKey(text: String): String {
+            val colon = text.indexOf(':')
+            if (colon < 0) return ""
+            val raw = stripComment(text.substring(colon + 1)).trim()
+            if (raw.length >= 2 &&
+                (raw.startsWith('"') && raw.endsWith("\"") ||
+                    raw.startsWith('\'') && raw.endsWith("'"))
+            ) {
+                return raw.substring(1, raw.length - 1).trim()
+            }
+            return raw
+        }
+
+        /** Split a `[...]` flow list on top-level commas. */
+        fun splitFlowList(value: String): List<String>? {
+            if (!value.startsWith("[") || !value.endsWith("]")) return null
+            val inner = value.substring(1, value.length - 1)
+            val items = mutableListOf<String>()
+            var depth = 0
+            var inSingle = false
+            var inDouble = false
+            var start = 0
+            var i = 0
+            while (i < inner.length) {
+                val c = inner[i]
+                when {
+                    c == '\'' && !inDouble -> inSingle = !inSingle
+                    c == '"' && !inSingle -> inDouble = !inDouble
+                    !inSingle && !inDouble && (c == '{' || c == '[') -> depth++
+                    !inSingle && !inDouble && (c == '}' || c == ']') -> {
+                        depth--
+                        if (depth < 0) return null
+                    }
+                    !inSingle && !inDouble && c == ',' && depth == 0 -> {
+                        items.add(inner.substring(start, i).trim())
+                        start = i + 1
+                    }
+                }
+                i++
+            }
+            if (depth != 0 || inSingle || inDouble) return null
+            val tail = inner.substring(start).trim()
+            if (tail.isNotEmpty()) items.add(tail)
+            return items.filter { it.isNotEmpty() }
+        }
+
+        /** True when a `{...}` flow mapping holds all [keys] non-blank. */
+        fun flowMappingHasKeys(item: String, vararg keys: String): Boolean {
+            val trimmed = item.trim()
+            if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return false
+            return keys.all { key ->
+                val match = Regex(
+                    """["']?${Regex.escape(key)}["']?\s*:\s*("[^"]*"|'[^']*'|[^,}\s][^,}]*)""",
+                ).find(trimmed) ?: return@all false
+                match.groupValues[1].trim().trim('"', '\'').isNotBlank()
+            }
+        }
+
+        // Find the top-level `proxies:` line.
+        var proxiesAt = -1
+        var proxiesInline = ""
+        while (index < lines.size) {
+            val raw = lines[index]
+            if (isIgnorable(raw)) {
+                index++
+                continue
+            }
+            val indent = indentOf(raw)
+            if (indent < 0) return false
+            if (indent == 0) {
+                val text = stripComment(raw).trimEnd()
+                if (mappingKey(text) == "proxies") {
+                    proxiesAt = index
+                    proxiesInline = valueAfterKey(text)
+                    break
+                }
+            }
+            index++
+        }
+        if (proxiesAt < 0) return false
+
+        // Flow style: `proxies: [{name: ..., type: ..., server: ...}]`.
+        if (proxiesInline.isNotEmpty()) {
+            if (!proxiesInline.startsWith("[")) return false
+            val items = splitFlowList(proxiesInline) ?: return false
+            if (items.isEmpty()) return false
+            return items.all {
+                flowMappingHasKeys(it, "name", "type", "server")
+            }
+        }
+
+        // Block style: a sequence of `- ` items after the key.
+        index = proxiesAt + 1
+        var dashIndent = -1
+        fun keyIndent() = dashIndent + 2
+        var currentKeys = mutableSetOf<String>()
+        var items = 0
+        fun closeItem(): Boolean {
+            if (items == 0) return true
+            return currentKeys.containsAll(listOf("name", "type", "server"))
+        }
+
+        while (index < lines.size) {
+            val raw = lines[index]
+            if (isIgnorable(raw)) {
+                index++
+                continue
+            }
+            val indent = indentOf(raw)
+            if (indent < 0) return false
+            val text = stripComment(raw).trimEnd()
+            if (dashIndent < 0) {
+                // First content line after `proxies:` must be a `- `
+                // item (an indentless sequence at indent 0 is valid
+                // YAML too); anything else means no list at all.
+                val trimmed = text.trimStart()
+                if (!trimmed.startsWith("-") ||
+                    (trimmed.length > 1 && trimmed[1] != ' ')
+                ) {
+                    return false
+                }
+                dashIndent = indent
+                // Fall through to the item handling below.
+            }
+            if (indent < dashIndent) break
+            if (indent == dashIndent) {
+                val trimmed = text.trimStart()
+                if (!trimmed.startsWith("-")) break
+                if (trimmed.length > 1 && trimmed[1] != ' ') return false
+                if (!closeItem()) return false
+                items++
+                currentKeys = mutableSetOf()
+                val afterDash = trimmed.substring(1).trimStart()
+                if (afterDash.isNotEmpty()) {
+                    if (afterDash.startsWith("{")) {
+                        if (!flowMappingHasKeys(
+                                afterDash,
+                                "name",
+                                "type",
+                                "server",
+                            )
+                        ) {
+                            return false
+                        }
+                        currentKeys.addAll(listOf("name", "type", "server"))
+                    } else {
+                        val key = mappingKey(afterDash) ?: return false
+                        if (valueAfterKey(afterDash).isNotBlank()) {
+                            currentKeys.add(key)
+                        }
+                    }
+                }
+                index++
+                continue
+            }
+            // Deeper than the dash: content of the current item.
+            if (items == 0) return false
+            if (indent == keyIndent()) {
+                val key = mappingKey(text.trimStart())
+                if (key != null &&
+                    valueAfterKey(text.trimStart()).isNotBlank()
+                ) {
+                    currentKeys.add(key)
+                }
+            }
+            // Lines deeper than the key indent are nested values.
+            index++
+        }
+        if (!closeItem()) return false
+        return items > 0
+    }
 
     /**
      * Parse a `subscription-userinfo` response header
@@ -172,15 +567,24 @@ object SubscriptionStore {
         val activeText = runCatching { activeFile.readText() }.getOrNull()
             ?: return null
         return load().firstOrNull { sub ->
-            val file = profileFile(sub)
-            file.exists() &&
-                runCatching { file.readText() }.getOrNull() == activeText
+            isValidSubscriptionId(sub.id) && runCatching {
+                val file = profileFile(sub)
+                file.exists() && file.readText() == activeText
+            }.getOrDefault(false)
         }
     }
 
-    /** Make a fetched subscription the one the home page connects with. */
-    fun activate(sub: Subscription) {
-        profileFile(sub).copyTo(CoreBridge.profileFile(), overwrite = true)
+    /**
+     * Make a fetched subscription the one the home page connects
+     * with. Fails instead of crashing when the fetched config file
+     * is not there yet (for example right after a backup restore,
+     * before the first update): the caller tells the user to update
+     * the subscription first.
+     */
+    fun activate(sub: Subscription): Result<Unit> = runCatching {
+        val file = profileFile(sub)
+        check(file.exists()) { "请先更新该订阅" }
+        file.copyTo(CoreBridge.profileFile(), overwrite = true)
     }
 
     /**
@@ -204,8 +608,13 @@ object SubscriptionStore {
             if (!stale) {
                 sub
             } else {
-                val wasActive = CoreBridge.profileFile().exists() &&
-                    CoreBridge.profileFile().readText() == file.readText()
+                // A missing or unreadable active profile just means
+                // "not active" — one bad file must not abort the
+                // whole batch, same as the manual "update all".
+                val wasActive = runCatching {
+                    CoreBridge.profileFile().exists() &&
+                        CoreBridge.profileFile().readText() == file.readText()
+                }.getOrDefault(false)
                 fetch(sub).getOrElse { return@map sub }.also { fresh ->
                     updated++
                     if (wasActive) activate(fresh)
@@ -217,7 +626,9 @@ object SubscriptionStore {
     }
 
     fun delete(sub: Subscription, list: List<Subscription>): List<Subscription> {
-        profileFile(sub).delete()
+        if (isValidSubscriptionId(sub.id)) {
+            runCatching { profileFile(sub).delete() }
+        }
         return list.filterNot { it.id == sub.id }
     }
 
@@ -225,12 +636,19 @@ object SubscriptionStore {
      * Replace the whole subscription list (backup restore). Fetched
      * configs of subscriptions that do not survive the restore are
      * removed; restored subscriptions re-fetch on the next update.
+     * Incoming ids are sanitised first: illegal ones get a fresh id
+     * instead of becoming a path, so a crafted backup cannot make
+     * this write or delete outside `profiles/`.
      */
     fun replaceAll(list: List<Subscription>) {
-        val keep = list.map { it.id }.toSet()
-        load().forEach { old ->
-            if (old.id !in keep) profileFile(old).delete()
+        val oldList = load()
+        val sanitized = sanitizeIds(list, persist = false)
+        val keep = sanitized.map { it.id }.toSet()
+        oldList.forEach { old ->
+            if (old.id !in keep && isValidSubscriptionId(old.id)) {
+                runCatching { profileFile(old).delete() }
+            }
         }
-        save(list)
+        save(sanitized)
     }
 }
