@@ -34,6 +34,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.io.File
+import java.io.RandomAccessFile
 import kotlinx.coroutines.delay
 
 private val Indigo get() = ThemeState.accent
@@ -97,11 +98,15 @@ internal fun LogsPage(
 
     // The newest 300 lines of the current source, before filtering.
     // Null when the file is missing or cannot be read.
+    // #13: read from the tail instead of readLines() over the whole
+    // file, so a 50 MB core.log no longer freezes the page. The 300
+    // line cap matches the write-side 5 MB rotation threshold
+    // (see the design card's #13 contract).
     val rawLines = remember(source, tick) {
         if (!file.exists()) {
             null
         } else {
-            runCatching { file.readLines().takeLast(300) }.getOrNull()
+            runCatching { tailLines(file, 300) }.getOrNull()
         }
     }
     val lines = remember(rawLines, query) {
@@ -209,6 +214,41 @@ internal fun LogsPage(
                 }
             }
         }
+    }
+}
+
+/**
+ * The last [maxLines] lines of [file], read from the tail backwards
+ * so a huge log file is never loaded whole. Reads in 8 KB chunks
+ * from the end and stops once enough line breaks have been seen;
+ * the bytes are decoded once, so a multi-byte character split by a
+ * chunk boundary still decodes correctly. A trailing newline does
+ * not produce a phantom empty line.
+ */
+private fun tailLines(file: File, maxLines: Int): List<String> {
+    RandomAccessFile(file, "r").use { raf ->
+        val chunkSize = 8192L
+        var pos = raf.length()
+        val chunks = ArrayDeque<ByteArray>()
+        var newlines = 0
+        while (pos > 0 && newlines <= maxLines) {
+            val start = maxOf(0L, pos - chunkSize)
+            val size = (pos - start).toInt()
+            val buf = ByteArray(size)
+            raf.seek(start)
+            raf.readFully(buf)
+            chunks.addFirst(buf)
+            newlines += buf.count { it == '\n'.code.toByte() }
+            pos = start
+        }
+        val bytes = chunks.fold(ByteArray(0)) { acc, b -> acc + b }
+        val lines = bytes.decodeToString().split('\n')
+        val trimmed = if (lines.isNotEmpty() && lines.last().isEmpty()) {
+            lines.dropLast(1)
+        } else {
+            lines
+        }
+        return trimmed.takeLast(maxLines).map { it.removeSuffix("\r") }
     }
 }
 
