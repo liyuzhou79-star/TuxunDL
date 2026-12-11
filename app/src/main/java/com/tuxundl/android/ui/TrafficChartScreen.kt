@@ -43,6 +43,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -53,6 +54,7 @@ import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -60,13 +62,17 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.tuxundl.android.R
@@ -90,6 +96,7 @@ import kotlin.math.ln
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import com.tuxundl.android.design.R as DesignR
@@ -127,7 +134,7 @@ private fun nearestWindowIndex(spanMs: Long): Int =
     } ?: 0
 
 /** Chart colours for the health overlays (the poor yellow matches the delay tiers). */
-private val PoorFill = Color(0xFFFACC15)
+private val PoorFill = Color(0xFFEAB308)
 private val OutageRed = Color(0xFFEF5350)
 private val OkGreen = Color(0xFF43A047)
 private val PoorText = Color(0xFFF9A825)
@@ -234,6 +241,36 @@ fun TrafficChartDialog(
         capFactor = null
     }
 
+    // 1.7.19, item 3: visible scrollbar on the body's ScrollState.
+    // It appears while scrolling and fades 1200ms after the scroll
+    // stops (200ms FastOutSlowIn tween, the same pair as the
+    // no-data fade). The header stays pinned outside the scroll
+    // area, so the thumb only ever covers the body.
+    val bodyScrollState = rememberScrollState()
+    var scrollBarVisible by remember { mutableStateOf(false) }
+    val scrollBarAlpha by animateFloatAsState(
+        targetValue = if (scrollBarVisible) 1f else 0f,
+        animationSpec = tween(
+            durationMillis = 200,
+            easing = androidx.compose.animation.core.FastOutSlowInEasing,
+        ),
+        label = "bodyScrollBar",
+    )
+    val scrollBarScope = rememberCoroutineScope()
+    val scrollBarHideJob = remember { mutableStateOf<Job?>(null) }
+    LaunchedEffect(Unit) {
+        snapshotFlow { bodyScrollState.value }.collect {
+            if (bodyScrollState.value != 0 || bodyScrollState.isScrollInProgress) {
+                scrollBarVisible = true
+                scrollBarHideJob.value?.cancel()
+                scrollBarHideJob.value = scrollBarScope.launch {
+                    delay(1200)
+                    scrollBarVisible = false
+                }
+            }
+        }
+    }
+
     fun buzz() = Haptics.buzz(context, uiStore, Haptics.Kind.Tap)
 
     // 1.7.8, item 2: settle a finished pinch. If the span ended
@@ -327,7 +364,40 @@ fun TrafficChartDialog(
                         // summary cards below the chart are always
                         // reachable. The chart itself arbitrates drag
                         // direction — horizontal scrubs, vertical scrolls.
-                        .verticalScroll(rememberScrollState())
+                        .verticalScroll(bodyScrollState)
+                        // 1.7.19, item 3: the scrollbar thumb, drawn
+                        // over the body (never under the pinned
+                        // header). Thumb height is viewport² /
+                        // content height; its top tracks
+                        // scrollValue / maxValue. Nothing is drawn
+                        // when the content fits (maxValue == 0).
+                        // drawWithContent sits outside the padding,
+                        // so the thumb hugs the body's right edge.
+                        .drawWithContent {
+                            drawContent()
+                            val maxValue = bodyScrollState.maxValue
+                            val thumbAlpha = scrollBarAlpha
+                            if (maxValue > 0 && thumbAlpha > 0.01f) {
+                                val viewportH = size.height
+                                val contentH = viewportH + maxValue
+                                val thumbH = viewportH * viewportH / contentH
+                                val thumbTop = bodyScrollState.value.toFloat() /
+                                    maxValue * (viewportH - thumbH)
+                                val thumbW = 4.dp.toPx()
+                                drawRoundRect(
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        .copy(alpha = 0.45f * thumbAlpha),
+                                    topLeft = Offset(
+                                        size.width - 2.dp.toPx() - thumbW,
+                                        thumbTop,
+                                    ),
+                                    size = androidx.compose.ui.geometry.Size(thumbW, thumbH),
+                                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(
+                                        2.dp.toPx(),
+                                    ),
+                                )
+                            }
+                        }
                         .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
@@ -679,7 +749,8 @@ private fun LegendBar(color: Color, modifier: Modifier = Modifier) {
 }
 
 /**
- * Peak cap bar (1.5.0; 1.7.8, item 4: horizontal like a real slider).
+ * Peak cap bar (1.5.0; 1.7.8, item 4: horizontal like a real slider;
+ * 1.7.19, item 4: far right is the manual maximum, not auto).
  * Where the finger sits on the bar sets the factor outright —
  * `factor = (x / barWidth).coerceIn(0.02f, 1f)` — so a tap lands
  * exactly where it points and a sideways drag tracks the finger;
@@ -687,10 +758,12 @@ private fun LegendBar(color: Color, modifier: Modifier = Modifier) {
  * backwards. The factor tops out at 1.0 (the window peak itself)
  * and the fill width always equals the factor, so a full bar means
  * exactly the peak — never "full bar, number still climbing".
- * Sliding all the way right (factor >= 0.995) returns to auto; the
- * fill then retracts over a 200ms tween (Reduced: cleared at once).
- * Double-tap and the replay button still reset to auto, and the
- * 5%-step buzz is unchanged.
+ * All the way right is the manual maximum: factor 1.0 caps the
+ * axis at the window peak, the fill runs full-width in primary
+ * and the label shows the peak rate. Auto is a mode, not a
+ * position — it only comes back from a double-tap on the bar or
+ * the replay button; the fill then retracts over a 200ms tween
+ * (Reduced: cleared at once). The 5%-step buzz is unchanged.
  */
 @Composable
 private fun PeakScaleBar(
@@ -775,10 +848,15 @@ private fun PeakScaleBar(
                                 onDragBuzzRef.value()
                             }
                             lastStep = step
-                            // All the way right means back to auto.
-                            onCapChangeRef.value(
-                                if (factor >= 0.995f) null else factor,
-                            )
+                            // 1.7.19, item 4: far right is the manual
+                            // maximum (factor 1.0 = the window peak),
+                            // never auto — the old >= 0.995 branch
+                            // sent every full drag back to auto (and
+                            // flickered between the two while the
+                            // finger wobbled on the threshold). Auto
+                            // only comes back from a double-tap or
+                            // the replay button.
+                            onCapChangeRef.value(factor)
                         }
 
                         applyX(down.position.x)
@@ -1009,6 +1087,43 @@ private fun formatRate(bytesPerSecond: Long): String = when {
 }
 
 /**
+ * No-data stretches inside the view (1.7.19, item 2): the view
+ * before the first visible point starts, the gaps between runs
+ * (the same gap rule as [splitRuns]), and the view after the last
+ * visible point ends — each clipped to the view. Empty when there
+ * are fewer than 2 points (the dialog shows ChartEmptyState
+ * instead) or when the data covers the whole view.
+ */
+private fun computeNoDataZones(
+    points: List<TrafficPoint>,
+    viewStart: Long,
+    viewSpanMs: Long,
+): List<Pair<Long, Long>> {
+    if (points.size < 2) return emptyList()
+    val viewEnd = viewStart + viewSpanMs
+    val zones = mutableListOf<Pair<Long, Long>>()
+    fun add(start: Long, end: Long) {
+        val clippedStart = maxOf(start, viewStart)
+        val clippedEnd = minOf(end, viewEnd)
+        if (clippedEnd > clippedStart) zones += clippedStart to clippedEnd
+    }
+    val visible = points.filter {
+        it.endMillis > viewStart && it.startMillis < viewEnd
+    }
+    if (visible.isEmpty()) {
+        add(viewStart, viewEnd)
+        return zones
+    }
+    add(viewStart, visible.first().startMillis)
+    val runs = splitRuns(points)
+    for (i in 0 until runs.size - 1) {
+        add(runs[i].last().endMillis, runs[i + 1].first().startMillis)
+    }
+    add(visible.last().endMillis, viewEnd)
+    return zones
+}
+
+/**
  * The interactive chart itself: pinch zoom (10 s … the whole
  * window), two-finger pan, double-tap reset, one-finger scrub with
  * a crosshair. Health overlays come from [segments] (yellow poor
@@ -1042,6 +1157,20 @@ private fun InteractiveChart(
     val baselineColor = MaterialTheme.colorScheme.outlineVariant
     val crosshairColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)
     val style = animStyle()
+
+    // 1.7.19, item 2: no-data zone colours + label. The label is
+    // drawn with a plain Paint through the canvas (no new strings:
+    // it reuses traffic_status_nodata).
+    val noDataOutline = MaterialTheme.colorScheme.outlineVariant
+    val noDataFill = MaterialTheme.colorScheme.surfaceVariant
+    val noDataTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val noDataText = stringResource(R.string.traffic_status_nodata)
+    val noDataPaint = remember {
+        android.graphics.Paint().apply {
+            isAntiAlias = true
+            textAlign = android.graphics.Paint.Align.CENTER
+        }
+    }
 
     val visible = remember(points, viewStart, viewSpanMs) {
         points.filter {
@@ -1093,6 +1222,36 @@ private fun InteractiveChart(
     val scrubXPx = remember { mutableStateOf(0f) }
     val lastBuzzStart = remember { mutableStateOf(Long.MIN_VALUE) }
     val lastBuzzAt = remember { mutableStateOf(0L) }
+
+    // 1.7.19, item 2: the no-data stretches inside the view —
+    // before the first visible point, between runs (the same gap
+    // rule as splitRuns), and after the last point. They are pure
+    // functions of viewStart / viewSpanMs, so they grow and shrink
+    // with the window on every frame of a pinch or pan; only the
+    // fade across the 8dp threshold is animated (200ms,
+    // FastOutSlowIn; Reduced 120ms — the same pair as animatedMax).
+    // The key() keeps each zone's fade attached to its position
+    // while zones slide in and out of view.
+    val noDataZones = remember(points, viewStart, viewSpanMs) {
+        computeNoDataZones(points, viewStart, viewSpanMs)
+    }
+    val noDataDensity = LocalDensity.current
+    val noDataAlphas = noDataZones.mapIndexed { index, zone ->
+        key(index) {
+            val widthDp = with(noDataDensity) {
+                ((zone.second - zone.first).toFloat() / viewSpanMs *
+                    chartWidthPx.value).toDp()
+            }
+            animateFloatAsState(
+                targetValue = if (widthDp >= 8.dp) 1f else 0f,
+                animationSpec = tween(
+                    durationMillis = if (style == com.tuxundl.android.design.model.AnimationStyle.Reduced) 120 else 200,
+                    easing = androidx.compose.animation.core.FastOutSlowInEasing,
+                ),
+                label = "noDataZoneAlpha",
+            ).value
+        }
+    }
 
     fun timeAtX(x: Float): Long {
         val width = chartWidthPx.value
@@ -1300,6 +1459,64 @@ private fun InteractiveChart(
     ) {
         fun x(t: Long): Float =
             (t - viewStart).toFloat() / viewSpanMs * size.width
+
+        // 1.7.19, item 2: no-data zones first — a dashed rounded
+        // box with three faint guide lines and a centred "no data"
+        // label. Grey lines + box only, no grey fill (just a very
+        // faint surfaceVariant wash for layering). Everything else
+        // — health stretches, lines, dots, crosshair — draws over
+        // them. The box edges are pure functions of the view, so
+        // they track every pinch/pan frame; the alpha fades across
+        // the 8dp threshold and rides the entrance sweep, and the
+        // settle tween carries the view with it, so nothing jumps.
+        for ((index, zone) in noDataZones.withIndex()) {
+            val zoneAlpha = (noDataAlphas.getOrNull(index) ?: 0f) * sweep.value
+            if (zoneAlpha <= 0.01f) continue
+            val x0 = x(zone.first).coerceIn(0f, size.width)
+            val x1 = x(zone.second).coerceIn(0f, size.width)
+            if (x1 - x0 < 1f) continue
+            val zoneSize = androidx.compose.ui.geometry.Size(x1 - x0, size.height)
+            val zoneCorner = androidx.compose.ui.geometry.CornerRadius(12.dp.toPx())
+            drawRoundRect(
+                color = noDataFill.copy(alpha = 0.25f * zoneAlpha),
+                topLeft = Offset(x0, 0f),
+                size = zoneSize,
+                cornerRadius = zoneCorner,
+            )
+            drawRoundRect(
+                color = noDataOutline.copy(alpha = zoneAlpha),
+                topLeft = Offset(x0, 0f),
+                size = zoneSize,
+                cornerRadius = zoneCorner,
+                style = Stroke(
+                    width = 1.5.dp.toPx(),
+                    pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(
+                        floatArrayOf(8.dp.toPx(), 6.dp.toPx()),
+                        0f,
+                    ),
+                ),
+            )
+            if (x1 - x0 > 32.dp.toPx()) {
+                val lineColor = noDataOutline.copy(alpha = 0.5f * zoneAlpha)
+                for (quarter in 1..3) {
+                    val y = size.height * quarter / 4f
+                    drawLine(
+                        color = lineColor,
+                        start = Offset(x0 + 16.dp.toPx(), y),
+                        end = Offset(x1 - 16.dp.toPx(), y),
+                        strokeWidth = 1.dp.toPx(),
+                    )
+                }
+            }
+            if (x1 - x0 > 48.dp.toPx()) {
+                noDataPaint.color = noDataTextColor.copy(alpha = zoneAlpha).toArgb()
+                noDataPaint.textSize = 12.sp.toPx()
+                val cx = (x0 + x1) / 2f
+                val cy = size.height / 2f -
+                    (noDataPaint.descent() + noDataPaint.ascent()) / 2f
+                drawContext.canvas.nativeCanvas.drawText(noDataText, cx, cy, noDataPaint)
+            }
+        }
 
         // Poor stretches: yellow fill + a yellow line along the top.
         for (segment in segments) {
