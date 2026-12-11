@@ -182,6 +182,36 @@ object CoreBridge {
     private var process: Process? = null
 
     /**
+     * Controller port the current (or last) core was started with.
+     * The controller port has no settings entry — start() always
+     * passes 9090 unless a caller overrides it — so this is only
+     * ever 9090 in practice, but the probe functions read it from
+     * here instead of hard-coding the number a second time.
+     */
+    private var activeControllerPort: Int = 9090
+
+    /**
+     * Log rotation threshold: 5 MB. When app.log grows past this,
+     * it is renamed to app.log.1 (only one old file is kept) and a
+     * fresh app.log is started; core.log gets the same treatment at
+     * core start. The 5 MB / 300-line pair is shared with the log
+     * page's tail reader (LogsPage, E 棒) — do not change one side
+     * without the other.
+     */
+    private const val LOG_ROTATE_BYTES = 5L * 1024 * 1024
+
+    init {
+        // #5: JVM 正常退出（main 正常返回）或异常退出（未捕获异常）
+        // 时兜底停核心、还原系统代理。注意：任务管理器“结束任务”、
+        // kill -9 这类强制杀进程 JVM 根本收不到信号，shutdown hook
+        // 不会跑——那条路无解，靠下次启动时的
+        // isOrphanCoreRunning()/stopOrphanCore() 兜底。
+        Runtime.getRuntime().addShutdownHook(
+            Thread({ stop() }, "tuxundl-shutdown-hook"),
+        )
+    }
+
+    /**
      * When the running core was started through pkexec (Linux TUN),
      * the pkill pattern that matches exactly this instance's command
      * line; null for a normally started core. See [stop].
@@ -221,6 +251,7 @@ object CoreBridge {
     ): Boolean = withContext(Dispatchers.IO) {
         if (running) return@withContext true
         lastStartError = null
+        activeControllerPort = controllerPort
 
         val exe = coreExecutable()
         if (!exe.exists()) {
@@ -307,6 +338,9 @@ object CoreBridge {
             pkexecKillPattern = "mihomo -d ${tunHome.absolutePath}"
         }
 
+        // #13: core.log 启动时若超 5 MB 先轮转再追加，避免它无限长大。
+        rotateLogIfOversized(File(workDir, "core.log"))
+
         val started = runCatching {
             ProcessBuilder(command)
                 .directory(workDir)
@@ -376,6 +410,163 @@ object CoreBridge {
     }
 
     /**
+     * #4（核心侧）：核心是不是真活着。只看 process?.isAlive 不够——
+     * 进程可能还活着但 API 已经僵死；只看 API 也不够——进程死后端口
+     * 可能被别的程序接手。只有“进程活着且 /version 探活成功”才算活。
+     * process 为 null（没启动过／已停）时 false。
+     *
+     * 同步调用，最坏阻塞约 2 秒（探活连接＋读取各 1 秒超时），只在
+     * 核心进程活着但 API 不响应时才会等满；调用方应在 Dispatchers.IO
+     * 上调，别直接放在 UI 线程的轮询里。
+     */
+    fun isAlive(): Boolean {
+        val proc = process ?: return false
+        if (!proc.isAlive) return false
+        return probeVersionSync(activeControllerPort) != null
+    }
+
+    /**
+     * #5：是不是有上次残留的孤儿核心在跑。判定三条缺一不可：
+     * 混合端口或控制器端口被占，且控制器 /version 能通（说明占着端口
+     * 的确实是 mihomo，不是别的程序），且那进程不是本 App 自己的子进程
+     * （自己刚启动的核心也满足前两条，不能误判成孤儿）。
+     */
+    fun isOrphanCoreRunning(): Boolean {
+        // Our own core answers /version too — never mistake it for
+        // an orphan.
+        if (running && process?.isAlive == true) return false
+        val portBusy = !isPortFree(SettingsStore.mixedPort()) ||
+            !isPortFree(activeControllerPort)
+        if (!portBusy) return false
+        return probeVersionSync(activeControllerPort) != null
+    }
+
+    /**
+     * #5：杀掉孤儿核心。按控制器端口找 PID 再杀，尽力而为：找不到 PID、
+     * 杀不掉、杀完端口还没释放，都诚实返回 false 并记日志，不撒谎。
+     * 绝不杀自己的进程或自己的子进程（那是 stop() 的活）。
+     *
+     * 同步调用，最坏阻塞约 2 秒（等端口释放）。
+     */
+    fun stopOrphanCore(): Boolean {
+        val controllerPort = activeControllerPort
+        val pid = findPidListeningOn(controllerPort)
+        if (pid == null) {
+            log(
+                "stopOrphanCore: no process found listening on " +
+                    "controller port $controllerPort",
+            )
+            return false
+        }
+        val ownPid = ProcessHandle.current().pid()
+        val childPid = process?.pid()
+        if (pid == ownPid || pid == childPid) {
+            log("stopOrphanCore: refusing to kill our own process (pid $pid)")
+            return false
+        }
+        val killed = runCatching {
+            ProcessHandle.of(pid).map { it.destroyForcibly() }.orElse(false)
+        }.getOrDefault(false)
+        if (!killed) {
+            log(
+                "stopOrphanCore: failed to kill pid $pid on " +
+                    "controller port $controllerPort",
+            )
+            return false
+        }
+        repeat(20) {
+            if (isPortFree(controllerPort)) return true
+            Thread.sleep(100)
+        }
+        log(
+            "stopOrphanCore: killed pid $pid but controller port " +
+                "$controllerPort is still busy",
+        )
+        return false
+    }
+
+    /**
+     * 找出正在监听 [port] 的进程 PID。Windows 上走 netstat -ano，
+     * Linux 上走 ss -ltnp（没有 ss 时退到 lsof），macOS 上走 lsof。
+     * 哪个工具都没有／解析失败就返回 null——调用方按“找不到”诚实
+     * 处理，不编一个 PID 出来。
+     */
+    private fun findPidListeningOn(port: Int): Long? = runCatching {
+        when {
+            Platform.isWindows -> {
+                val output = runCatching {
+                    ProcessBuilder("netstat", "-ano")
+                        .redirectErrorStream(true)
+                        .start()
+                        .inputStream.bufferedReader().readText()
+                }.getOrNull() ?: return@runCatching null
+                output.lineSequence()
+                    .map { it.trim().split(Regex("\\s+")) }
+                    .firstOrNull { parts ->
+                        parts.size >= 5 &&
+                            parts[0].equals("TCP", ignoreCase = true) &&
+                            parts[1].substringAfterLast(':') == port.toString() &&
+                            parts[3].equals("LISTENING", ignoreCase = true)
+                    }
+                    ?.get(4)?.toLongOrNull()
+            }
+            Platform.isLinux -> {
+                // ss -ltnp prints users:(("mihomo",pid=1234,fd=...))
+                // in the last column; fall back to lsof when ss is absent.
+                val fromSs = runCatching {
+                    ProcessBuilder("ss", "-ltnp")
+                        .redirectErrorStream(true)
+                        .start()
+                        .inputStream.bufferedReader().readText()
+                }.getOrNull()
+                    ?.lineSequence()
+                    .firstOrNull { it.contains(":$port") && it.contains("LISTEN") }
+                    ?.let {
+                        Regex("pid=(\\d+)").find(it)
+                            ?.groupValues?.getOrNull(1)?.toLongOrNull()
+                    }
+                fromSs ?: runCatching {
+                    ProcessBuilder("lsof", "-t", "-i", ":$port", "-sTCP:LISTEN")
+                        .redirectErrorStream(true)
+                        .start()
+                        .inputStream.bufferedReader().readText()
+                }.getOrNull()
+                    ?.lineSequence()?.firstOrNull()?.trim()?.toLongOrNull()
+            }
+            else -> {
+                runCatching {
+                    ProcessBuilder("lsof", "-t", "-iTCP:$port", "-sTCP:LISTEN")
+                        .redirectErrorStream(true)
+                        .start()
+                        .inputStream.bufferedReader().readText()
+                }.getOrNull()
+                    ?.lineSequence()?.firstOrNull()?.trim()?.toLongOrNull()
+            }
+        }
+    }.getOrNull()
+
+    /**
+     * 同步探活控制器 /version：200 且 body 里有 "version" 字段才算通。
+     * 只做形状检查——占着端口的若是别的程序，不会回 mihomo 的
+     * /version 格式。连接／读取各 1 秒超时，失败返回 null。
+     */
+    private fun probeVersionSync(controllerPort: Int): String? = runCatching {
+        val connection =
+            java.net.URL("http://127.0.0.1:$controllerPort/version")
+                .openConnection() as java.net.HttpURLConnection
+        try {
+            connection.connectTimeout = 1000
+            connection.readTimeout = 1000
+            connection.requestMethod = "GET"
+            if (connection.responseCode != 200) return@runCatching null
+            val body = connection.inputStream.bufferedReader().use { it.readText() }
+            if (body.contains("\"version\"")) body else null
+        } finally {
+            connection.disconnect()
+        }
+    }.getOrNull()
+
+    /**
      * Best-effort cleanup for a core started through pkexec (Linux
      * TUN): destroying the pkexec wrapper does not guarantee the
      * root-owned core died with it, so when the controller still
@@ -417,7 +608,24 @@ object CoreBridge {
     private fun log(message: String) {
         runCatching {
             workDir.mkdirs()
-            File(workDir, "app.log").appendText("$message\n")
+            val file = File(workDir, "app.log")
+            // #13: app.log 超 5 MB 时轮转为 app.log.1 再新建。
+            rotateLogIfOversized(file)
+            file.appendText("$message\n")
+        }
+    }
+
+    /**
+     * #13（写侧）：日志文件超 5 MB 时轮转——旧文件改名 .1（已有的 .1
+     * 先删，只留一份旧文件），再从空开始写。失败（比如文件正被别的
+     * 进程占着）时不抛异常，继续往原文件追加，不丢这条日志。
+     */
+    private fun rotateLogIfOversized(file: File) {
+        if (!file.exists() || file.length() <= LOG_ROTATE_BYTES) return
+        val old = File(file.parentFile, "${file.name}.1")
+        runCatching {
+            old.delete()
+            file.renameTo(old)
         }
     }
 }
