@@ -520,7 +520,7 @@ object CoreBridge {
                         .inputStream.bufferedReader().readText()
                 }.getOrNull()
                     ?.lineSequence()
-                    .firstOrNull { it.contains(":$port") && it.contains("LISTEN") }
+                    ?.firstOrNull { it.contains(":$port") && it.contains("LISTEN") }
                     ?.let {
                         Regex("pid=(\\d+)").find(it)
                             ?.groupValues?.getOrNull(1)?.toLongOrNull()
