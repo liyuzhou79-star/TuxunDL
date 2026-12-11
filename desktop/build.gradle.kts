@@ -16,7 +16,7 @@ plugins {
 // of the machine running it: Windows CI builds the Windows edition,
 // Linux CI builds the Linux edition, Mac CI builds the Mac edition.
 // Versions are independent from here on — the Windows edition is at
-// 1.6.12, Linux at 1.1.2, Mac at 1.0.2 — and each
+// 1.6.13, Linux at 1.1.2, Mac at 1.0.2 — and each
 // edition's update checker only follows its own release tags
 // (win-v* / linux-v* / mac-v*).
 val hostOsName = System.getProperty("os.name").lowercase()
@@ -25,7 +25,7 @@ val macBuild = hostOsName.contains("mac")
 val editionVersion = when {
     linuxBuild -> "1.1.2"
     macBuild -> "1.0.2"
-    else -> "1.6.12"
+    else -> "1.6.13"
 }
 
 group = when {
@@ -40,6 +40,10 @@ dependencies {
     implementation(compose.material3)
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.1")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.8.0")
+    // JNA core only (Kernel32/User32 are declared by hand in
+    // Main.kt, so no jna-platform dependency): the single-instance
+    // named mutex and the taskbar handle check on Windows.
+    implementation("net.java.dev.jna:jna:5.14.0")
 }
 
 kotlin {
