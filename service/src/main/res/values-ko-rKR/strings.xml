@@ -19,6 +19,11 @@
     <string name="notification_title_running">TuxunDL 연결 중 · %1$s</string>
     <string name="notification_no_profile">선택된 구성이 없습니다</string>
     <string name="privacy_notification_connected">연결됨</string>
+    <string name="privacy_kill_switch_active">킬 스위치 작동 중</string>
+    <string name="privacy_kill_switch_active_body">프록시가 중단되어 직접 연결을 막기 위해 네트워크 트래픽이 차단되었습니다.</string>
+    <string name="privacy_kill_switch_recover">다시 연결</string>
+    <string name="privacy_kill_switch_disconnect">연결 끊기</string>
+    <string name="privacy_kill_switch_channel">킬 스위치 알림</string>
     <string name="notification_traffic_total">사용량 ↑ %1$s ↓ %2$s</string>
     <string name="format_update_failure_retry">%1$s 업데이트 실패: %2$s. %3$s에 다시 시도합니다(2회 중 %4$d번째).</string>
     <string name="format_update_failure_final">%1$s 업데이트 실패: %2$s. 2번 재시도했습니다. 다음 예약 업데이트 %3$s.</string>

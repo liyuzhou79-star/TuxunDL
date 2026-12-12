@@ -1,6 +1,9 @@
 package com.tuxundl.android.ui
 
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
@@ -60,6 +63,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -81,6 +88,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -131,6 +139,12 @@ import com.tuxundl.android.design.MainDesign
 import com.tuxundl.android.design.util.toBytesString
 import com.tuxundl.android.design.util.toDateStr
 import com.tuxundl.android.design.store.UiStore
+import com.tuxundl.android.common.compat.registerReceiverCompat
+import com.tuxundl.android.common.constants.Intents
+import com.tuxundl.android.common.constants.Permissions
+import com.tuxundl.android.service.store.ServiceStore
+import com.tuxundl.android.service.util.sendBroadcastSelf
+import com.tuxundl.android.util.stopClashService
 import com.tuxundl.android.util.DailyTrafficDay
 import com.tuxundl.android.util.DelaySample
 import com.tuxundl.android.util.ProxyScheduler
@@ -373,6 +387,8 @@ fun MainScreen(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            KillSwitchBanner()
+
             UpdateCard(state = state, onRequest = onRequest)
 
             Box(
@@ -593,6 +609,156 @@ private fun UpdateCard(
                         painter = painterResource(DesignR.drawable.ic_baseline_close),
                         contentDescription = null,
                     )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Kill-switch banner pinned to the top of the home screen
+ * (1.7.23): while the blackhole is up the network is cut on
+ * purpose, so this says why and offers the two ways out —
+ * recover the proxy connection, or disconnect for real (the
+ * normal user-stop path, which also clears the blackhole).
+ * State re-reads ServiceStore on resume and on every
+ * ACTION_KILL_SWITCH_CHANGED broadcast, so it never disagrees
+ * with the service. It sits in the page scroll column above
+ * the power circle and never blocks it.
+ */
+@Composable
+private fun KillSwitchBanner() {
+    val context = LocalContext.current
+    var blackhole by remember {
+        mutableStateOf(
+            runCatching { ServiceStore(context).killSwitchBlackhole }
+                .getOrDefault(false),
+        )
+    }
+    var reason by remember {
+        mutableStateOf(
+            runCatching { ServiceStore(context).killSwitchReason }
+                .getOrDefault(""),
+        )
+    }
+
+    fun refresh() {
+        runCatching {
+            val store = ServiceStore(context)
+            blackhole = store.killSwitchBlackhole
+            reason = store.killSwitchReason
+        }
+    }
+
+    PrivacyResumeEffect { refresh() }
+
+    DisposableEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(receiverContext: Context?, intent: Intent?) {
+                if (intent?.action == Intents.ACTION_KILL_SWITCH_CHANGED) {
+                    refresh()
+                }
+            }
+        }
+        runCatching {
+            context.registerReceiverCompat(
+                receiver,
+                IntentFilter(Intents.ACTION_KILL_SWITCH_CHANGED),
+                Permissions.RECEIVE_SELF_BROADCASTS,
+                null,
+            )
+        }
+        onDispose {
+            runCatching { context.unregisterReceiver(receiver) }
+        }
+    }
+
+    AnimatedVisibility(
+        visible = blackhole,
+        enter = expandVertically(
+            animationSpec = spring(dampingRatio = 0.85f, stiffness = 380f),
+        ) + fadeIn(tween(durationMillis = 180)),
+        exit = shrinkVertically(
+            animationSpec = spring(dampingRatio = 0.85f, stiffness = 380f),
+        ) + fadeOut(tween(durationMillis = 140)),
+    ) {
+        Card(
+            shape = RoundedCornerShape(TuxunCardCornerLarge),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.errorContainer,
+                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+            ),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        painter = painterResource(
+                            DesignR.drawable.ic_baseline_shield,
+                        ),
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                    )
+                    Text(
+                        text = stringResource(
+                            R.string.privacy_kill_switch_active,
+                        ),
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = stringResource(
+                        R.string.privacy_kill_switch_active_body,
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                if (reason.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = reason,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(
+                        8.dp,
+                        Alignment.End,
+                    ),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(
+                        onClick = { context.stopClashService() },
+                        colors = ButtonDefaults.textButtonColors(
+                            contentColor =
+                                MaterialTheme.colorScheme.onErrorContainer,
+                        ),
+                    ) {
+                        Text(
+                            text = stringResource(
+                                R.string.privacy_kill_switch_disconnect,
+                            ),
+                        )
+                    }
+                    Button(
+                        onClick = {
+                            context.sendBroadcastSelf(
+                                Intent(Intents.ACTION_KILL_SWITCH_RECOVER),
+                            )
+                        },
+                    ) {
+                        Text(
+                            text = stringResource(
+                                R.string.privacy_kill_switch_recover,
+                            ),
+                        )
+                    }
                 }
             }
         }

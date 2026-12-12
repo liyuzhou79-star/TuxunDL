@@ -6,6 +6,11 @@
     <string name="notification_title_running">TuxunDL running · %1$s</string>
     <string name="notification_no_profile">No profile selected</string>
     <string name="privacy_notification_connected">Connected</string>
+    <string name="privacy_kill_switch_active">Kill switch active</string>
+    <string name="privacy_kill_switch_active_body">The proxy stopped, so network traffic is blocked to prevent direct connections.</string>
+    <string name="privacy_kill_switch_recover">Reconnect</string>
+    <string name="privacy_kill_switch_disconnect">Disconnect</string>
+    <string name="privacy_kill_switch_channel">Kill switch alerts</string>
     <string name="notification_traffic_now" translatable="false">"↑ %1$s  ↓ %2$s"</string>
     <string name="notification_traffic_total">Used ↑ %1$s  ↓ %2$s</string>
     <string name="profile_service_status">Profile Service Status</string>

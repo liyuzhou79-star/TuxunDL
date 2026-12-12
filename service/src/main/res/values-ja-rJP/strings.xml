@@ -19,6 +19,11 @@
     <string name="notification_title_running">TuxunDL 実行中 · %1$s</string>
     <string name="notification_no_profile">プロファイルが選択されていません</string>
     <string name="privacy_notification_connected">接続済み</string>
+    <string name="privacy_kill_switch_active">キルスイッチ作動中</string>
+    <string name="privacy_kill_switch_active_body">プロキシが停止したため、直接接続を防ぐためにネットワーク通信を遮断しています。</string>
+    <string name="privacy_kill_switch_recover">再接続</string>
+    <string name="privacy_kill_switch_disconnect">切断</string>
+    <string name="privacy_kill_switch_channel">キルスイッチ警告</string>
     <string name="notification_traffic_total">使用済み ↑ %1$s ↓ %2$s</string>
     <string name="format_update_failure_retry">%1$sの更新に失敗しました：%2$s。%3$sに再試行します（2回中%4$d回目）。</string>
     <string name="format_update_failure_final">%1$sの更新に失敗しました：%2$s。2回再試行しました。次回の定期更新は%3$sです。</string>

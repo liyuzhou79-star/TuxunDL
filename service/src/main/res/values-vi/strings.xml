@@ -4,6 +4,11 @@
     <string name="notification_title_running">TuxunDL đang kết nối · %1$s</string>
     <string name="notification_no_profile">Chưa chọn hồ sơ</string>
     <string name="privacy_notification_connected">Đã kết nối</string>
+    <string name="privacy_kill_switch_active">Kill switch đang hoạt động</string>
+    <string name="privacy_kill_switch_active_body">Proxy đã dừng nên lưu lượng mạng bị chặn để ngăn kết nối trực tiếp.</string>
+    <string name="privacy_kill_switch_recover">Kết nối lại</string>
+    <string name="privacy_kill_switch_disconnect">Ngắt kết nối</string>
+    <string name="privacy_kill_switch_channel">Cảnh báo kill switch</string>
     <string name="notification_traffic_total">Đã dùng ↑ %1$s  ↓ %2$s</string>
     <string name="profile_service_status">Trạng thái dịch vụ cấu hình</string>
     <string name="profile_process_status">Trạng thái xử lý cấu hình</string>

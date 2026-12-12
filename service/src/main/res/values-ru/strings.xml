@@ -21,6 +21,11 @@
     <string name="notification_title_running">TuxunDL работает · %1$s</string>
     <string name="notification_no_profile">Профиль не выбран</string>
     <string name="privacy_notification_connected">Подключено</string>
+    <string name="privacy_kill_switch_active">Аварийная блокировка сети</string>
+    <string name="privacy_kill_switch_active_body">Прокси остановлен, поэтому сетевой трафик заблокирован, чтобы предотвратить прямые подключения.</string>
+    <string name="privacy_kill_switch_recover">Восстановить подключение</string>
+    <string name="privacy_kill_switch_disconnect">Отключить</string>
+    <string name="privacy_kill_switch_channel">Предупреждения о блокировке сети</string>
     <string name="notification_traffic_total">Использовано ↑ %1$s  ↓ %2$s</string>
     <string name="format_update_failure_retry">Обновление %1$s не удалось: %2$s. Повторная попытка в %3$s (попытка %4$d из 2).</string>
     <string name="format_update_failure_final">Обновление %1$s не удалось: %2$s. Повторено 2 раза. Следующее запланированное обновление %3$s.</string>
