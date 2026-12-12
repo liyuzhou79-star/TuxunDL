@@ -1,5 +1,7 @@
 package com.tuxundl.android.ui
 
+import android.content.Intent
+import android.provider.Settings
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -38,6 +40,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.tuxundl.android.R
 import com.tuxundl.android.design.store.UiStore
+import com.tuxundl.android.service.model.AccessControlMode
 import com.tuxundl.android.service.store.ServiceStore
 import com.tuxundl.android.util.DnsAntiLeak
 import kotlinx.coroutines.launch
@@ -109,6 +112,23 @@ class MorePrivacyUiState {
 
     /** Fetch profiles via proxy (ServiceStore, 1.7.22). */
     var fetchViaProxy by mutableStateOf(false)
+
+    /** Kill switch (1.7.23, ServiceStore.privacyKillSwitch). */
+    var killSwitchEnabled by mutableStateOf(false)
+
+    /** True while the kill switch is holding the blackhole TUN. */
+    var killSwitchBlackhole by mutableStateOf(false)
+
+    /** Access control mode, for the kill-switch row note. */
+    var killSwitchAccessControlMode by mutableStateOf(
+        AccessControlMode.AcceptAll,
+    )
+
+    /** VPN mode on/off (UiStore.enableVpn), for the row note. */
+    var enableVpn by mutableStateOf(true)
+
+    /** System lockdown recorded by TunService (ServiceStore). */
+    var killSwitchSystemLockdown by mutableStateOf(false)
 }
 
 /**
@@ -158,6 +178,19 @@ fun MorePrivacyScreen(
             runCatching {
                 ServiceStore(screenContext).privacyFetchViaProxy
             }.onSuccess { state.fetchViaProxy = it }
+            // Kill switch (1.7.23) re-reads the same way, so this
+            // page and the settings home never disagree.
+            runCatching {
+                val store = ServiceStore(screenContext)
+                state.killSwitchEnabled = store.privacyKillSwitch
+                state.killSwitchBlackhole =
+                    store.killSwitchBlackhole
+                state.killSwitchAccessControlMode =
+                    store.accessControlMode
+                state.killSwitchSystemLockdown =
+                    store.killSwitchSystemLockdown
+                state.enableVpn = UiStore(screenContext).enableVpn
+            }
         }
     }
 
@@ -204,6 +237,41 @@ fun MorePrivacyScreen(
                         onBusy = { state.dnsAntiLeakBusy = it },
                         onState = { state.applyDnsAntiLeak(it) },
                     )
+                },
+            )
+            // Kill switch (1.7.23): same row, same state as the
+            // settings home, right after DNS anti-leak.
+            KillSwitchSwitchRow(
+                checked = state.killSwitchEnabled,
+                blackhole = state.killSwitchBlackhole,
+                accessControlMode =
+                    state.killSwitchAccessControlMode,
+                enableVpn = state.enableVpn,
+                onCheckedChange = { enable ->
+                    state.killSwitchEnabled = enable
+                },
+            )
+            // System-level lockdown is stronger than the app-level
+            // kill switch (it survives a reboot); point at the
+            // system VPN settings, and say so once it is on.
+            SettingsEntryCard(
+                icon = DesignR.drawable.ic_baseline_vpn_lock,
+                title = stringResource(
+                    R.string.privacy_kill_switch_system,
+                ),
+                summary = if (state.killSwitchSystemLockdown) {
+                    stringResource(
+                        R.string.privacy_kill_switch_system_on,
+                    )
+                } else {
+                    null
+                },
+                onClick = {
+                    runCatching {
+                        screenContext.startActivity(
+                            Intent(Settings.ACTION_VPN_SETTINGS),
+                        )
+                    }
                 },
             )
             SettingsSwitchCard(

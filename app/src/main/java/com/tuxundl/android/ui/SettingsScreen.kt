@@ -56,6 +56,8 @@ import com.tuxundl.android.BuildConfig
 import com.tuxundl.android.R
 import com.tuxundl.android.design.SettingsDesign
 import com.tuxundl.android.design.store.UiStore
+import com.tuxundl.android.service.model.AccessControlMode
+import com.tuxundl.android.service.store.ServiceStore
 import com.tuxundl.android.util.DnsAntiLeak
 import com.tuxundl.android.util.DnsAntiLeakState
 import com.tuxundl.android.util.UpdateCheckCenter
@@ -165,6 +167,20 @@ class SettingsUiState {
 
     /** True while a DNS anti-leak toggle is being written. */
     var dnsAntiLeakBusy by mutableStateOf(false)
+
+    /** Kill switch (1.7.23, ServiceStore.privacyKillSwitch). */
+    var killSwitchEnabled by mutableStateOf(false)
+
+    /** True while the kill switch is holding the blackhole TUN. */
+    var killSwitchBlackhole by mutableStateOf(false)
+
+    /** Access control mode, for the kill-switch row note. */
+    var killSwitchAccessControlMode by mutableStateOf(
+        AccessControlMode.AcceptAll,
+    )
+
+    /** VPN mode on/off (UiStore.enableVpn), for the row note. */
+    var enableVpn by mutableStateOf(true)
 }
 
 /**
@@ -221,6 +237,17 @@ fun SettingsScreen(
         screenScope.launch {
             runCatching { DnsAntiLeak.load(screenContext) }
                 .onSuccess { state.applyDnsAntiLeak(it) }
+            // Kill switch (1.7.23) re-reads the same way, so this
+            // row and the More Privacy row never disagree.
+            runCatching {
+                val store = ServiceStore(screenContext)
+                state.killSwitchEnabled = store.privacyKillSwitch
+                state.killSwitchBlackhole =
+                    store.killSwitchBlackhole
+                state.killSwitchAccessControlMode =
+                    store.accessControlMode
+                state.enableVpn = UiStore(screenContext).enableVpn
+            }
         }
     }
 
@@ -400,6 +427,18 @@ fun SettingsScreen(
                         onBusy = { state.dnsAntiLeakBusy = it },
                         onState = { state.applyDnsAntiLeak(it) },
                     )
+                },
+            )
+            // Kill switch (1.7.23): right after DNS anti-leak,
+            // above IPv6; More Privacy carries the same row.
+            KillSwitchSwitchRow(
+                checked = state.killSwitchEnabled,
+                blackhole = state.killSwitchBlackhole,
+                accessControlMode =
+                    state.killSwitchAccessControlMode,
+                enableVpn = state.enableVpn,
+                onCheckedChange = { enable ->
+                    state.killSwitchEnabled = enable
                 },
             )
             // IPv6 stays in the main privacy section (user's call,
@@ -1102,5 +1141,107 @@ internal fun DnsAntiLeakSwitchRow(
                 }
             }
         }
+    }
+}
+
+/**
+ * The kill-switch row (1.7.23), shared by the settings home and
+ * More Privacy so both pages render the exact same switch, like
+ * [DnsAntiLeakSwitchRow]. Turning it on first asks with an M3
+ * AlertDialog spelling out the consequence; confirming writes
+ * ServiceStore.privacyKillSwitch and forces allowBypass off (a
+ * bypass would let apps walk around the blackhole). Turning it
+ * off writes immediately and does not restore allowBypass.
+ * While the blackhole is holding, the summary says so; the
+ * AcceptSelected and VPN-off notes are appended when they apply
+ * so the row never pretends to protect more than it does.
+ */
+@Composable
+internal fun KillSwitchSwitchRow(
+    checked: Boolean,
+    blackhole: Boolean,
+    accessControlMode: AccessControlMode,
+    enableVpn: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    var showConfirm by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val summaryParts = mutableListOf(
+        stringResource(
+            if (blackhole) {
+                R.string.privacy_kill_switch_active
+            } else {
+                R.string.privacy_kill_switch_summary
+            },
+        ),
+    )
+    if (accessControlMode == AccessControlMode.AcceptSelected) {
+        summaryParts += stringResource(
+            R.string.privacy_kill_switch_selected_note,
+        )
+    }
+    if (!enableVpn) {
+        summaryParts += stringResource(
+            R.string.privacy_kill_switch_vpn_note,
+        )
+    }
+    SettingsSwitchCard(
+        icon = DesignR.drawable.ic_baseline_shield,
+        title = stringResource(R.string.privacy_kill_switch),
+        summary = summaryParts.joinToString(" "),
+        checked = checked,
+        onCheckedChange = { enable ->
+            if (enable) {
+                showConfirm = true
+            } else {
+                val written = runCatching {
+                    ServiceStore(context).privacyKillSwitch = false
+                }.isSuccess
+                if (written) onCheckedChange(false)
+            }
+        },
+    )
+    if (showConfirm) {
+        AlertDialog(
+            onDismissRequest = { showConfirm = false },
+            title = {
+                Text(
+                    text = stringResource(
+                        R.string.privacy_kill_switch_confirm_title,
+                    ),
+                )
+            },
+            text = {
+                Text(
+                    text = stringResource(
+                        R.string.privacy_kill_switch_confirm_body,
+                    ),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showConfirm = false
+                        val written = runCatching {
+                            val store = ServiceStore(context)
+                            store.privacyKillSwitch = true
+                            store.allowBypass = false
+                        }.isSuccess
+                        if (written) onCheckedChange(true)
+                    },
+                ) {
+                    Text(
+                        text = stringResource(
+                            R.string.privacy_kill_switch,
+                        ),
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showConfirm = false }) {
+                    Text(text = stringResource(DesignR.string.cancel))
+                }
+            },
+        )
     }
 }

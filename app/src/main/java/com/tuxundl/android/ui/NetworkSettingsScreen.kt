@@ -20,6 +20,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.tuxundl.android.R
 import com.tuxundl.android.design.NetworkSettingsDesign
 import com.tuxundl.android.design.store.UiStore
 import com.tuxundl.android.service.model.AccessControlMode
@@ -41,6 +42,10 @@ fun NetworkSettingsScreen(
     var bypassPrivateNetwork by remember { mutableStateOf(srvStore.bypassPrivateNetwork) }
     var dnsHijacking by remember { mutableStateOf(srvStore.dnsHijacking) }
     var allowBypass by remember { mutableStateOf(srvStore.allowBypass) }
+    // Kill switch (1.7.23): read once on entry, like every other
+    // value on this page; while it is on, allow-bypass is forced
+    // off and its row is disabled with a note.
+    val killSwitch = remember { srvStore.privacyKillSwitch }
     var allowIpv6 by remember { mutableStateOf(srvStore.allowIpv6) }
     var systemProxy by remember { mutableStateOf(srvStore.systemProxy) }
     var tunStackMode by remember { mutableStateOf(srvStore.tunStackMode) }
@@ -113,9 +118,20 @@ fun NetworkSettingsScreen(
 
                 SwitchRow(
                     title = stringResource(DesignR.string.allow_bypass),
-                    summary = stringResource(DesignR.string.allow_bypass_summary),
+                    summary = if (killSwitch) {
+                        stringResource(
+                            DesignR.string.allow_bypass_summary,
+                        ) + " " + stringResource(
+                            R.string
+                                .privacy_kill_switch_allow_bypass_note,
+                        )
+                    } else {
+                        stringResource(
+                            DesignR.string.allow_bypass_summary,
+                        )
+                    },
                     checked = allowBypass,
-                    enabled = depsEnabled,
+                    enabled = depsEnabled && !killSwitch,
                     onCheckedChange = {
                         allowBypass = it
                         srvStore.allowBypass = it
