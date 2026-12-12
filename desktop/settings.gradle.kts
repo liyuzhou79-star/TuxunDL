@@ -16,9 +16,12 @@
 //   gradlew -p desktop packageDeb     (package, on Linux)
 //   gradlew -p desktop packageDmg     (package, on Mac)
 //
-// No google() repository: nothing here depends on Android or
-// Google-hosted artifacts — every dependency and plugin resolves
-// from Maven Central or the Gradle Plugin Portal.
+// google() stays in dependencyResolutionManagement even though no
+// Android code is involved: Compose Multiplatform's runtime
+// transitives (androidx.annotation, androidx.lifecycle, …) are
+// published only to Google's Maven repository, and removing it
+// breaks runtimeClasspath resolution in createDistributable
+// (verified in CI). The plugin repositories need no google().
 
 pluginManagement {
     repositories {
@@ -30,6 +33,7 @@ pluginManagement {
 dependencyResolutionManagement {
     repositories {
         mavenCentral()
+        google()
     }
 }
 
