@@ -51,6 +51,15 @@ abstract class Database : RoomDatabase() {
                 // entering through a path that never builds a
                 // ProfileManager.
                 AgeKeyMigration.run(Global.application)
+
+                // #71: encrypt any plaintext subscription source
+                // still in the Room columns (pre-#71 rows, or a
+                // write that degraded while the Keystore was
+                // unavailable). Same choke point and reasoning as
+                // the Age move above; the sweep is idempotent and
+                // reruns every launch, so a failure here only
+                // defers encryption to the next launch.
+                SourceMigration.run()
             }
         }
     }

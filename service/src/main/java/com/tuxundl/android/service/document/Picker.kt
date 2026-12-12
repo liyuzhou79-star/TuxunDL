@@ -7,6 +7,7 @@ import com.tuxundl.android.service.data.AgeKeyStore
 import com.tuxundl.android.service.data.ImportedDao
 import com.tuxundl.android.service.data.Pending
 import com.tuxundl.android.service.data.PendingDao
+import com.tuxundl.android.service.data.SourceCrypto
 import com.tuxundl.android.service.model.Profile
 import com.tuxundl.android.service.util.importedDir
 import com.tuxundl.android.service.util.pendingDir
@@ -133,7 +134,10 @@ class Picker(private val context: Context) {
                 imported.uuid,
                 imported.name,
                 imported.type,
-                imported.source,
+                // #71: ciphertext verbatim (encrypt is
+                // idempotent); a legacy plaintext row is
+                // upgraded on the way into pending.
+                SourceCrypto.encrypt(imported.source),
                 imported.interval,
                 0,0,0,0,
                 // #21: on supported devices the same UUID's key

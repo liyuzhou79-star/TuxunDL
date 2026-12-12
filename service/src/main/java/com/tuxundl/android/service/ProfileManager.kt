@@ -7,6 +7,7 @@ import com.tuxundl.android.service.data.Database
 import com.tuxundl.android.service.data.ImportedDao
 import com.tuxundl.android.service.data.Pending
 import com.tuxundl.android.service.data.PendingDao
+import com.tuxundl.android.service.data.SourceCrypto
 import com.tuxundl.android.service.model.Profile
 import com.tuxundl.android.service.remote.IFetchObserver
 import com.tuxundl.android.service.remote.IProfileManager
@@ -68,7 +69,9 @@ class ProfileManager(private val context: Context) : IProfileManager,
             uuid = uuid,
             name = name,
             type = type,
-            source = source,
+            // #71: the column stores ciphertext (API 23+); the
+            // plaintext link only exists in memory from here on.
+            source = SourceCrypto.encrypt(source),
             interval = 0,
             upload = 0,
             total = 0,
@@ -101,7 +104,10 @@ class ProfileManager(private val context: Context) : IProfileManager,
             uuid = newUUID,
             name = imported.name,
             type = Profile.Type.File,
-            source = imported.source,
+            // #71: verbatim for an already-encrypted row (encrypt
+            // is idempotent); a legacy plaintext row is upgraded
+            // on the way into the clone.
+            source = SourceCrypto.encrypt(imported.source),
             interval = imported.interval,
             upload = imported.upload,
             total = imported.total,
@@ -167,6 +173,19 @@ class ProfileManager(private val context: Context) : IProfileManager,
 
         val pending = PendingDao().queryByUUID(uuid)
 
+        // #71: store ciphertext, never the plaintext link. The
+        // KEEP_EXISTING sentinel (the stored source could not be
+        // decrypted when the profile was read, so the caller is
+        // echoing "unchanged") keeps the stored value verbatim —
+        // writing anything else would destroy a link we merely
+        // failed to read.
+        val storedSource = if (source == SourceCrypto.KEEP_EXISTING) {
+            pending?.source ?: ImportedDao().queryByUUID(uuid)?.source
+                ?: throw FileNotFoundException("profile $uuid not found")
+        } else {
+            SourceCrypto.encrypt(source)
+        }
+
         if (pending == null) {
             val imported = ImportedDao().queryByUUID(uuid)
                 ?: throw FileNotFoundException("profile $uuid not found")
@@ -178,7 +197,7 @@ class ProfileManager(private val context: Context) : IProfileManager,
                     uuid = imported.uuid,
                     name = name,
                     type = imported.type,
-                    source = source,
+                    source = storedSource,
                     interval = interval,
                     upload = 0,
                     total = 0,
@@ -196,7 +215,7 @@ class ProfileManager(private val context: Context) : IProfileManager,
         } else {
             val newPending = pending.copy(
                 name = name,
-                source = source,
+                source = storedSource,
                 interval = interval,
                 upload = 0,
                 total = 0,
@@ -270,7 +289,14 @@ class ProfileManager(private val context: Context) : IProfileManager,
         val active = store.activeProfile
         val name = pending?.name ?: imported?.name ?: return null
         val type = pending?.type ?: imported?.type ?: return null
-        val source = pending?.source ?: imported?.source ?: return null
+        // #71: the one read path every consumer (edit page,
+        // backup export, traffic-history matching by source)
+        // goes through — decrypt here so Profile.source is
+        // always the plaintext link, or the KEEP_EXISTING
+        // sentinel when the ciphertext cannot be read right now.
+        val source = SourceCrypto.decrypt(
+            pending?.source ?: imported?.source ?: return null
+        )
         val interval = pending?.interval ?: imported?.interval ?: return null
         val upload = pending?.upload ?: imported?.upload ?: return null
         val download = pending?.download ?: imported?.download ?: return null
