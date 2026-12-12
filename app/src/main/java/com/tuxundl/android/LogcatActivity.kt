@@ -33,20 +33,23 @@ import com.tuxundl.android.ui.filterLogMessages
 import com.tuxundl.android.ui.theme.TuxunDLTheme
 import com.tuxundl.android.ui.theme.customSeedColor
 import com.tuxundl.android.util.logsDir
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import java.io.FileOutputStream
 import java.io.OutputStreamWriter
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.coroutines.resume
-import kotlin.coroutines.suspendCoroutine
+import kotlin.coroutines.resumeWithException
 import com.tuxundl.android.design.R
 
 class LogcatActivity : BaseActivity<LogcatDesign>() {
@@ -57,6 +60,8 @@ class LogcatActivity : BaseActivity<LogcatDesign>() {
 
     /** In-flight filter run; a newer keystroke cancels the older one. */
     private var filterJob: Job? = null
+
+    private var snapshotFailureShown = false
 
     /**
      * Recompute the visible list off the main thread, so typing or a
@@ -71,10 +76,14 @@ class LogcatActivity : BaseActivity<LogcatDesign>() {
         val level = uiState.levelFilter
 
         filterJob = launch(Dispatchers.Default) {
-            val filtered = filterLogMessages(messages, query, level)
+            runCatching {
+                val filtered = filterLogMessages(messages, query, level)
 
-            withContext(Dispatchers.Main) {
-                uiState.filteredMessages = filtered
+                withContext(Dispatchers.Main) {
+                    uiState.filteredMessages = filtered
+                }
+            }.onFailure { e ->
+                if (e is CancellationException) throw e
             }
         }
     }
@@ -106,13 +115,19 @@ class LogcatActivity : BaseActivity<LogcatDesign>() {
         while (isActive) {
             when (uiRequests.receive()) {
                 LogcatDesign.Request.Delete -> {
-                    withContext(Dispatchers.IO) {
-                        logsDir.resolve(file.fileName).delete()
+                    runCatching {
+                        withContext(Dispatchers.IO) {
+                            logsDir.resolve(file.fileName).delete()
+                        }
+                    }.onFailure { e ->
+                        if (e is CancellationException) throw e
+                        showOperationFailed(e)
                     }
 
                     finish()
                 }
                 LogcatDesign.Request.Export -> {
+                    runCatching {
                     val output = startActivityForResult(
                         ActivityResultContracts.CreateDocument("text/plain"),
                         file.fileName
@@ -124,16 +139,21 @@ class LogcatActivity : BaseActivity<LogcatDesign>() {
                                 writeLogTo(messages, file, output)
                             }
 
-                            uiState.snackbarHostState.showSnackbar(
-                                message = getString(R.string.file_exported),
-                                duration = SnackbarDuration.Long,
-                            )
+                            launch {
+                                uiState.snackbarHostState.showSnackbar(
+                                    message = getString(R.string.file_exported),
+                                    duration = SnackbarDuration.Long,
+                                )
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
                         } catch (e: Exception) {
-                            uiState.snackbarHostState.showSnackbar(
-                                message = e.message ?: "Unknown",
-                                duration = SnackbarDuration.Long,
-                            )
+                            showOperationFailed(e)
                         }
+                    }
+                    }.onFailure { e ->
+                        if (e is CancellationException) throw e
+                        showOperationFailed(e)
                     }
                 }
                 LogcatDesign.Request.Share -> {
@@ -147,9 +167,22 @@ class LogcatActivity : BaseActivity<LogcatDesign>() {
     private suspend fun mainStreaming() {
         uiState.streaming = true
 
-        startForegroundServiceCompat(LogcatService::class.intent)
-
-        val logcat = bindLogcatService()
+        // #88: a dead log service toasts and exits instead of
+        // crashing or hanging on a blank page.
+        val logcat = runCatching {
+            startForegroundServiceCompat(LogcatService::class.intent)
+            bindLogcatService()
+        }.onFailure { e ->
+            // withTimeout's TimeoutCancellationException is a
+            // CancellationException too; only a real scope
+            // cancellation (isActive false) is rethrown.
+            if (e is CancellationException && !isActive) throw e
+            Toast.makeText(
+                this,
+                com.tuxundl.android.R.string.logcat_service_unavailable,
+                Toast.LENGTH_LONG,
+            ).show()
+        }.getOrNull() ?: return finish()
         val ticker = ticker(500)
 
         var initial = true
@@ -160,26 +193,43 @@ class LogcatActivity : BaseActivity<LogcatDesign>() {
 
                 }
                 uiRequests.onReceive {
-                    when (it) {
-                        LogcatDesign.Request.Close -> {
-                            stopService(LogcatService::class.intent)
-                            startActivity(LogsActivity::class.intent)
-                            finish()
+                    runCatching {
+                        when (it) {
+                            LogcatDesign.Request.Close -> {
+                                stopService(LogcatService::class.intent)
+                                startActivity(LogsActivity::class.intent)
+                                finish()
+                            }
+                            LogcatDesign.Request.Share -> {
+                                shareLog(uiState.messages, Date())
+                            }
+                            else -> Unit
                         }
-                        LogcatDesign.Request.Share -> {
-                            shareLog(uiState.messages, Date())
-                        }
-                        else -> Unit
+                    }.onFailure { e ->
+                        if (e is CancellationException) throw e
+                        showOperationFailed(e)
                     }
                 }
                 if (activityStarted) {
                     ticker.onReceive {
-                        val snapshot = logcat.snapshot(initial) ?: return@onReceive
+                        // #73: a snapshot failure keeps the old
+                        // messages; warn once, not every 500ms.
+                        runCatching {
+                            val snapshot = logcat.snapshot(initial)
+                                ?: return@runCatching
 
-                        uiState.messages = snapshot.messages
-                        refreshFiltered()
+                            uiState.messages = snapshot.messages
+                            refreshFiltered()
 
-                        initial = false
+                            initial = false
+                            snapshotFailureShown = false
+                        }.onFailure { e ->
+                            if (e is CancellationException) throw e
+                            if (!snapshotFailureShown) {
+                                snapshotFailureShown = true
+                                showOperationFailed(e)
+                            }
+                        }
                     }
                 }
             }
@@ -192,21 +242,68 @@ class LogcatActivity : BaseActivity<LogcatDesign>() {
         super.onDestroy()
     }
 
+    // #88: as? null/type check plus a 10s timeout; bindService
+    // returning false or throwing fails fast instead of hanging.
     private suspend fun bindLogcatService(): LogcatService {
-        return suspendCoroutine { ctx ->
-            bindService(LogcatService::class.intent, object : ServiceConnection {
-                override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-                    val srv = service!!.queryLocalInterface("") as LogcatService
+        return withTimeout(10_000) {
+            suspendCancellableCoroutine { ctx ->
+                val connection = object : ServiceConnection {
+                    override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+                        val srv = service?.queryLocalInterface("")
+                            as? LogcatService
 
-                    ctx.resume(srv)
+                        if (!ctx.isActive) return
+                        if (srv == null) {
+                            ctx.resumeWithException(
+                                IllegalStateException("Logcat service unavailable"),
+                            )
+                        } else {
+                            ctx.resume(srv)
+                        }
+                    }
 
-                    conn = this
+                    override fun onServiceDisconnected(name: ComponentName?) {
+                        if (conn === this) {
+                            conn = null
+                        }
+                    }
                 }
 
-                override fun onServiceDisconnected(name: ComponentName?) {
-                    conn = null
+                conn = connection
+                ctx.invokeOnCancellation {
+                    runCatching { unbindService(connection) }
+                    if (conn === connection) {
+                        conn = null
+                    }
                 }
-            }, Context.BIND_AUTO_CREATE)
+
+                val bound = try {
+                    bindService(
+                        LogcatService::class.intent,
+                        connection,
+                        Context.BIND_AUTO_CREATE,
+                    )
+                } catch (e: Exception) {
+                    if (conn === connection) {
+                        conn = null
+                    }
+                    if (ctx.isActive) {
+                        ctx.resumeWithException(e)
+                    }
+                    false
+                }
+
+                if (!bound && ctx.isActive) {
+                    // Not registered with the system: onDestroy
+                    // must not try to unbind it.
+                    if (conn === connection) {
+                        conn = null
+                    }
+                    ctx.resumeWithException(
+                        IllegalStateException("Logcat service unavailable"),
+                    )
+                }
+            }
         }
     }
 
@@ -275,9 +372,20 @@ class LogcatActivity : BaseActivity<LogcatDesign>() {
                     getString(com.tuxundl.android.R.string.share_log),
                 ),
             )
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
+            showOperationFailed(e)
+        }
+    }
+
+    private fun showOperationFailed(e: Throwable) {
+        launch {
             uiState.snackbarHostState.showSnackbar(
-                message = e.message ?: "Unknown",
+                message = getString(
+                    com.tuxundl.android.R.string.operation_failed,
+                    e.message ?: e.javaClass.simpleName,
+                ),
                 duration = SnackbarDuration.Long,
             )
         }

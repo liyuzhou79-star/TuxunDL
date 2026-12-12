@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.net.Uri
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.MaterialTheme
@@ -25,6 +26,7 @@ import com.tuxundl.android.ui.theme.TuxunDLTheme
 import com.tuxundl.android.ui.theme.customSeedColor
 import com.tuxundl.android.util.fileName
 import com.tuxundl.android.util.withProfile
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -44,7 +46,20 @@ class FilesActivity : BaseActivity<FilesDesign>() {
 
     override suspend fun main() {
         val uuid = intent.uuid ?: return finish()
-        val profile = withProfile { queryByUUID(uuid) } ?: return finish()
+        // #73: a dead profile service must not crash the page open.
+        val profile = runCatching {
+            withProfile { queryByUUID(uuid) }
+        }.onFailure { e ->
+            if (e is CancellationException) throw e
+            Toast.makeText(
+                this,
+                getString(
+                    R.string.operation_failed,
+                    e.message ?: e.javaClass.simpleName,
+                ),
+                Toast.LENGTH_LONG,
+            ).show()
+        }.getOrNull() ?: return finish()
         root = uuid.toString()
 
         client = FilesClient(this)
@@ -120,6 +135,8 @@ class FilesActivity : BaseActivity<FilesDesign>() {
                                 }
                             }
                         }
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         showError(e)
                     }
@@ -138,24 +155,33 @@ class FilesActivity : BaseActivity<FilesDesign>() {
     private suspend fun fetch() {
         if (!::client.isInitialized || !::root.isInitialized) return
 
-        val documentId = stack.lastOrNull() ?: root
-        val files = if (stack.empty()) {
-            val list = client.list(documentId)
-            val config = list.firstOrNull { it.id.endsWith("config.yaml") }
+        // #87: a failed listing keeps the old list on screen and
+        // must never kill the event loop.
+        runCatching {
+            val documentId = stack.lastOrNull() ?: root
+            val files = if (stack.empty()) {
+                val list = client.list(documentId)
+                val config = list.firstOrNull { it.id.endsWith("config.yaml") }
 
-            if (config == null || config.size > 0) list else listOf(config)
-        } else {
-            client.list(documentId)
+                if (config == null || config.size > 0) list else listOf(config)
+            } else {
+                client.list(documentId)
+            }
+
+            uiState.files = files
+            uiState.currentInBaseDir = stack.empty()
+        }.onFailure { e ->
+            if (e is CancellationException) throw e
+            showError(e)
         }
-
-        uiState.files = files
-        uiState.currentInBaseDir = stack.empty()
     }
 
     private fun renameFile(file: File, newName: String) {
         launch {
             try {
                 client.renameDocument(file.id, newName)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 showError(e)
             }
@@ -168,9 +194,15 @@ class FilesActivity : BaseActivity<FilesDesign>() {
         val uri = pendingImportUri ?: return
         pendingImportUri = null
 
+        // #87: the root directory has an empty stack; importing
+        // there targets root itself, not stack.last().
+        val documentId = stack.lastOrNull() ?: root
+
         launch {
             try {
-                client.importDocument(stack.last(), uri, name)
+                client.importDocument(documentId, uri, name)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 showError(e)
             }
@@ -179,11 +211,15 @@ class FilesActivity : BaseActivity<FilesDesign>() {
         }
     }
 
-    private suspend fun showError(e: Exception) {
-        uiState.snackbarHostState.showSnackbar(
-            message = e.message ?: "Unknown",
-            duration = SnackbarDuration.Long,
-        )
+    // #95: showSnackbar suspends for seconds; it runs in a child
+    // coroutine so the select loop keeps handling events.
+    private fun showError(e: Throwable) {
+        launch {
+            uiState.snackbarHostState.showSnackbar(
+                message = e.message ?: "Unknown",
+                duration = SnackbarDuration.Long,
+            )
+        }
     }
 
     override fun onBackPressed() {

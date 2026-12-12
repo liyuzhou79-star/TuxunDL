@@ -33,6 +33,9 @@ class ExternalControlActivity : Activity() {
         @Suppress("DEPRECATION")
         overridePendingTransition(0, 0)
 
+        // #73: a remote/service failure here must toast, not crash
+        // the widget/shortcut entry point.
+        runCatching {
         if (AppLock.isConfigured(UiStore(this)) && AppLockManager.locked) {
             Toast.makeText(
                 this,
@@ -62,6 +65,16 @@ class ExternalControlActivity : Activity() {
             Intents.ACTION_STOP_CLASH -> {
                 stopClash()
             }
+        }
+        }.onFailure { e ->
+            Toast.makeText(
+                this,
+                getString(
+                    com.tuxundl.android.R.string.operation_failed,
+                    e.message ?: e.javaClass.simpleName,
+                ),
+                Toast.LENGTH_LONG,
+            ).show()
         }
         return finish()
     }
@@ -96,7 +109,7 @@ class ExternalControlActivity : Activity() {
     private fun refreshWidget() {
         TuxunWidgetProvider.requestUpdate(this)
         Handler(Looper.getMainLooper()).postDelayed(
-            { TuxunWidgetProvider.requestUpdate(this) },
+            { runCatching { TuxunWidgetProvider.requestUpdate(this) } },
             2500,
         )
     }

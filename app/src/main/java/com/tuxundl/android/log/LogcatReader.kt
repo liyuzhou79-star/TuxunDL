@@ -19,24 +19,33 @@ class LogcatReader(context: Context, file: LogFile) : AutoCloseable {
         var lastTime = Date(0)
         return reader.lineSequence()
             .map { it.trim() }
-            .filter { !it.startsWith("#") }
-            .map { it.split(":", limit = 3) }
-            .map {
-                val time = it[0].toLongOrNull()?.let { Date(it) } ?: lastTime
-                val logMessage = if (it[0].toLongOrNull() != null) {
+            .filter { it.isNotEmpty() && !it.startsWith("#") }
+            .map { line ->
+                // #89: a truncated or hand-edited line must not sink
+                // the whole file. Only a numeric timestamp with all
+                // three segments parses as a structured entry; an
+                // unknown level falls back to Warning, and anything
+                // else is shown verbatim at the last known time.
+                val parts = line.split(":", limit = 3)
+                val timestamp = parts.firstOrNull()?.toLongOrNull()
+
+                val logMessage = if (timestamp != null && parts.size >= 3) {
+                    val time = Date(timestamp)
+                    lastTime = time
                     LogMessage(
                         time = time,
-                        level = LogMessage.Level.valueOf(it[1]),
-                        message = it[2]
+                        level = runCatching {
+                            LogMessage.Level.valueOf(parts[1].trim())
+                        }.getOrDefault(LogMessage.Level.Warning),
+                        message = parts[2]
                     )
                 } else {
                     LogMessage(
-                        time = time,
-                        level = LogMessage.Level.Warning, // or any default level
-                        message = it.joinToString(":")
+                        time = lastTime,
+                        level = LogMessage.Level.Warning,
+                        message = line
                     )
                 }
-                lastTime = time
                 logMessage
             }
             .toList()
