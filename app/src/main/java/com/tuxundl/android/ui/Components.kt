@@ -814,7 +814,7 @@ fun TuxunSegmentedRow(
     }
     val longestWordDp = options.maxOfOrNull { label ->
         label.split(' ').maxOfOrNull { word ->
-            word.sumOf { ch -> if (ch.code > 0x2E7F) 14 else 8 }
+            word.fold(0) { acc, ch -> acc + if (ch.code > 0x2E7F) 14 else 8 }
         } ?: 0
     } ?: 0
     val labelFontSize = if (segmentDp > 0f && longestWordDp > segmentDp - 8f) {
