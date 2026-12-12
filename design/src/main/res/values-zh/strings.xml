@@ -322,4 +322,7 @@
     <string name="tor_mode">洋葱路由</string>
     <string name="tor_mode_menu">洋葱路由（Tor）</string>
     <string name="script_mode">脚本模式</string>
+    <string name="toast_update_all_partial">全部更新中断：已发出 %1$d 个，未发出 %2$d 个</string>
+    <string name="toast_active_profile_deleted_switched">已删除当前使用的订阅，已自动切换到其他订阅</string>
+    <string name="toast_active_profile_deleted_none">已删除当前使用的订阅，现在没有选中任何订阅</string>
 </resources>

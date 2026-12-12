@@ -16,6 +16,8 @@ import com.tuxundl.android.service.remote.IFetchObserver
 import com.tuxundl.android.service.store.ServiceStore
 import com.tuxundl.android.service.util.ageKeyLock
 import com.tuxundl.android.service.util.cleanupProfileSwapDirs
+import com.tuxundl.android.service.util.customRulesFile
+import com.tuxundl.android.service.util.customRulesStatusFile
 import com.tuxundl.android.service.util.extractCnDirectAssets
 import com.tuxundl.android.service.util.importedDir
 import com.tuxundl.android.service.util.pendingDir
@@ -36,6 +38,18 @@ object ProfileProcessor {
     // profileFilesLock (util/Files.kt) is shared with
     // ConfigurationModule so loads and swaps cannot interleave (#6).
     private val processLock = Mutex()
+
+    /**
+     * #111: serializes this process's read-modify-write cycles on
+     * the waiting / direct-once uuid sets in [ServiceStore]. The
+     * sets live in the cross-process store, and the other writers
+     * (the app process granting direct-once, ProfileWorker marking
+     * waiting) cannot take this lock — but every cycle here
+     * (consume grant, clear waiting, delete cleanup) now runs
+     * atomically against the others here instead of interleaving
+     * get/put pairs and losing each other's updates.
+     */
+    private val fetchGrantLock = Any()
 
     /**
      * Apply a pending profile. Returns true when the fetch went
@@ -134,6 +148,10 @@ object ProfileProcessor {
                         PendingDao().remove(snapshot.uuid)
 
                         context.pendingDir.resolve(snapshot.uuid.toString()).deleteRecursively()
+
+                        // #105: anchor the next scheduled round at
+                        // this success, not config.yaml's mtime.
+                        ProfileReceiver.recordSuccessfulUpdate(context, snapshot.uuid)
 
                         context.sendProfileChanged(snapshot.uuid)
                     } else {
@@ -241,6 +259,10 @@ object ProfileProcessor {
                         )
                     }
 
+                    // #105: anchor the next scheduled round at
+                    // this success, not config.yaml's mtime.
+                    ProfileReceiver.recordSuccessfulUpdate(context, snapshot.uuid)
+
                     context.sendProfileChanged(snapshot.uuid)
                 }
 
@@ -336,8 +358,8 @@ object ProfileProcessor {
      *   override store, and a failed proxy dial errors in the
      *   core — never direct;
      * - switch on + core not ready + a one-shot grant for this
-     *   uuid (the user picked "direct this once"): direct, grant
-     *   consumed;
+     *   uuid (the user picked "direct this once"): direct, and
+     *   only then is the grant consumed (#111);
      * - switch on + core not ready without a grant: throw. The UI
      *   asks first and the auto-update worker defers, so reaching
      *   this is a race or an unguarded caller — either way it must
@@ -345,16 +367,27 @@ object ProfileProcessor {
      *   URL to whatever happens to listen on the mixed port while
      *   the core is still starting, dead, or in the blackhole.
      */
-    private fun resolveFetchRoute(context: Context, uuid: UUID, source: String): FetchRoute {
+    private fun resolveFetchRoute(context: Context, uuid: UUID, source: String): FetchRoute =
+        // #111: the grant check-and-consume below is a
+        // read-modify-write on the shared set; hold the lock for
+        // the whole route decision so a concurrent fetch/delete
+        // in this process cannot interleave and resurrect or lose
+        // a grant. (resolveMixedPort's override query is a short
+        // in-process read, safe under the lock.)
+        synchronized(fetchGrantLock) {
+            resolveFetchRouteLocked(context, uuid, source)
+        }
+
+    private fun resolveFetchRouteLocked(context: Context, uuid: UUID, source: String): FetchRoute {
         val store = ServiceStore(context)
 
-        // A grant is single-use whatever happens next: consume it
-        // now so it cannot leak into a later fetch.
+        // #111: only peek at the grant here. It used to be consumed
+        // on entry, so a fetch that never went direct (switch off,
+        // LAN host, proxy route, or an error before dialing) still
+        // burned the user's one-shot "direct this once" and the
+        // next attempt asked again. It is consumed below, at the
+        // one branch that actually fetches direct because of it.
         val directOnce = uuid.toString() in store.privacyFetchDirectOnceUuids
-        if (directOnce) {
-            store.privacyFetchDirectOnceUuids =
-                store.privacyFetchDirectOnceUuids - uuid.toString()
-        }
 
         if (!store.privacyFetchViaProxy) {
             return FetchRoute(0, null, privateDirect = false)
@@ -383,6 +416,11 @@ object ProfileProcessor {
 
         if (!coreProxyReady(store)) {
             if (directOnce) {
+                // The grant is what makes this fetch go direct —
+                // consume it now (single-use), under fetchGrantLock
+                // via resolveFetchRoute.
+                store.privacyFetchDirectOnceUuids =
+                    store.privacyFetchDirectOnceUuids - uuid.toString()
                 return FetchRoute(0, null, privateDirect = false)
             }
 
@@ -440,10 +478,14 @@ object ProfileProcessor {
     }
 
     private fun clearFetchWaiting(context: Context, uuid: UUID) {
-        val store = ServiceStore(context)
-        if (uuid.toString() in store.privacyFetchWaitingUuids) {
-            store.privacyFetchWaitingUuids =
-                store.privacyFetchWaitingUuids - uuid.toString()
+        // #111: same lock as the grant cycle — waiting and
+        // direct-once are sibling sets written by the same flows.
+        synchronized(fetchGrantLock) {
+            val store = ServiceStore(context)
+            if (uuid.toString() in store.privacyFetchWaitingUuids) {
+                store.privacyFetchWaitingUuids =
+                    store.privacyFetchWaitingUuids - uuid.toString()
+            }
         }
     }
 
@@ -492,6 +534,9 @@ object ProfileProcessor {
     suspend fun delete(context: Context, uuid: UUID) {
         withContext(NonCancellable) {
             profileFilesLock.withLock {
+                val store = ServiceStore(context)
+                val wasActive = store.activeProfile == uuid
+
                 ImportedDao().remove(uuid)
                 PendingDao().remove(uuid)
 
@@ -505,6 +550,36 @@ object ProfileProcessor {
                 pending.deleteRecursively()
                 imported.deleteRecursively()
                 cleanupProfileSwapDirs(context.importedDir, uuid)
+
+                // #112: no leftovers pointing at the deleted uuid —
+                // its custom rules and their status sidecar, the
+                // last-update anchor (#105), and any waiting /
+                // direct-once marks (under the #111 lock).
+                context.customRulesFile(uuid).delete()
+                context.customRulesStatusFile(uuid).delete()
+                ProfileReceiver.clearSuccessfulUpdate(context, uuid)
+                synchronized(fetchGrantLock) {
+                    if (uuid.toString() in store.privacyFetchWaitingUuids) {
+                        store.privacyFetchWaitingUuids =
+                            store.privacyFetchWaitingUuids - uuid.toString()
+                    }
+                    if (uuid.toString() in store.privacyFetchDirectOnceUuids) {
+                        store.privacyFetchDirectOnceUuids =
+                            store.privacyFetchDirectOnceUuids - uuid.toString()
+                    }
+                }
+
+                // #112: deleting the active profile used to leave
+                // activeProfile pointing at a uuid that no longer
+                // exists, so the next connect failed with "no
+                // profile selected" until the user re-picked one.
+                // Switch to another imported profile when there is
+                // one, otherwise clear it (the profiles page tells
+                // the user which happened).
+                if (wasActive) {
+                    store.activeProfile =
+                        ImportedDao().queryAllUUIDs().firstOrNull()
+                }
 
                 context.sendProfileChanged(uuid)
             }

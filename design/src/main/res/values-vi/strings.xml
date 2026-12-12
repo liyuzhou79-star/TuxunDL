@@ -333,4 +333,7 @@
     <string name="prefer_h3">Ưu tiên h3</string>
     <string name="tor_mode">Định tuyến Onion</string>
     <string name="tor_mode_menu">Định tuyến Onion (Tor)</string>
+    <string name="toast_update_all_partial">Cập nhật tất cả bị gián đoạn: đã gửi %1$d, chưa gửi %2$d</string>
+    <string name="toast_active_profile_deleted_switched">Đã xóa hồ sơ đang dùng; đã chuyển sang hồ sơ khác</string>
+    <string name="toast_active_profile_deleted_none">Đã xóa hồ sơ đang dùng; hiện không có hồ sơ nào được chọn</string>
 </resources>

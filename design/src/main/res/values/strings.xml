@@ -393,4 +393,7 @@
     <string name="tor_mode">Onion Routing</string>
     <string name="tor_mode_menu">Onion Routing (Tor)</string>
     <string name="script_mode">Script Mode</string>
+    <string name="toast_update_all_partial">Update all interrupted: %1$d sent, %2$d not sent</string>
+    <string name="toast_active_profile_deleted_switched">The active profile was deleted; switched to another profile</string>
+    <string name="toast_active_profile_deleted_none">The active profile was deleted; no profile is selected now</string>
 </resources>

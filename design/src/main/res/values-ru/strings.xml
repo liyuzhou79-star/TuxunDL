@@ -391,4 +391,7 @@
     <string name="tor_mode">Луковая маршрутизация</string>
     <string name="tor_mode_menu">Луковая маршрутизация (Tor)</string>
     <string name="script_mode">Режим скриптов</string>
+    <string name="toast_update_all_partial">Обновление всех прервано: отправлено %1$d, не отправлено %2$d</string>
+    <string name="toast_active_profile_deleted_switched">Активный профиль удалён; выполнен переход на другой профиль</string>
+    <string name="toast_active_profile_deleted_none">Активный профиль удалён; сейчас профиль не выбран</string>
 </resources>

@@ -280,7 +280,10 @@ private fun injectRulesInner(context: Context, profileDir: File, uuid: UUID): In
             lines.removeAt(lines.lastIndex)
         }
 
-        stripInjectedBlock(lines)
+        // #114: known texts let the strip recognise a residual
+        // block (END missing) by its rule lines; disabled rules
+        // count too, they were injected while enabled.
+        stripInjectedBlock(lines, allRules.map { it.toRuleText() }.toSet())
 
         var result: InjectResult = InjectResult.Applied
         if (rules.isNotEmpty()) {
@@ -318,34 +321,16 @@ private fun injectRulesInner(context: Context, profileDir: File, uuid: UUID): In
 }
 
 /**
- * Remove a previously injected block (markers inclusive), if present.
- * Entries may sit at any indentation (#1: older builds always wrote
- * two spaces, current ones follow the profile), so rule lines at
- * any indent are accepted between the markers — that is also what
- * lets a config an older build already broke heal on the next load.
- * Only rule/comment/blank lines may sit between the markers;
- * anything else means the block is malformed, and only the BEGIN
- * marker itself is removed rather than guessing.
+ * Remove every previously injected block (markers inclusive).
+ * Delegates to [stripMarkerBlocks] (#114): all stacked blocks are
+ * stripped, and a residual block with a missing END is cleaned by
+ * matching its rule lines against [knownRuleTexts] (the rules as
+ * currently stored) instead of leaving them as orphans that no
+ * later load could ever remove. Entries may sit at any
+ * indentation (#1), as before.
  */
-private fun stripInjectedBlock(lines: MutableList<String>) {
-    val begin = lines.indexOfFirst { it.trim() == CUSTOM_RULES_BEGIN }
-
-    if (begin < 0) return
-
-    var end = -1
-    for (i in begin + 1 until lines.size) {
-        val line = lines[i]
-        if (line.trim() == CUSTOM_RULES_END) {
-            end = i
-            break
-        }
-        if (line.isNotBlank() && !line.trimStart().startsWith("#") &&
-            !RULE_ENTRY.matches(line)
-        ) break
-    }
-
-    val last = if (end >= 0) end else begin
-    lines.subList(begin, last + 1).clear()
+private fun stripInjectedBlock(lines: MutableList<String>, knownRuleTexts: Set<String>) {
+    stripMarkerBlocks(lines, CUSTOM_RULES_BEGIN, CUSTOM_RULES_END, knownRuleTexts)
 }
 
 private val RULES_KEY = Regex("""^rules\s*:.*$""")

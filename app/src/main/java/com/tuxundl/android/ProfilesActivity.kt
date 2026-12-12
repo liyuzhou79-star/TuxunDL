@@ -115,6 +115,15 @@ class ProfilesActivity : BaseActivity<ProfilesDesign>() {
                             handleUpdate(it.profile)
                         is ProfilesDesign.Request.Delete -> {
                             val uuid = it.profile.uuid
+                            val wasActive = it.profile.active
+                            // #112: deleting the active profile now
+                            // switches to another imported one (or
+                            // clears the selection) in the service;
+                            // tell the user which, judged from the
+                            // list on screen.
+                            val hasOtherImported = uiState.profiles.any {
+                                p -> p.uuid != uuid && p.imported
+                            }
                             withProfile { delete(uuid) }
                             // Drop the deleted profile's traffic
                             // snapshots too (1.7.30).
@@ -123,6 +132,20 @@ class ProfilesActivity : BaseActivity<ProfilesDesign>() {
                                     this@ProfilesActivity,
                                     uuid,
                                 )
+                            }
+                            if (wasActive) {
+                                launch {
+                                    uiState.snackbarHostState.showSnackbar(
+                                        message = getString(
+                                            if (hasOtherImported) {
+                                                R.string.toast_active_profile_deleted_switched
+                                            } else {
+                                                R.string.toast_active_profile_deleted_none
+                                            }
+                                        ),
+                                        duration = SnackbarDuration.Long,
+                                    )
+                                }
                             }
                         }
                         is ProfilesDesign.Request.Edit ->
@@ -243,33 +266,70 @@ class ProfilesActivity : BaseActivity<ProfilesDesign>() {
         }
 
         uiState.allUpdating = true
+        // #107: remember which updates actually got fired, so a
+        // failure midway can report "sent N, not sent M" instead
+        // of abandoning the batch with no summary at all.
+        val fired = mutableSetOf<UUID>()
         var firingFailed = false
         try {
             uiState.updatingUuids =
                 uiState.updatingUuids + targets.map { it.uuid }
             updateAllTracker.begin(targets.map { it.uuid })
             withProfile {
-                targets.forEach { p -> update(p.uuid) }
+                targets.forEach { p ->
+                    update(p.uuid)
+                    fired += p.uuid
+                }
             }
         } catch (e: CancellationException) {
             firingFailed = true
             updateAllTracker.abandon()
             throw e
         } catch (e: Exception) {
-            // Firing the updates failed midway: abandon the batch
-            // so no summary is ever shown for it.
             firingFailed = true
-            updateAllTracker.abandon()
+            val notSent = targets.filter { it.uuid !in fired }
+            if (fired.isEmpty()) {
+                updateAllTracker.abandon()
+            } else {
+                // Resolve the never-sent members as failed in the
+                // tracker (names are already known), so the batch
+                // still finishes with its normal summary once the
+                // sent ones land; their spinners stay up until
+                // then instead of being cleared here.
+                notSent.forEach { p ->
+                    if (updateAllTracker.onFailed(p.uuid)) {
+                        updateAllTracker.onFailureNameResolved(p.uuid, p.name)
+                    }
+                }
+            }
+            launch {
+                uiState.snackbarHostState.showSnackbar(
+                    message = getString(
+                        R.string.toast_update_all_partial,
+                        fired.size,
+                        notSent.size,
+                    ),
+                    duration = SnackbarDuration.Long,
+                )
+            }
             showOperationFailed(e)
         } finally {
-            // #74: only a firing failure clears the spinners here.
-            // On the normal path update() has merely queued the
-            // work; the per-profile callbacks clear updatingUuids
-            // one by one and the last one clears allUpdating.
+            // #74/#107: on the normal path update() has merely
+            // queued the work; the per-profile callbacks clear
+            // updatingUuids one by one and the last one clears
+            // allUpdating. A firing failure clears only the
+            // never-sent members' spinners — the sent ones keep
+            // theirs until their callbacks land — and clears
+            // allUpdating only when nothing was sent (or the
+            // whole thing was cancelled).
             if (firingFailed) {
-                uiState.allUpdating = false
+                val notSentUuids = targets.map { it.uuid }
+                    .filter { it !in fired }.toSet()
                 uiState.updatingUuids =
-                    uiState.updatingUuids - targets.map { it.uuid }.toSet()
+                    uiState.updatingUuids - notSentUuids
+                if (fired.isEmpty() || !isActive) {
+                    uiState.allUpdating = false
+                }
             }
         }
     }

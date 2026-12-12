@@ -327,4 +327,7 @@
     <string name="tor_mode">オニオンルーティング</string>
     <string name="tor_mode_menu">オニオンルーティング（Tor）</string>
     <string name="script_mode">スクリプトモード</string>
+    <string name="toast_update_all_partial">一括更新が中断されました：送信済み %1$d 件、未送信 %2$d 件</string>
+    <string name="toast_active_profile_deleted_switched">使用中のプロファイルを削除し、別のプロファイルに切り替えました</string>
+    <string name="toast_active_profile_deleted_none">使用中のプロファイルを削除しました。現在プロファイルは選択されていません</string>
 </resources>

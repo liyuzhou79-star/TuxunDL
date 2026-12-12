@@ -199,10 +199,15 @@ class ProfileManager(private val context: Context) : IProfileManager,
                     type = imported.type,
                     source = storedSource,
                     interval = interval,
-                    upload = 0,
-                    total = 0,
-                    download = 0,
-                    expire = 0,
+                    // #106: editing must not zero the traffic/expiry
+                    // display — resolveProfile prefers the pending
+                    // row, so zeros here showed until the next
+                    // successful update. Carry the imported values
+                    // over; the next fetch overwrites them.
+                    upload = imported.upload,
+                    total = imported.total,
+                    download = imported.download,
+                    expire = imported.expire,
                     ageSecretKey = if (AgeKeyStore.isSupported()) {
                         null
                     } else {
@@ -213,14 +218,19 @@ class ProfileManager(private val context: Context) : IProfileManager,
                 )
             )
         } else {
+            // #106: same as above — keep the pending row's traffic
+            // values instead of zeroing them on every edit. A zero
+            // left by an older build's edit falls back to the
+            // imported row's value (genuine-zero trade-off as #51).
+            val imported = ImportedDao().queryByUUID(uuid)
             val newPending = pending.copy(
                 name = name,
                 source = storedSource,
                 interval = interval,
-                upload = 0,
-                total = 0,
-                download = 0,
-                expire = 0,
+                upload = pending.upload.takeIf { it != 0L } ?: imported?.upload ?: 0,
+                total = pending.total.takeIf { it != 0L } ?: imported?.total ?: 0,
+                download = pending.download.takeIf { it != 0L } ?: imported?.download ?: 0,
+                expire = pending.expire.takeIf { it != 0L } ?: imported?.expire ?: 0,
                 ageSecretKey = if (AgeKeyStore.isSupported()) {
                     null
                 } else {
@@ -344,7 +354,19 @@ class ProfileManager(private val context: Context) : IProfileManager,
     }
 
     private suspend fun scheduleUpdate(uuid: UUID, startImmediately: Boolean) {
-        val imported = ImportedDao().queryByUUID(uuid) ?: return
+        // #106: updating a profile that was never imported used to
+        // return silently — the tap did nothing and said nothing.
+        // A manual update now fails loudly (the caller shows it);
+        // the post-commit re-arm keeps returning quietly, since the
+        // save itself already succeeded by then.
+        val imported = ImportedDao().queryByUUID(uuid) ?: run {
+            if (startImmediately) {
+                throw IllegalStateException(
+                    context.getString(R.string.profile_update_not_imported)
+                )
+            }
+            return
+        }
 
         if (startImmediately) {
             ProfileReceiver.schedule(context, imported)

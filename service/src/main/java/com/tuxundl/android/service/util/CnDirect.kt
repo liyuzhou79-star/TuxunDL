@@ -224,46 +224,88 @@ fun injectCnDirectRules(context: Context, profileDir: File, assetsReady: Boolean
     }
 }
 
-/**
- * Remove a previously injected block (markers inclusive), if present.
- * Entries may sit at any indentation (#1: blocks written by older
- * builds always used two spaces, current ones follow the profile),
- * so the scan accepts rule lines at any indent — removing an old
- * two-space block from a 0/4-indent profile is what lets a config
- * an older build already broke heal itself on the next load. If the
- * END marker is missing (hand-edited file), only the BEGIN marker
- * and following lines that are recognisably ours are removed, never
- * the profile's own rules.
- */
 private fun stripCnDirectBlock(lines: MutableList<String>) {
-    val begin = lines.indexOfFirst { it.trim() == CN_DIRECT_BEGIN }
+    stripMarkerBlocks(lines, CN_DIRECT_BEGIN, CN_DIRECT_END, CN_DIRECT_RULES.toSet())
+}
 
-    if (begin < 0) return
+/**
+ * Remove every previously injected marker block (markers
+ * inclusive), shared by the CN-direct and custom-rules injection
+ * (#114). Entries may sit at any indentation (#1: blocks written
+ * by older builds always used two spaces, current ones follow the
+ * profile), so the scan accepts rule lines at any indent —
+ * removing an old two-space block from a 0/4-indent profile is
+ * what lets a config an older build already broke heal itself on
+ * the next load.
+ *
+ * A well-formed block (only rule/comment/blank lines between the
+ * markers) is removed whole, exactly as before. The loop then
+ * keeps going: stacked duplicates from earlier broken loads are
+ * all removed, not just the first (#114 — the old strip stopped
+ * after one block, so every load added another).
+ *
+ * A residual block whose END marker is missing or unreachable
+ * (hand-edited file, write torn in half) is cleaned by rule-line
+ * features: the BEGIN marker plus the following lines that are
+ * recognisably ours — an exact [knownRuleTexts] entry, or a
+ * truncated prefix of one — skipping over blank/comment lines
+ * between them. The first foreign rule line stops the sweep, so
+ * the profile's own rules are never eaten; a leftover END marker
+ * with no BEGIN is dropped as an orphan. A single well-formed
+ * block strips exactly as it did before this change.
+ */
+internal fun stripMarkerBlocks(
+    lines: MutableList<String>,
+    beginMarker: String,
+    endMarker: String,
+    knownRuleTexts: Set<String>,
+) {
+    while (true) {
+        val begin = lines.indexOfFirst { it.trim() == beginMarker }
 
-    var end = -1
-    for (i in begin + 1 until lines.size) {
-        val line = lines[i]
-        if (line.trim() == CN_DIRECT_END) {
-            end = i
-            break
+        if (begin < 0) break
+
+        var end = -1
+        for (i in begin + 1 until lines.size) {
+            val line = lines[i]
+            if (line.trim() == endMarker) {
+                end = i
+                break
+            }
+            if (line.isNotBlank() && !line.trimStart().startsWith("#") &&
+                !RULE_ENTRY.matches(line)
+            ) break
         }
-        if (line.isNotBlank() && !line.trimStart().startsWith("#") &&
-            !RULE_ENTRY.matches(line)
-        ) break
+
+        if (end >= 0) {
+            lines.subList(begin, end + 1).clear()
+            continue
+        }
+
+        // Residual block: sweep our own rule lines after BEGIN.
+        var last = begin
+        var i = begin + 1
+        while (i < lines.size) {
+            val line = lines[i]
+            if (line.isBlank() || line.trimStart().startsWith("#")) {
+                i++
+                continue
+            }
+            val entry = RULE_ENTRY.matchEntire(line) ?: break
+            val text = entry.groupValues[2].trim()
+            val ours = text in knownRuleTexts ||
+                (text.length >= 8 &&
+                    knownRuleTexts.any { it.startsWith(text) })
+            if (!ours) break
+            last = i
+            i++
+        }
+        lines.subList(begin, last + 1).clear()
     }
 
-    if (end >= 0) {
-        lines.subList(begin, end + 1).clear()
-        return
-    }
-
-    var last = begin
-    while (last + 1 < lines.size) {
-        val entry = RULE_ENTRY.matchEntire(lines[last + 1]) ?: break
-        if (entry.groupValues[2].trim() !in CN_DIRECT_RULES) break
-        last++
-    }
-    lines.subList(begin, last + 1).clear()
+    // Orphan END markers (their BEGIN was already stripped as a
+    // residual, or hand-deleted) carry no meaning on their own.
+    lines.removeAll { it.trim() == endMarker }
 }
 
 internal val RULE_ENTRY = Regex("""^(\s*)-\s+(.*)$""")
