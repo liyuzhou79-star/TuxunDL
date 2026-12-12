@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.util.Locale
 
 // Each page file keeps its own private palette copy (the package has
 // several, so a new file must declare its own to stay unambiguous).
@@ -42,9 +43,14 @@ private val TextDim = Color(0xFF9A9AB0)
 
 private fun fmtBytes(bytes: Long): String = when {
     bytes < 1024 -> "$bytes B"
-    bytes < 1024 * 1024 -> "%.1f KB".format(bytes / 1024.0)
-    bytes < 1024 * 1024 * 1024 -> "%.1f MB".format(bytes / 1048576.0)
-    else -> "%.2f GB".format(bytes / 1073741824.0)
+    // #108: Locale.ROOT pins the decimal point; a comma-decimal
+    // locale would otherwise render "1,5 MB" here.
+    bytes < 1024 * 1024 ->
+        String.format(Locale.ROOT, "%.1f KB", bytes / 1024.0)
+    bytes < 1024 * 1024 * 1024 ->
+        String.format(Locale.ROOT, "%.1f MB", bytes / 1048576.0)
+    else ->
+        String.format(Locale.ROOT, "%.2f GB", bytes / 1073741824.0)
 }
 
 @Composable
@@ -92,21 +98,35 @@ fun ConnectionsPage(
     val scope = rememberCoroutineScope()
     val api = CoreBridge.api
 
-    val filtered = if (query.isBlank()) {
-        connections
-    } else {
-        connections.filter { conn ->
-            conn.target.contains(query, ignoreCase = true) ||
-                conn.process.contains(query, ignoreCase = true) ||
-                conn.rule.contains(query, ignoreCase = true) ||
-                conn.node.contains(query, ignoreCase = true)
+    // #96: filter/sort/totals are remembered on their inputs so
+    // an unrelated recomposition does not re-scan and re-sort
+    // the whole connection list; a fresh poll (new list), a new
+    // query or a new sort mode still recomputes immediately.
+    val filtered = remember(connections, query) {
+        if (query.isBlank()) {
+            connections
+        } else {
+            connections.filter { conn ->
+                conn.target.contains(query, ignoreCase = true) ||
+                    conn.process.contains(query, ignoreCase = true) ||
+                    conn.rule.contains(query, ignoreCase = true) ||
+                    conn.node.contains(query, ignoreCase = true)
+            }
         }
     }
-    val shown = when (sortMode) {
-        "total" -> filtered.sortedByDescending { it.download + it.upload }
-        "download" -> filtered.sortedByDescending { it.download }
-        "upload" -> filtered.sortedByDescending { it.upload }
-        else -> filtered
+    val shown = remember(connections, query, sortMode) {
+        when (sortMode) {
+            "total" -> filtered.sortedByDescending { it.download + it.upload }
+            "download" -> filtered.sortedByDescending { it.download }
+            "upload" -> filtered.sortedByDescending { it.upload }
+            else -> filtered
+        }
+    }
+    val totalDownload = remember(connections) {
+        connections.sumOf { it.download }
+    }
+    val totalUpload = remember(connections) {
+        connections.sumOf { it.upload }
     }
 
     suspend fun refresh() {
@@ -214,8 +234,8 @@ fun ConnectionsPage(
                 !CoreBridge.running -> "尚未连接"
                 loaded && connections.isNotEmpty() -> {
                     val totals = "共 ${connections.size} 条连接 · 累计 " +
-                        "↓ ${fmtBytes(connections.sumOf { it.download })} " +
-                        "↑ ${fmtBytes(connections.sumOf { it.upload })}"
+                        "↓ ${fmtBytes(totalDownload)} " +
+                        "↑ ${fmtBytes(totalUpload)}"
                     if (query.isNotBlank()) {
                         "$totals · 筛出 ${shown.size} 条"
                     } else {
