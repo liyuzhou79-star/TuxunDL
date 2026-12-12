@@ -13,10 +13,14 @@ import com.tuxundl.android.service.data.PendingDao
 import com.tuxundl.android.service.model.Profile
 import com.tuxundl.android.service.remote.IFetchObserver
 import com.tuxundl.android.service.store.ServiceStore
+import com.tuxundl.android.service.util.cleanupProfileSwapDirs
 import com.tuxundl.android.service.util.extractCnDirectAssets
 import com.tuxundl.android.service.util.importedDir
 import com.tuxundl.android.service.util.pendingDir
 import com.tuxundl.android.service.util.processingDir
+import com.tuxundl.android.service.util.profileFilesLock
+import com.tuxundl.android.service.util.replaceProfileDir
+import com.tuxundl.android.service.util.restoreProfileDirIfNeeded
 import com.tuxundl.android.service.util.sendProfileChanged
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
@@ -27,7 +31,8 @@ import java.util.*
 import java.util.concurrent.TimeUnit
 
 object ProfileProcessor {
-    private val profileLock = Mutex()
+    // profileFilesLock (util/Files.kt) is shared with
+    // ConfigurationModule so loads and swaps cannot interleave (#6).
     private val processLock = Mutex()
 
     /**
@@ -39,7 +44,7 @@ object ProfileProcessor {
     suspend fun apply(context: Context, uuid: UUID, callback: IFetchObserver? = null): Boolean {
         return withContext(NonCancellable) {
             processLock.withLock {
-                val snapshot = profileLock.withLock {
+                val snapshot = profileFilesLock.withLock {
                     val pending =
                         PendingDao().queryByUUID(uuid) ?: throw IllegalArgumentException("profile $uuid not found")
 
@@ -67,10 +72,12 @@ object ProfileProcessor {
                 val fetched = fetchProfile(context, snapshot.uuid, snapshot.source, force, callback)
                 val subscriptionInfo = fetched.subscriptionInfo
 
-                profileLock.withLock {
+                profileFilesLock.withLock {
                     if (PendingDao().queryByUUID(snapshot.uuid) == snapshot) {
-                        context.importedDir.resolve(snapshot.uuid.toString()).deleteRecursively()
-                        context.processingDir.copyRecursively(context.importedDir.resolve(snapshot.uuid.toString()))
+                        // Atomic swap (#6): copy to a temp dir and
+                        // rename into place; the old profile
+                        // survives any failure before the swap.
+                        replaceProfileDir(context.processingDir, context.importedDir, snapshot.uuid)
 
                         val old = ImportedDao().queryByUUID(snapshot.uuid)
                         val updateInterval = subscriptionInfo?.subUpdateInterval
@@ -129,12 +136,16 @@ object ProfileProcessor {
     suspend fun update(context: Context, uuid: UUID, callback: IFetchObserver?): Boolean {
         return withContext(NonCancellable) {
             processLock.withLock {
-                val snapshot = profileLock.withLock {
+                val snapshot = profileFilesLock.withLock {
                     val imported =
                         ImportedDao().queryByUUID(uuid) ?: throw IllegalArgumentException("profile $uuid not found")
 
                     context.processingDir.deleteRecursively()
                     context.processingDir.mkdirs()
+
+                    // Recover a swap interrupted by process death
+                    // before reading the current profile (#6).
+                    restoreProfileDirIfNeeded(context.importedDir, imported.uuid)
 
                     context.importedDir.resolve(imported.uuid.toString())
                         .copyRecursively(context.processingDir, overwrite = true)
@@ -153,11 +164,10 @@ object ProfileProcessor {
                 val fetched = fetchProfile(context, snapshot.uuid, snapshot.source, true, callback)
                 val subscriptionInfo = fetched.subscriptionInfo
 
-                profileLock.withLock {
+                profileFilesLock.withLock {
                     val imported = ImportedDao().queryByUUID(snapshot.uuid)
                     if (imported != null) {
-                        context.importedDir.resolve(snapshot.uuid.toString()).deleteRecursively()
-                        context.processingDir.copyRecursively(context.importedDir.resolve(snapshot.uuid.toString()))
+                        replaceProfileDir(context.processingDir, context.importedDir, snapshot.uuid)
 
                         val upload = subscriptionInfo?.subUpload
                         if (upload != null) {
@@ -405,7 +415,7 @@ object ProfileProcessor {
 
     suspend fun delete(context: Context, uuid: UUID) {
         withContext(NonCancellable) {
-            profileLock.withLock {
+            profileFilesLock.withLock {
                 ImportedDao().remove(uuid)
                 PendingDao().remove(uuid)
 
@@ -418,6 +428,7 @@ object ProfileProcessor {
 
                 pending.deleteRecursively()
                 imported.deleteRecursively()
+                cleanupProfileSwapDirs(context.importedDir, uuid)
 
                 context.sendProfileChanged(uuid)
             }
@@ -426,7 +437,7 @@ object ProfileProcessor {
 
     suspend fun release(context: Context, uuid: UUID): Boolean {
         return withContext(NonCancellable) {
-            profileLock.withLock {
+            profileFilesLock.withLock {
                 PendingDao().remove(uuid)
 
                 context.pendingDir.resolve(uuid.toString()).deleteRecursively()
@@ -436,7 +447,7 @@ object ProfileProcessor {
 
     suspend fun active(context: Context, uuid: UUID) {
         withContext(NonCancellable) {
-            profileLock.withLock {
+            profileFilesLock.withLock {
                 if (ImportedDao().exists(uuid)) {
                     val store = ServiceStore(context)
 

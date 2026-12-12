@@ -42,6 +42,7 @@ object Bridge {
     )
 
     external fun nativeLoad(completable: CompletableDeferred<Unit>, path: String)
+    external fun nativeInvalidateLoad()
     external fun nativeQueryProviders(): String
     external fun nativeUpdateProvider(
         completable: CompletableDeferred<Unit>,

@@ -16,6 +16,7 @@ import com.tuxundl.android.common.constants.Components
 import com.tuxundl.android.common.constants.Intents
 import com.tuxundl.android.common.constants.Permissions
 import com.tuxundl.android.common.log.Log
+import com.tuxundl.android.core.Clash
 import com.tuxundl.android.service.clash.ClashRuntime
 import com.tuxundl.android.service.clash.clashRuntime
 import com.tuxundl.android.service.clash.module.*
@@ -311,11 +312,25 @@ class TunService : VpnService() {
     }
 
     /**
-     * Enter (or stay in) the blackhole: persist flag + reason, stop
-     * the core, and hold a TUN that is never attached. Returns false
-     * only when no blackhole interface could be established and none
-     * was already held; the flag is retained and a regular (non-
-     * foreground) alert is posted so it survives the service stop.
+     * Enter (or stay in) the blackhole: persist flag + reason, hold
+     * a TUN that is never attached, then stop the core. Returns
+     * false only when no blackhole interface could be established
+     * and none was already held; the flag is retained and a regular
+     * (non-foreground) alert is posted so it survives the service
+     * stop.
+     *
+     * Order matters (#4): the blackhole is established BEFORE the
+     * core TUN is stopped. establish() on the same VpnService
+     * atomically replaces the old interface, so routes pass from
+     * the core TUN straight to the blackhole with no direct-traffic
+     * window in between. The old order (stop core, then establish)
+     * left exactly that window — the kill switch leaking at the
+     * moment it exists for. The outcome that led here completes
+     * while the old runtime is still cleaning up; that is safe now
+     * because the blackhole fd is held separately and neither
+     * TunModule.requestStop nor the runtime's reset can close it,
+     * and ClashRuntime joins its modules before releasing the
+     * global lock, so cleanup cannot land on the recovery round.
      */
     private fun enterBlackhole(reasonText: String): Boolean {
         if (revoked)
@@ -327,13 +342,15 @@ class TunService : VpnService() {
         store.killSwitchReason = reasonText
         broadcastKillSwitchChanged()
 
-        // Core stops forwarding first, then the blackhole interface
-        // takes over the routes (design card order).
-        TunModule.requestStop()
+        // A load still parsing in Go must not apply its config (and
+        // revive listeners) after the blackhole is up (#3).
+        Clash.invalidateLoad()
 
         if (blackholeFd != null) {
-            // Already guarding (failed recovery): keep the existing
-            // interface, just refresh the alert with the new reason.
+            // Already guarding (failed recovery): the interface is
+            // already the blackhole, so stopping the core now opens
+            // no window. Keep it, just refresh the alert.
+            TunModule.requestStop()
             KillSwitchNotification.showForeground(self, reasonText)
 
             return true
@@ -348,6 +365,10 @@ class TunService : VpnService() {
         }
 
         if (fd == null) {
+            // No blackhole could be established: stop the core
+            // anyway (the alert below is the disclosure), rather
+            // than leaving a half-dead core forwarding.
+            TunModule.requestStop()
             // Detach the foreground notification first, or stopping
             // the service would remove the alert with it.
             runCatching {
@@ -368,6 +389,10 @@ class TunService : VpnService() {
         }
 
         blackholeFd = fd
+
+        // The blackhole now owns the routes; only now stop the
+        // core TUN/http listeners (#4).
+        TunModule.requestStop()
         KillSwitchNotification.showForeground(self, reasonText)
 
         return true

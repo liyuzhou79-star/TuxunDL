@@ -25,6 +25,7 @@ var processors = []processor{
 	patchGeneral,
 	patchProfile,
 	patchDns,
+	patchDnsAntiLeakPin,
 	patchTun,
 	patchListeners,
 	patchCnDirectProviders, // before patchProviders: its paths get rewritten like any provider's
@@ -86,6 +87,164 @@ func patchDns(cfg *config.RawConfig, _ string) error {
 	}
 
 	return nil
+}
+
+// patchDnsAntiLeakPin keeps DNS server traffic out of the built-in
+// CN direct rules while DNS anti-leak is on (#8).
+//
+// Anti-leak writes respect-rules=true into the persist override, so
+// the core dials nameservers through the routing rules. The CN
+// direct block spliced into config.yaml sits ahead of the
+// subscription's rules, and a plain domestic nameserver (the
+// custom-DNS case, e.g. 223.5.5.5) or a preset DoH host
+// (dns.alidns.com, doh.pub) matches it — the query then goes direct
+// under a switch that claims anti-leak. Pinning each nameserver to
+// the profile's MATCH target (the "#proxy" fragment mihomo's
+// parseNameServer already understands) sends the dial to that
+// proxy/group directly, bypassing rule matching entirely, so the
+// CN block can never claim it.
+//
+// Why not GLOBAL: verified against the bundled mihomo source
+// (config.parseProxies) — the built-in GLOBAL selector's member
+// list starts with DIRECT and its default selection is empty, so
+// selectedProxy falls back to the first member, DIRECT, unless the
+// user has explicitly picked a GLOBAL node. An exception rule to
+// GLOBAL would silently stay direct for exactly the users who
+// never touched global mode: a fake fix. The MATCH target is the
+// egress the profile itself chose for everything else, which is
+// what anti-leak promises. When there is no reliable target
+// (MATCH,DIRECT / no MATCH / MATCH,GLOBAL / unknown name) nothing
+// is pinned and a warning is logged; the settings UI subtitle is
+// the place to disclose that case (reported to the coordinator,
+// strings are not this batch's file surface).
+//
+// Scope guards: only in rule mode (global/direct mode already
+// decides DNS egress as a whole), only when respect-rules is on
+// (anti-leak's preset signal; a hand-set respect-rules gets the
+// same protection), never while Tor egress is armed (its DNS
+// rewrite owns the servers then), and never for
+// proxy-server-nameserver / default-nameserver, which must stay
+// direct so node domains can resolve without the tunnel.
+// nameserver-policy servers are not pinned (their values live in
+// an ordered map this processor does not rewrite); that residue
+// is tracked with the policy-coverage audit item.
+func patchDnsAntiLeakPin(cfg *config.RawConfig, _ string) error {
+	if !cfg.DNS.Enable || !cfg.DNS.RespectRules {
+		return nil
+	}
+	if cfg.Mode.String() != "rule" {
+		return nil
+	}
+	if TorEgressArmed() {
+		return nil
+	}
+
+	target := matchRuleTarget(cfg)
+	if target == "" {
+		log.Warnln("DNS anti-leak pin skipped: no reliable MATCH proxy target, DNS servers may still match CN direct rules")
+
+		return nil
+	}
+
+	cfg.DNS.NameServer = pinNameServers(cfg.DNS.NameServer, target)
+	cfg.DNS.Fallback = pinNameServers(cfg.DNS.Fallback, target)
+
+	return nil
+}
+
+// matchRuleTarget returns the profile's MATCH rule target when it
+// names a real proxy or group other than a built-in direct/reject
+// action or GLOBAL (whose default selection is DIRECT, see
+// patchDnsAntiLeakPin). "" means no reliable proxy egress exists.
+func matchRuleTarget(cfg *config.RawConfig) string {
+	names := map[string]bool{}
+	for _, proxy := range cfg.Proxy {
+		if name, ok := proxy["name"].(string); ok {
+			names[name] = true
+		}
+	}
+	for _, group := range cfg.ProxyGroup {
+		if name, ok := group["name"].(string); ok {
+			names[name] = true
+		}
+	}
+
+	for _, rule := range cfg.Rule {
+		parts := strings.Split(rule, ",")
+		if len(parts) < 2 || strings.TrimSpace(parts[0]) != "MATCH" {
+			continue
+		}
+
+		target := strings.TrimSpace(parts[1])
+		// A target containing fragment syntax cannot survive the
+		// "#proxy" encoding parseNameServer splits on.
+		if target == "" || strings.ContainsAny(target, "&#=") {
+			return ""
+		}
+		switch strings.ToUpper(target) {
+		case "DIRECT", "REJECT", "REJECT-DROP", "COMPATIBLE", "PASS", "PASS-RULE", "GLOBAL":
+			return ""
+		}
+		if !names[target] {
+			return ""
+		}
+
+		return target
+	}
+
+	return ""
+}
+
+func pinNameServers(servers []string, target string) []string {
+	// Fragment-encode the two characters that would otherwise
+	// change meaning on the way through url.Parse in
+	// parseNameServer; it decodes them back to the exact name.
+	encoded := strings.NewReplacer("%", "%25", " ", "%20").Replace(target)
+
+	pinned := make([]string, len(servers))
+	for i, server := range servers {
+		pinned[i] = pinNameServer(server, encoded)
+	}
+
+	return pinned
+}
+
+func pinNameServer(server string, encodedTarget string) string {
+	trimmed := strings.TrimSpace(server)
+	if trimmed == "" {
+		return server
+	}
+
+	// Schemes whose dial does not go through the proxy dialer, or
+	// that already name their egress (tailscale/easytier), are
+	// left exactly as written.
+	lower := strings.ToLower(trimmed)
+	for _, scheme := range []string{"system://", "dhcp://", "rcode://", "ts://", "tailscale://", "et://", "easytier://"} {
+		if strings.HasPrefix(lower, scheme) {
+			return server
+		}
+	}
+
+	if hash := strings.Index(trimmed, "#"); hash >= 0 {
+		fragment := trimmed[hash+1:]
+
+		// A bare fragment segment is an existing proxy pin chosen
+		// by the user/profile; respect it. Parameter-only
+		// fragments (skip-cert-verify=true etc.) get the pin
+		// appended as another segment.
+		for _, segment := range strings.Split(fragment, "&") {
+			if segment != "" && !strings.Contains(segment, "=") {
+				return server
+			}
+		}
+		if fragment == "" {
+			return trimmed + encodedTarget
+		}
+
+		return trimmed + "&" + encodedTarget
+	}
+
+	return trimmed + "#" + encodedTarget
 }
 
 func patchTun(cfg *config.RawConfig, _ string) error {
