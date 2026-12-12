@@ -4,6 +4,7 @@ import com.sun.jna.Library
 import com.sun.jna.Native
 import com.sun.jna.Pointer
 import java.io.File
+import java.util.concurrent.TimeUnit
 
 /**
  * Minimal WinINet surface for the proxy-change broadcast (#34),
@@ -394,12 +395,32 @@ object SystemProxy {
         return false
     }
 
+    /**
+     * Wait up to [seconds] for a helper process (reg.exe,
+     * gsettings, networksetup) to exit 0. True only then; on
+     * timeout the process is killed and false returned, so a
+     * hung helper can never hang the calling thread forever
+     * (#82). Callers keep their old failure semantics: false
+     * stands for the non-zero exit they used to check for.
+     */
+    private fun Process.waitOrKill(seconds: Long = 5): Boolean {
+        if (!waitFor(seconds, TimeUnit.SECONDS)) {
+            destroyForcibly()
+            return false
+        }
+        return exitValue() == 0
+    }
+
     // ---- Windows (reg.exe) ----
 
     /**
      * The raw value of one Internet Settings entry, read with
-     * `reg query`; null when the entry or the read is unavailable.
-     * Output lines look like "    ProxyServer    REG_SZ    127.0.0.1:7890".
+     * `reg query`; null when the entry or the read is unavailable,
+     * "" when the entry exists but holds an empty string (#79) —
+     * the two must stay distinct, or restoring a snapshot would
+     * delete a value the user had set to empty. Output lines
+     * look like "    ProxyServer    REG_SZ    127.0.0.1:7890";
+     * an empty value leaves only name and type on the line.
      */
     private fun queryValue(name: String): String? {
         if (!isWindows) return null
@@ -408,13 +429,19 @@ object SystemProxy {
                 .redirectErrorStream(true)
                 .start()
             val output = process.inputStream.bufferedReader().readText()
-            if (process.waitFor() != 0) return@runCatching null
+            if (!process.waitOrKill()) return@runCatching null
+            // First token must equal the name exactly (#82): a
+            // prefix match could pick up a longer sibling entry.
             val line = output.lineSequence()
-                .firstOrNull { it.trimStart().startsWith(name) }
+                .firstOrNull {
+                    it.trim().split(Regex("\\s+")).firstOrNull() == name
+                }
                 ?: return@runCatching null
             val parts = line.trim().split(Regex("\\s+"))
             // Entry name, type token, then the value itself.
-            if (parts.size >= 3) parts.drop(2).joinToString(" ") else null
+            // Name and type alone means a present-but-empty
+            // value, reported as "" rather than null (#79).
+            if (parts.size >= 3) parts.drop(2).joinToString(" ") else ""
         }.getOrNull()
     }
 
@@ -422,7 +449,7 @@ object SystemProxy {
         val process = ProcessBuilder(listOf("reg") + args)
             .redirectErrorStream(true)
             .start()
-        process.waitFor() == 0
+        process.waitOrKill()
     }.getOrDefault(false)
 
     /**
@@ -666,7 +693,7 @@ object SystemProxy {
                 "gsettings", "get", "org.gnome.system.proxy", "mode",
             ).redirectErrorStream(true).start()
             process.inputStream.bufferedReader().readText()
-            process.waitFor() == 0
+            process.waitOrKill()
         }.getOrDefault(false)
         gnomeAvailable = ok
         return ok
@@ -873,7 +900,7 @@ object SystemProxy {
             ProcessBuilder("gsettings", "set", schema, key, value)
                 .redirectErrorStream(true)
                 .start()
-                .waitFor() == 0
+                .waitOrKill()
         }.getOrDefault(false)
 
     /** Raw `gsettings get` output (strings come back single-quoted). */
@@ -882,7 +909,7 @@ object SystemProxy {
             .redirectErrorStream(true)
             .start()
         val output = process.inputStream.bufferedReader().readText().trim()
-        if (process.waitFor() == 0) output else null
+        if (process.waitOrKill()) output else null
     }.getOrNull()
 
     // ---- macOS (networksetup) ----
@@ -905,7 +932,7 @@ object SystemProxy {
                 .redirectErrorStream(true)
                 .start()
             val output = process.inputStream.bufferedReader().readText()
-            if (process.waitFor() != 0) return@runCatching null
+            if (!process.waitOrKill()) return@runCatching null
             val services = output.lineSequence()
                 .map { it.trim() }
                 .filter { it.isNotEmpty() && !it.startsWith("An asterisk") }
@@ -1144,7 +1171,7 @@ object SystemProxy {
                 "networksetup", "-getautoproxyurl", service,
             ).redirectErrorStream(true).start()
             val output = process.inputStream.bufferedReader().readText()
-            if (process.waitFor() != 0) return@runCatching null
+            if (!process.waitOrKill()) return@runCatching null
             var enabled = false
             var url = ""
             for (line in output.lineSequence()) {
@@ -1169,7 +1196,7 @@ object SystemProxy {
                 .redirectErrorStream(true)
                 .start()
             val output = process.inputStream.bufferedReader().readText()
-            if (process.waitFor() != 0) return@runCatching null
+            if (!process.waitOrKill()) return@runCatching null
             var enabled = false
             var server = ""
             var port = -1
@@ -1189,6 +1216,6 @@ object SystemProxy {
         ProcessBuilder(listOf("networksetup") + args)
             .redirectErrorStream(true)
             .start()
-            .waitFor() == 0
+            .waitOrKill()
     }.getOrDefault(false)
 }

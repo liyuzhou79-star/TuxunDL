@@ -106,13 +106,29 @@ object CoreBridge {
      * back at the default removes the pointer instead. A core that
      * is already running keeps the home folder it was started with;
      * it picks the new dir up on its next start. False when the
-     * copy or the pointer write failed — [workDir] is untouched
+     * target overlaps the current dir (#115), or when the copy
+     * or the pointer write failed — [workDir] is untouched
      * then, so nothing is left half-switched.
      */
     fun changeDataDir(target: File): Boolean {
         val from = workDir
+        val fromCanonical = canonical(from)
         val to = canonical(target)
-        if (canonical(from) == to) return true
+        if (fromCanonical == to) return true
+        // #115: refuse a target inside the current data dir, or
+        // the other way round — copying a tree into itself would
+        // nest recursively until paths overflow, leaving nested
+        // garbage behind. Nothing is touched on refusal; the
+        // settings page already shows a failure note for false.
+        if (to.path.startsWith(fromCanonical.path + File.separator) ||
+            fromCanonical.path.startsWith(to.path + File.separator)
+        ) {
+            log(
+                "changeDataDir refused: $to overlaps the current " +
+                    "data dir $fromCanonical",
+            )
+            return false
+        }
         return runCatching {
             to.mkdirs()
             check(to.isDirectory) { "target is not a directory" }
