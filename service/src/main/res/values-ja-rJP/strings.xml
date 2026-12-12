@@ -46,4 +46,5 @@
     <string name="profile_fetch_proxy_not_connected">プロファイル更新のプロキシ経由取得がオンですが、プロキシが接続されていないため更新を中止しました（直接接続はしません）</string>
     <string name="profile_fetch_no_mixed_port">プロファイル更新のプロキシ経由取得がオンですが、mixed ポートが見つかりません。オーバーライド設定で mixed ポートを入力して再試行してください（直接接続はしません）</string>
     <string name="format_update_complete_private_direct">%1$s の更新が完了しました（LAN アドレスのため直接接続）</string>
+    <string name="profile_update_not_imported">このプロファイルはまだインポートされていません。先に保存してから更新してください</string>
 </resources>

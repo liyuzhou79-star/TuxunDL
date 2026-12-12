@@ -20,6 +20,8 @@ import com.tuxundl.android.service.util.importedDir
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.io.File
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 class ProfileReceiver : BroadcastReceiver() {
@@ -93,7 +95,9 @@ class ProfileReceiver : BroadcastReceiver() {
         }
 
         // #9: schedule one retry of a failed scheduled update. A
-        // one-shot RTC alarm carrying retryAttempt (1 or 2) — not
+        // one-shot RTC_WAKEUP alarm (#105: plain RTC is deferred by
+        // Doze, so a retry could land hours late) carrying
+        // retryAttempt (1 or 2) — not
         // scheduleNext, whose 15-minute floor and config.yaml-mtime
         // anchor fit neither a 5/30-minute retry nor a failure that
         // never touched config.yaml. Returns the trigger time so the
@@ -107,7 +111,7 @@ class ProfileReceiver : BroadcastReceiver() {
             val triggerAt = System.currentTimeMillis() + delay
 
             context.getSystemService<AlarmManager>()
-                ?.set(AlarmManager.RTC, triggerAt, intent)
+                ?.set(AlarmManager.RTC_WAKEUP, triggerAt, intent)
 
             return triggerAt
         }
@@ -130,7 +134,7 @@ class ProfileReceiver : BroadcastReceiver() {
             val next = System.currentTimeMillis() + imported.interval
 
             context.getSystemService<AlarmManager>()
-                ?.set(AlarmManager.RTC, next, intent)
+                ?.set(AlarmManager.RTC_WAKEUP, next, intent)
 
             return next
         }
@@ -144,20 +148,83 @@ class ProfileReceiver : BroadcastReceiver() {
                 return
 
             val current = System.currentTimeMillis()
-            val last = context.importedDir
-                .resolve(imported.uuid.toString())
-                .resolve("config.yaml")
-                .lastModified()
 
-            // file not existed
-            if (last < 0)
-                return
+            // #105: anchor at the last successful update, not at
+            // config.yaml's mtime — every load may rewrite that
+            // file (custom DNS/rules/CN-direct injection), which
+            // kept pushing the next round out. The timestamp is
+            // recorded by ProfileProcessor on each successful
+            // apply/update (the imported table has no such column).
+            // Profiles imported before this existed have no record
+            // yet: fall back to the config mtime once, guarded by
+            // exists() — lastModified() of a missing file is 0, not
+            // negative, so the old `last < 0` guard never fired and
+            // a missing config scheduled an immediate empty round.
+            val last = lastSuccessfulUpdate(context, imported.uuid)
+                ?: run {
+                    val config = context.importedDir
+                        .resolve(imported.uuid.toString())
+                        .resolve("config.yaml")
+
+                    if (!config.exists()) return
+
+                    config.lastModified().takeIf { it > 0 } ?: return
+                }
 
             val interval = (imported.interval - (current - last)).coerceAtLeast(0)
 
             context.getSystemService<AlarmManager>()
-                ?.set(AlarmManager.RTC, current + interval, intent)
+                ?.set(AlarmManager.RTC_WAKEUP, current + interval, intent)
         }
+
+        /**
+         * #105: remember when [uuid] last updated successfully, so
+         * [scheduleNext] anchors there instead of config.yaml's
+         * mtime. Written by ProfileProcessor after a successful
+         * apply/update; a sidecar file because the imported table
+         * carries no last-update column. Best-effort: a failed
+         * write only means the next round falls back to the
+         * config-mtime anchor once.
+         */
+        fun recordSuccessfulUpdate(context: Context, uuid: UUID) {
+            try {
+                val file = lastUpdateFile(context, uuid)
+                file.parentFile?.mkdirs()
+
+                val tmp = File(file.parentFile, file.name + ".tmp")
+                tmp.writeText(System.currentTimeMillis().toString())
+                if (!tmp.renameTo(file)) {
+                    file.writeText(System.currentTimeMillis().toString())
+                    tmp.delete()
+                }
+            } catch (e: Exception) {
+                Log.w("Record last update time for $uuid failed: $e")
+            }
+        }
+
+        /** #105/#112: drop the anchor record (profile deleted). */
+        fun clearSuccessfulUpdate(context: Context, uuid: UUID) {
+            try {
+                lastUpdateFile(context, uuid).delete()
+            } catch (e: Exception) {
+                Log.w("Clear last update time for $uuid failed: $e")
+            }
+        }
+
+        private fun lastSuccessfulUpdate(context: Context, uuid: UUID): Long? {
+            val file = lastUpdateFile(context, uuid)
+
+            if (!file.exists()) return null
+
+            return try {
+                file.readText().trim().toLongOrNull()?.takeIf { it > 0 }
+            } catch (e: Exception) {
+                null
+            }
+        }
+
+        private fun lastUpdateFile(context: Context, uuid: UUID): File =
+            context.filesDir.resolve("profile-last-update").resolve(uuid.toString())
 
         private suspend fun reset() = lock.withLock {
             initialized = false

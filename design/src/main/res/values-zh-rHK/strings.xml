@@ -325,4 +325,7 @@
     <string name="tun_stack_system">系統堆疊</string>
     <string name="whitelist">白名單</string>
     <string name="script_mode">腳本模式</string>
+    <string name="toast_update_all_partial">全部更新中斷：已發出 %1$d 個，未發出 %2$d 個</string>
+    <string name="toast_active_profile_deleted_switched">已刪除目前使用的訂閱，已自動切換到其他訂閱</string>
+    <string name="toast_active_profile_deleted_none">已刪除目前使用的訂閱，現在沒有選取任何訂閱</string>
 </resources>
