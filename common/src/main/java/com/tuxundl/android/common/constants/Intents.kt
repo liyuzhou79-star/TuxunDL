@@ -31,6 +31,10 @@ object Intents {
         "$packageName.intent.action.KILL_SWITCH_RECOVER"
     val ACTION_KILL_SWITCH_CHANGED =
         "$packageName.intent.action.KILL_SWITCH_CHANGED"
+    val ACTION_LANGUAGE_CHANGED =
+        "$packageName.intent.action.LANGUAGE_CHANGED"
+
+    const val EXTRA_LANGUAGE = "language"
 
     const val EXTRA_STOP_REASON = "stop_reason"
     const val EXTRA_UUID = "uuid"

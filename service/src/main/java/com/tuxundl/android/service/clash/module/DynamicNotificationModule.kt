@@ -2,6 +2,7 @@ package com.tuxundl.android.service.clash.module
 
 import android.app.PendingIntent
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
@@ -13,9 +14,11 @@ import com.tuxundl.android.common.constants.Components
 import com.tuxundl.android.common.constants.Intents
 import com.tuxundl.android.common.log.Log
 import com.tuxundl.android.common.util.ticker
+import com.tuxundl.android.common.util.withAppLanguage
 import com.tuxundl.android.core.Clash
 import com.tuxundl.android.core.util.trafficDownload
 import com.tuxundl.android.core.util.trafficUpload
+import com.tuxundl.android.service.KillSwitchNotification
 import com.tuxundl.android.service.R
 import com.tuxundl.android.service.StatusProvider
 import com.tuxundl.android.service.store.ServiceStore
@@ -27,18 +30,24 @@ import java.util.concurrent.TimeUnit
 class DynamicNotificationModule(service: Service) : Module<Unit>(service) {
     private val store = ServiceStore(service)
 
+    // #100: strings are read through this context, re-wrapped in the
+    // new language when SettingsActivity broadcasts a switch; the
+    // service context itself still carries the language from
+    // process start, so reposting through it would stay stale.
+    private var langContext: Context = service
+
     /** Hide-details switch (1.7.21): re-read on every render. */
     private val hideDetails: Boolean
         get() = store.privacyHideNotification
 
     private fun runningTitle(): String =
         if (hideDetails) {
-            service.getString(R.string.privacy_notification_connected)
+            langContext.getString(R.string.privacy_notification_connected)
         } else {
-            service.getString(
+            langContext.getString(
                 R.string.notification_title_running,
                 StatusProvider.currentProfile
-                    ?: service.getString(R.string.notification_no_profile)
+                    ?: langContext.getString(R.string.notification_no_profile)
             )
         }
 
@@ -125,11 +134,11 @@ class DynamicNotificationModule(service: Service) : Module<Unit>(service) {
             val downloaded = total.trafficDownload()
 
             val title = runningTitle()
-            val text = service.getString(
+            val text = langContext.getString(
                 R.string.notification_traffic_now,
                 "$uploading/s", "$downloading/s"
             )
-            val subText = service.getString(
+            val subText = langContext.getString(
                 R.string.notification_traffic_total,
                 uploaded, downloaded
             )
@@ -170,6 +179,10 @@ class DynamicNotificationModule(service: Service) : Module<Unit>(service) {
             addAction(Intents.ACTION_PRIVACY_NOTIFICATION_CHANGED)
         }
 
+        val languageChanged = receiveBroadcast(capacity = Channel.CONFLATED) {
+            addAction(Intents.ACTION_LANGUAGE_CHANGED)
+        }
+
         // #37: 3 s is plenty for a traffic readout; 1 s meant two
         // JNI reads plus a repost every second while the screen is on.
         val ticker = ticker(TimeUnit.SECONDS.toMillis(3))
@@ -191,6 +204,25 @@ class DynamicNotificationModule(service: Service) : Module<Unit>(service) {
                 }
                 privacyChanged.onReceive {
                     renderPrivacyState()
+                }
+                languageChanged.onReceive {
+                    // #100: re-wrap in the new language and repost
+                    // at once; a failure here must not kill the
+                    // module (the next tick retries in the old
+                    // language rather than freezing the bar).
+                    runCatching {
+                        val tag =
+                            it.getStringExtra(Intents.EXTRA_LANGUAGE) ?: ""
+                        langContext = service.withAppLanguage(tag)
+                        lastRendered = null
+                        if (store.killSwitchBlackhole) {
+                            KillSwitchNotification.repost(service, tag)
+                        } else {
+                            renderPrivacyState()
+                        }
+                    }.onFailure { e ->
+                        Log.w("Language refresh failed: $e", e)
+                    }
                 }
                 if (shouldUpdate) {
                     ticker.onReceive {

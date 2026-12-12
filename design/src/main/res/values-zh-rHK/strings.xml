@@ -324,4 +324,5 @@
     <string name="tun_stack_mode">堆疊模式</string>
     <string name="tun_stack_system">系統堆疊</string>
     <string name="whitelist">白名單</string>
+    <string name="script_mode">腳本模式</string>
 </resources>

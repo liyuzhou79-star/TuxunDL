@@ -326,4 +326,5 @@
     <string name="shortcut_stop_long">プロキシを停止</string>
     <string name="tor_mode">オニオンルーティング</string>
     <string name="tor_mode_menu">オニオンルーティング（Tor）</string>
+    <string name="script_mode">スクリプトモード</string>
 </resources>

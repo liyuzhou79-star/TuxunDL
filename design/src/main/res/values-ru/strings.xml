@@ -390,4 +390,5 @@
     <string name="sniff_quic_override_destination">Переопределить назначение перехвата QUIC</string>
     <string name="tor_mode">Луковая маршрутизация</string>
     <string name="tor_mode_menu">Луковая маршрутизация (Tor)</string>
+    <string name="script_mode">Режим скриптов</string>
 </resources>

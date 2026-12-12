@@ -381,7 +381,7 @@
     <string name="privacy_log_retention_off">Off</string>
     <string name="privacy_log_retention_days">Keep %1$d days</string>
     <string name="privacy_clipboard_clear">Clear clipboard automatically</string>
-    <string name="privacy_clipboard_clear_summary">Content copied in this app is cleared from the clipboard after 60 seconds.</string>
+    <string name="privacy_clipboard_clear_summary">Content copied in this app is cleared after 60 seconds, as long as the clipboard still holds that same content. If the app is in the background and cannot read the clipboard, or its process ends within those 60 seconds, nothing is cleared — so content you copied afterwards is never deleted by mistake.</string>
     <string name="privacy_clipboard_copied">Copied — clears automatically in 60 seconds</string>
     <string name="privacy_no_traffic_history">Don\'t record traffic history</string>
     <string name="privacy_no_traffic_history_summary">Traffic statistics are not saved; the traffic chart only shows the current session.</string>
@@ -764,4 +764,16 @@
     <string name="tor_log_handshake_failed">The encryption handshake failed; the bridge may be wrong or the connection is being interfered with</string>
     <string name="tor_log_warning_generic">⚠ There is a warning; Tor is still trying (see the raw log for details)</string>
     <string name="tor_log_error_generic">⛔ There is an error (see the raw log for details)</string>
+    <string name="operation_failed">Operation failed: %1$s</string>
+    <string name="logcat_service_unavailable">Could not connect to the log service. Please try again.</string>
+    <string name="ipv6_toggle_failed">Couldn\'t save the IPv6 switch; it was restored to its previous state</string>
+    <string name="geofile_import_too_large">Import failed: the file is larger than the 512 MB limit. The original file was not changed.</string>
+    <string name="access_control_restart_timeout">The proxy did not stop within 10 seconds, so this page closed anyway. Your app-control changes will take effect on the next connection.</string>
+    <string name="vpn_permission_required_restart">VPN permission is needed to reconnect, so the proxy was not restarted automatically.</string>
+    <string name="delete_file_confirm_title">Delete \"%1$s\"?</string>
+    <string name="delete_log_confirm_title">Delete log \"%1$s\"?</string>
+    <string name="delete_log_confirm_title_generic">Delete this log?</string>
+    <string name="delete_confirm_body">This cannot be undone.</string>
+    <string name="backup_import_too_large">The backup file exceeds the %1$d MB limit. Import cancelled.</string>
+    <string name="fetch_private_direct_note">" (LAN address, connected directly)"</string>
 </resources>
