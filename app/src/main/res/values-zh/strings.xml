@@ -507,4 +507,43 @@
     <string name="cn_direct_not_effective">国内直连未生效：%1$s</string>
     <string name="rule_invalid_input">规则无效：%1$s</string>
     <string name="rule_invalid_input_index">第 %1$d 条规则无效：%2$s</string>
+    <string name="tor_bootstrapped_verifying">Tor 已连通，正在验证出口…</string>
+    <string name="tor_connected_via_verifying">Tor 已连通（经 %1$s），正在验证出口…</string>
+    <string name="tor_bootstrapped_not_active">Tor 已连通，但全机流量还没有切到 Tor</string>
+    <string name="tor_not_connected_failed">这次没连上</string>
+    <string name="tor_exit_confirmed">出口已确认经 Tor，出口 IP = %1$s</string>
+    <string name="tor_exit_not_confirmed">出口未确认经 Tor（IsTor = false），全机流量没有切到 Tor</string>
+    <string name="tor_exit_test_failed">出口测试失败：%1$s</string>
+    <string name="tor_exit_testing">正在测试出口…</string>
+    <string name="tor_exit_location_unknown">已连接，出口位置未知</string>
+    <string name="tor_transport_failed">传输代理没起来（%1$s），已中止本次连接，换个模式或网桥再试试</string>
+    <string name="tor_restarting_new_settings">正在按新设置重启 Tor…</string>
+    <string name="tor_stopping">正在停止 Tor…</string>
+    <string name="tor_interrupted_recheck">Tor 出口已被切回原来的出口（标记或进程状态不一致），全机流量不再经 Tor</string>
+    <string name="hide_icon_summary_custom">已设置自定义恢复码，在拨号盘输入 *#*#恢复码#*#* 打开应用</string>
+    <string name="hide_icon_summary_default">使用默认恢复码，在拨号盘输入 *#*#恢复码#*#* 打开应用</string>
+    <string name="privacy_clear_auto_backups">自动备份（含订阅链接）</string>
+    <string name="privacy_clear_webview">内置浏览器数据（Cookie、缓存与存储）</string>
+    <string name="privacy_clear_widget_cache">小部件缓存（节点名与速率）</string>
+    <string name="privacy_clear_tor_cache">Tor 缓存（不含网桥配置）</string>
+    <string name="privacy_credential_storage_note">Age 密钥已加密存储；订阅链接与节点配置（config.yaml）仍以明文保存在应用私有目录中，手机被 root 或私有目录被拷出时仍可能泄露。</string>
+    <string name="backup_preview_title">导入备份预览</string>
+    <string name="backup_preview_profiles">订阅（%1$d 个）</string>
+    <string name="backup_preview_no_profiles">备份中没有订阅</string>
+    <string name="backup_preview_active_suffix">（备份中的当前订阅）</string>
+    <string name="backup_preview_overwrite_title">将覆盖以下内容</string>
+    <string name="backup_preview_dns">自定义 DNS</string>
+    <string name="backup_preview_rules">自定义规则（%1$d 个文件）</string>
+    <string name="backup_preview_service">网络与分应用设置</string>
+    <string name="backup_preview_favorites">收藏节点（%1$d 个）</string>
+    <string name="backup_preview_prefs">界面偏好设置</string>
+    <string name="backup_preview_privacy">隐私设置</string>
+    <string name="backup_preview_switch_active">切换到备份中的当前订阅</string>
+    <string name="backup_preview_confirm">导入</string>
+    <string name="backup_result_privacy_yes">隐私设置：已还原（恢复码与应用锁不在备份中）。</string>
+    <string name="backup_result_privacy_no">隐私设置：备份中没有，未改动。</string>
+    <string name="backup_result_private_direct">局域网订阅已直连：%1$d 个。</string>
+    <string name="age_key_unreadable">Age 密钥暂时读不到（加密存储不可用），密钥字段已锁定，本次保存不会改动已存的密钥。</string>
+    <string name="test_all_some_groups_failed">%1$d 个组测速超时或失败，已跳过</string>
+    <string name="proxy_delay_stale">旧</string>
 </resources>
