@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -39,10 +40,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.tuxundl.android.BuildConfig
 import com.tuxundl.android.R
 import com.tuxundl.android.design.SettingsDesign
+import com.tuxundl.android.design.store.UiStore
 import com.tuxundl.android.util.UpdateCheckCenter
 import com.tuxundl.android.util.UpdateCheckResult
 import com.tuxundl.android.util.UpdateInfo
@@ -114,6 +117,9 @@ class SettingsUiState {
     /** Hide the launcher icon (mirrors UiStore, privacy section 1.5.0). */
     var hideAppIcon by mutableStateOf(false)
 
+    /** Custom dialer recovery code; empty = default (1.7.20). */
+    var hideIconRecoveryCode by mutableStateOf("")
+
     /** Hide the app from the recents list (mirrors UiStore, 1.5.0). */
     var hideFromRecents by mutableStateOf(false)
 
@@ -170,6 +176,7 @@ fun SettingsScreen(
     onHapticsCustomChange: (Int) -> Unit,
     onLanguageChange: (String) -> Unit,
     onHideAppIconChange: (Boolean) -> Unit,
+    onHideIconRecoveryCodeChange: (String) -> Unit,
     onHideFromRecentsChange: (Boolean) -> Unit,
     onAllowLanChange: (Boolean) -> Unit,
     onIpv6Change: (Boolean) -> Unit,
@@ -183,6 +190,7 @@ fun SettingsScreen(
     var showHapticsDialog by remember { mutableStateOf(false) }
     var showAppLockSetup by remember { mutableStateOf(false) }
     var showHideIconConfirm by remember { mutableStateOf(false) }
+    var showRecoveryCodeEditor by remember { mutableStateOf(false) }
     val screenContext = LocalContext.current
     val screenScope = rememberCoroutineScope()
 
@@ -260,7 +268,12 @@ fun SettingsScreen(
             SettingsSwitchCard(
                 icon = DesignR.drawable.ic_baseline_hide,
                 title = stringResource(DesignR.string.hide_app_icon_title),
-                summary = stringResource(DesignR.string.hide_app_icon_desc),
+                summary = stringResource(
+                    R.string.hide_icon_summary,
+                    state.hideIconRecoveryCode.ifEmpty {
+                        UiStore.DEFAULT_RECOVERY_CODE
+                    },
+                ),
                 checked = state.hideAppIcon,
                 onCheckedChange = { hide ->
                     // Hiding is the one switch that can lock the user
@@ -273,6 +286,25 @@ fun SettingsScreen(
                         onHideAppIconChange(false)
                     }
                 },
+            )
+            SettingsEntryCard(
+                icon = DesignR.drawable.ic_baseline_restore,
+                title = stringResource(R.string.recovery_code_title),
+                summary = stringResource(R.string.recovery_code_summary),
+                trailing = {
+                    Text(
+                        text = stringResource(
+                            if (state.hideIconRecoveryCode.isEmpty()) {
+                                R.string.recovery_code_default
+                            } else {
+                                R.string.recovery_code_custom
+                            },
+                        ),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                },
+                onClick = { showRecoveryCodeEditor = true },
             )
             SettingsSwitchCard(
                 icon = DesignR.drawable.ic_baseline_stack,
@@ -597,7 +629,16 @@ fun SettingsScreen(
         AlertDialog(
             onDismissRequest = { showHideIconConfirm = false },
             title = { Text(text = stringResource(R.string.hide_icon_confirm_title)) },
-            text = { Text(text = stringResource(R.string.hide_icon_confirm_body)) },
+            text = {
+                Text(
+                    text = stringResource(
+                        R.string.hide_icon_confirm_body,
+                        state.hideIconRecoveryCode.ifEmpty {
+                            UiStore.DEFAULT_RECOVERY_CODE
+                        },
+                    ),
+                )
+            },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -610,6 +651,81 @@ fun SettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showHideIconConfirm = false }) {
+                    Text(text = stringResource(DesignR.string.cancel))
+                }
+            },
+        )
+    }
+
+    if (showRecoveryCodeEditor) {
+        var codeInput by remember {
+            mutableStateOf(state.hideIconRecoveryCode)
+        }
+        var codeError by remember { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { showRecoveryCodeEditor = false },
+            title = {
+                Text(text = stringResource(R.string.recovery_code_edit_title))
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = stringResource(R.string.recovery_code_edit_hint),
+                    )
+                    OutlinedTextField(
+                        value = codeInput,
+                        onValueChange = { input ->
+                            codeInput = input.filter { it.isDigit() }.take(10)
+                            codeError = false
+                        },
+                        singleLine = true,
+                        isError = codeError,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Number,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (codeError) {
+                        Text(
+                            text = stringResource(
+                                R.string.recovery_code_edit_error,
+                            ),
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    if (state.hideIconRecoveryCode.isNotEmpty()) {
+                        TextButton(
+                            onClick = {
+                                showRecoveryCodeEditor = false
+                                onHideIconRecoveryCodeChange("")
+                            },
+                        ) {
+                            Text(
+                                text = stringResource(
+                                    R.string.recovery_code_reset_default,
+                                ),
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (codeInput.length in 4..10) {
+                            showRecoveryCodeEditor = false
+                            onHideIconRecoveryCodeChange(codeInput)
+                        } else {
+                            codeError = true
+                        }
+                    },
+                ) {
+                    Text(text = stringResource(R.string.save))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRecoveryCodeEditor = false }) {
                     Text(text = stringResource(DesignR.string.cancel))
                 }
             },

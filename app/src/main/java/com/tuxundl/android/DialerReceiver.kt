@@ -14,8 +14,12 @@ import com.tuxundl.android.design.store.UiStore.Companion.mainActivityAlias
 import com.tuxundl.android.service.R as ServiceR
 
 /**
- * Dialer recovery code (*#*#8898635#*#*): the way back in after the
- * launcher icon was hidden from Settings.
+ * Dialer recovery code (*#*#<code>#*#*): the way back in after the
+ * launcher icon was hidden from Settings. The code is user-chosen
+ * (4-10 digits, Settings -> Privacy -> Recovery code); until one is
+ * set, the default 8898635 (TuxunDL in T9) applies, and setting a
+ * custom code retires the default. The manifest filter therefore
+ * takes every secret code and the comparison happens here.
  *
  * The old version only called startActivity from here. Since
  * Android 10 the system silently drops activity starts from the
@@ -34,6 +38,10 @@ import com.tuxundl.android.service.R as ServiceR
  */
 class DialerReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        // Every secret code lands here now; only ours counts. The
+        // code rides in the data URI host: android_secret_code://<code>.
+        if (intent.data?.host != UiStore(context).effectiveRecoveryCode) return
+
         restoreLauncherIcon(context)
         notifyRecovery(context)
 
