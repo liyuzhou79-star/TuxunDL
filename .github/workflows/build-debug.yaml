@@ -84,6 +84,7 @@ jobs:
           path: |
             app/build/reports/lint-results-alphaDebug.html
             app/build/reports/lint-results-alphaDebug.txt
+            app/lint-baseline.xml
           if-no-files-found: ignore
 
       # Minified release variant, explicitly debug-signed via
