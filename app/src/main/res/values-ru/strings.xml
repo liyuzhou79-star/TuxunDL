@@ -823,4 +823,15 @@
     <string name="a11y_clear_search">Очистить поиск</string>
     <string name="a11y_reset_to_auto">Вернуть авто</string>
     <string name="no_browser_available">На этом устройстве нет браузера</string>
+    <string name="a11y_tap_to_cancel">Нажмите, чтобы отменить</string>
+    <string name="proxy_delay_tier_fast">быстро</string>
+    <string name="proxy_delay_tier_good">хорошо</string>
+    <string name="proxy_delay_tier_fair">умеренно</string>
+    <string name="proxy_delay_tier_slow">медленно</string>
+    <string name="proxy_delay_a11y">Задержка %1$d миллисекунд, %2$s</string>
+    <string name="providers_loading">Загрузка провайдеров…</string>
+    <string name="providers_empty_title">Нет провайдеров</string>
+    <string name="providers_empty_body">В текущей конфигурации нет провайдеров для обновления. Провайдеры из подписки или профиля появятся здесь.</string>
+    <string name="providers_update_none">Нет провайдеров для обновления</string>
+    <string name="providers_updating">Обновление провайдеров: %1$d…</string>
 </resources>

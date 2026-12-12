@@ -823,4 +823,15 @@
     <string name="a11y_clear_search">검색 지우기</string>
     <string name="a11y_reset_to_auto">자동으로 재설정</string>
     <string name="no_browser_available">이 기기에 브라우저 앱이 없습니다</string>
+    <string name="a11y_tap_to_cancel">탭하여 취소</string>
+    <string name="proxy_delay_tier_fast">빠름</string>
+    <string name="proxy_delay_tier_good">양호</string>
+    <string name="proxy_delay_tier_fair">느린 편</string>
+    <string name="proxy_delay_tier_slow">느림</string>
+    <string name="proxy_delay_a11y">지연 %1$d밀리초, %2$s</string>
+    <string name="providers_loading">제공자를 불러오는 중…</string>
+    <string name="providers_empty_title">제공자가 없습니다</string>
+    <string name="providers_empty_body">현재 구성에는 업데이트할 제공자가 없습니다. 구독이나 프로필의 제공자가 여기에 표시됩니다.</string>
+    <string name="providers_update_none">업데이트할 제공자가 없습니다</string>
+    <string name="providers_updating">제공자 %1$d개 업데이트 중…</string>
 </resources>

@@ -60,6 +60,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.tuxundl.android.R
 import com.tuxundl.android.core.model.Proxy
@@ -1018,9 +1020,11 @@ private fun ProxyRow(
  *
  * Display states, in priority order:
  * - testing: a breathing dot + "Testing…" (never a stale number);
- * - a real delay (1..65534): "X ms", coloured by tier — the same
- *   tiers as the desktop node list (1.3.6): green up to 200 ms,
- *   yellow 201–400 ms, orange 401–600 ms, red beyond 600 ms.
+ * - a real delay (1..65534): "X ms · tier", coloured by tier —
+ *   the same tiers as the desktop node list (1.3.6): green up to
+ *   200 ms, yellow 201–400 ms, orange 401–600 ms, red beyond
+ *   600 ms (#132: the tier is also written out, so the tier never
+ *   rests on colour alone).
  *   A delay measured over 60 s ago (#48) is greyed and marked
  *   stale instead of posing as current; unknown timestamps
  *   (delayAtMillis = 0) keep the tier colour;
@@ -1035,12 +1039,28 @@ private fun DelayCell(
     tested: Boolean,
     onTestClick: () -> Unit,
 ) {
+    // Tier thresholds and hues are the user's fixed scale (#132):
+    // green <=200, yellow 201-400, orange 401-600, red >600. The
+    // fix only adds the written tier label + spoken description.
     val delayColor = when {
         proxy.delay <= 200 -> Color(0xFF22C55E)
         proxy.delay <= 400 -> Color(0xFFEAB308)
         proxy.delay <= 600 -> Color(0xFFF97316)
         else -> Color(0xFFEF4444)
     }
+    val delayTier = stringResource(
+        when {
+            proxy.delay <= 200 -> R.string.proxy_delay_tier_fast
+            proxy.delay <= 400 -> R.string.proxy_delay_tier_good
+            proxy.delay <= 600 -> R.string.proxy_delay_tier_fair
+            else -> R.string.proxy_delay_tier_slow
+        },
+    )
+    val delayDescription = stringResource(
+        R.string.proxy_delay_a11y,
+        proxy.delay,
+        delayTier,
+    )
     // #48: stale = measured more than 60 s ago. 0 means the
     // timestamp is unknown, which must not grey a fresh delay.
     val delayStale = proxy.delayAtMillis > 0 &&
@@ -1075,10 +1095,13 @@ private fun DelayCell(
             proxy.delay in 1..65534 -> {
                 Text(
                     text = if (delayStale) {
-                        "${proxy.delay} ms · " +
+                        "${proxy.delay} ms · $delayTier · " +
                             stringResource(R.string.proxy_delay_stale)
                     } else {
-                        "${proxy.delay} ms"
+                        "${proxy.delay} ms · $delayTier"
+                    },
+                    modifier = Modifier.semantics {
+                        contentDescription = delayDescription
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = if (delayStale) {

@@ -88,6 +88,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
@@ -126,6 +127,8 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -153,8 +156,11 @@ import com.tuxundl.android.util.ProxyScheduler
 import com.tuxundl.android.util.Haptics
 import com.tuxundl.android.util.HourTrafficBucket
 import com.tuxundl.android.util.SavedConnection
+import com.tuxundl.android.util.UpdateCheckCenter
 import com.tuxundl.android.util.UpdateInfo
 import com.tuxundl.android.util.countryFlagEmoji
+import java.text.DateFormat
+import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -400,6 +406,8 @@ fun MainScreen(
 
             UpdateCard(state = state, onRequest = onRequest)
 
+            LastUpdateCheckLine()
+
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -622,6 +630,36 @@ private fun UpdateCard(
             }
         }
     }
+}
+
+/**
+ * #108: one quiet line under the update card naming when the last
+ * update check finished, so the 6-hour automatic-check replay
+ * window never looks like a fresh verdict. Reads the shared
+ * [UpdateCheckCenter] snapshot (hydrated from its persisted
+ * checkedAtMillis by MainActivity's peek); no record = no line.
+ */
+@Composable
+private fun LastUpdateCheckLine() {
+    val snapshot by UpdateCheckCenter.state.collectAsState()
+    val checkedAt = snapshot.checkedAtMillis
+    if (checkedAt <= 0L) return
+
+    val formatted = remember(checkedAt) {
+        DateFormat.getDateTimeInstance(
+            DateFormat.SHORT,
+            DateFormat.SHORT,
+            Locale.getDefault(),
+        ).format(Date(checkedAt))
+    }
+    Text(
+        text = stringResource(R.string.update_last_checked, formatted),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp),
+    )
 }
 
 /**
@@ -948,6 +986,9 @@ private fun PowerCircle(
     // group or jump to the node page without leaving home. A long
     // press only opens the menu — it never toggles the tunnel.
     var menuOpen by remember { mutableStateOf(false) }
+    // #135: last tap-to-cancel instant, debouncing repeat taps so
+    // a double-tap cannot send the stop broadcast twice.
+    var lastCancelAt by remember { mutableStateOf(0L) }
     val powerContext = LocalContext.current
     val powerUiStore = remember { UiStore(powerContext) }
 
@@ -1006,6 +1047,23 @@ private fun PowerCircle(
                     break
                 }
                 delay(150)
+            }
+        }
+    }
+
+    // #135: a cancel tapped while Connecting lands in Stopping,
+    // but the running flag may never flip (the service was stopped
+    // before it ever reported running), so nothing would move the
+    // phase on. Give Stopping the same 4 s ceiling: still not
+    // running by then means stopped. When stopping from Connected
+    // the captured running flag is true and this never fires; if
+    // the service does come up after a cancel, the running effect
+    // above moves the phase to Connected and cancels this wait.
+    LaunchedEffect(phase) {
+        if (phase == PowerPhase.Stopping && !running) {
+            delay(4000)
+            if (phase == PowerPhase.Stopping) {
+                phase = PowerPhase.Stopped
             }
         }
     }
@@ -1297,6 +1355,14 @@ private fun PowerCircle(
         label = "circleContentColor",
     )
     val powerInteraction = remember { MutableInteractionSource() }
+    // #135: TalkBack name for the disc while a tap cancels.
+    val powerCancelDescription = stringResource(
+        if (phase == PowerPhase.Stopping) {
+            R.string.power_stopping
+        } else {
+            R.string.power_connecting
+        },
+    ) + ", " + stringResource(R.string.a11y_tap_to_cancel)
 
     Box(
         modifier = Modifier
@@ -1405,10 +1471,20 @@ private fun PowerCircle(
                     pressedScale = 0.95f,
                     spec = tuxunPowerPressSpec(style),
                 )
+                .then(
+                    if (phase == PowerPhase.Connecting ||
+                        phase == PowerPhase.Stopping
+                    ) {
+                        Modifier.semantics {
+                            contentDescription = powerCancelDescription
+                        }
+                    } else {
+                        Modifier
+                    },
+                )
                 .combinedClickable(
                     interactionSource = powerInteraction,
                     indication = null,
-                    enabled = phase == PowerPhase.Stopped || phase == PowerPhase.Connected,
                     onClick = {
                         when (phase) {
                             PowerPhase.Stopped -> {
@@ -1419,7 +1495,26 @@ private fun PowerCircle(
                                 phase = PowerPhase.Stopping
                                 onRequest(MainDesign.Request.ToggleStatus)
                             }
-                            else -> Unit
+                            // #135: tap while Connecting/Stopping
+                            // cancels. This must NOT go through
+                            // ToggleStatus — MainActivity toggles
+                            // on the running flag, which is still
+                            // false while connecting, so it would
+                            // start the service again. Send the
+                            // existing stop broadcast directly
+                            // (the same path the kill-switch
+                            // banner's disconnect uses), debounced
+                            // against repeat taps.
+                            PowerPhase.Connecting,
+                            PowerPhase.Stopping,
+                            -> {
+                                val now = SystemClock.elapsedRealtime()
+                                if (now - lastCancelAt >= 800L) {
+                                    lastCancelAt = now
+                                    phase = PowerPhase.Stopping
+                                    powerContext.stopClashService()
+                                }
+                            }
                         }
                     },
                     onLongClick = {

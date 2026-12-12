@@ -36,6 +36,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
@@ -606,7 +607,8 @@ private fun ColorPicker(
     }
 }
 
-/** A labelled slider whose track is a colour gradient (thumb stays white). */
+/** A labelled slider whose track is a colour gradient. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun GradientSlider(
     label: String,
@@ -640,8 +642,25 @@ private fun GradientSlider(
                 onValueChange = onValueChange,
                 onValueChangeFinished = onValueChangeFinished,
                 valueRange = valueRange,
+                // #131: the thumb used to be plain white and vanished
+                // on the light end of the gradient (and on light
+                // themes). Keep the white disc, but ring it with the
+                // theme colour so it stays findable at both ends.
+                thumb = {
+                    Box(
+                        modifier = Modifier
+                            .size(20.dp)
+                            .shadow(elevation = 2.dp, shape = CircleShape)
+                            .background(Color.White, CircleShape)
+                            .border(
+                                width = 2.dp,
+                                color = MaterialTheme.colorScheme.primary,
+                                shape = CircleShape,
+                            ),
+                    )
+                },
                 colors = SliderDefaults.colors(
-                    thumbColor = Color.White,
+                    thumbColor = MaterialTheme.colorScheme.primary,
                     activeTrackColor = Color.Transparent,
                     inactiveTrackColor = Color.Transparent,
                     activeTickColor = Color.Transparent,

@@ -9,7 +9,10 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -52,6 +55,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
@@ -878,18 +882,28 @@ fun TuxunSegmentedRow(
         14.sp
     }
 
+    // #158: the touch target is 48dp tall while the visible track
+    // stays the 40dp pill it has always been — the extra 4dp above
+    // and below is invisible tap area, so the look does not move.
     Box(
         modifier = modifier
-            .height(40.dp)
-            .clip(RoundedCornerShape(20.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant)
-            .border(
-                width = 1.dp,
-                color = MaterialTheme.colorScheme.outlineVariant,
-                shape = RoundedCornerShape(20.dp),
-            )
+            .height(48.dp)
             .onSizeChanged { rowWidth = it.width },
+        contentAlignment = Alignment.Center,
     ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(40.dp)
+                .clip(RoundedCornerShape(20.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .border(
+                    width = 1.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant,
+                    shape = RoundedCornerShape(20.dp),
+                ),
+        )
+
         if (selectedIndex >= 0 && segmentWidth > 0) {
             // The selected pill is a solid theme-colour chip with a
             // soft shadow (1.5.0): the old secondaryContainer fill
@@ -897,9 +911,10 @@ fun TuxunSegmentedRow(
             // palettes, so the current choice was easy to miss.
             Box(
                 modifier = Modifier
+                    .align(Alignment.CenterStart)
                     .offset { IntOffset((indicatorFraction * segmentWidth).roundToInt(), 0) }
                     .width(with(LocalDensity.current) { segmentWidth.toDp() })
-                    .fillMaxHeight()
+                    .height(40.dp)
                     .padding(3.dp)
                     .shadow(
                         elevation = 3.dp,
@@ -911,9 +926,16 @@ fun TuxunSegmentedRow(
             )
         }
 
-        Row(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .selectableGroup(),
+        ) {
             options.forEachIndexed { index, label ->
                 val selected = index == selectedIndex
+                val segmentInteraction = remember {
+                    MutableInteractionSource()
+                }
                 val textColor by animateColorAsState(
                     targetValue = if (selected) {
                         MaterialTheme.colorScheme.onPrimary
@@ -933,12 +955,29 @@ fun TuxunSegmentedRow(
                         // focus sits on this segment (TV Beta);
                         // never appears under touch input.
                         .tvFocusBorder(RoundedCornerShape(20.dp))
-                        .clickable {
-                            if (index != selectedIndex) {
-                                Haptics.buzz(context, uiStore, Haptics.Kind.Tap)
-                            }
-                            onSelect(index)
-                        },
+                        // #158: real tab semantics — TalkBack reads
+                        // the label (merged from the Text below) and
+                        // whether this segment is the selected one.
+                        // No ripple indication: the sliding pill is
+                        // the press feedback, as before, and a ripple
+                        // would paint outside the 40dp track.
+                        .semantics(mergeDescendants = true) {}
+                        .selectable(
+                            selected = selected,
+                            role = Role.Tab,
+                            indication = null,
+                            interactionSource = segmentInteraction,
+                            onClick = {
+                                if (index != selectedIndex) {
+                                    Haptics.buzz(
+                                        context,
+                                        uiStore,
+                                        Haptics.Kind.Tap,
+                                    )
+                                }
+                                onSelect(index)
+                            },
+                        ),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
