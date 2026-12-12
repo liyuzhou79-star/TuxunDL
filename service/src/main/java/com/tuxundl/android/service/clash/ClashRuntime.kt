@@ -19,6 +19,8 @@ interface ClashRuntime {
     fun requestGc()
 }
 
+private const val MODULE_JOIN_TIMEOUT_MS = 5_000L
+
 fun CoroutineScope.clashRuntime(block: suspend ClashRuntimeScope.() -> Unit): ClashRuntime {
     return object : ClashRuntime {
         override fun launch() {
@@ -26,9 +28,9 @@ fun CoroutineScope.clashRuntime(block: suspend ClashRuntimeScope.() -> Unit): Cl
                 globalLock.withLock {
                     Log.d("ClashRuntime: initialize")
 
-                    try {
-                        val modules = mutableListOf<Module<*>>()
+                    val moduleJobs = mutableListOf<Job>()
 
+                    try {
                         Clash.reset()
                         Clash.clearOverride(Clash.OverrideSlot.Session)
 
@@ -63,9 +65,7 @@ fun CoroutineScope.clashRuntime(block: suspend ClashRuntimeScope.() -> Unit): Cl
 
                         val scope = object : ClashRuntimeScope {
                             override fun <E, T : Module<E>> install(module: T): T {
-                                moduleScope.launch {
-                                    modules.add(module)
-
+                                moduleJobs += moduleScope.launch {
                                     module.execute()
                                 }
 
@@ -74,10 +74,33 @@ fun CoroutineScope.clashRuntime(block: suspend ClashRuntimeScope.() -> Unit): Cl
                         }
 
                         scope.block()
-
-                        cancel()
                     } finally {
                         withContext(NonCancellable) {
+                            // Join every module before reset and
+                            // before globalLock is released (#2).
+                            // Cancelling alone let module finally
+                            // blocks (TunModule.requestStop,
+                            // NetworkObserveModule clearing system
+                            // DNS, SuspendModule unsuspending) land
+                            // after the next round had already
+                            // attached its TUN and received DNS,
+                            // tearing the new connection down. The
+                            // timeout only guards a module stuck in
+                            // a blocking native call; it is logged,
+                            // never silent.
+                            moduleJobs.forEach { it.cancel() }
+
+                            val joined = withTimeoutOrNull(MODULE_JOIN_TIMEOUT_MS) {
+                                moduleJobs.joinAll()
+                                true
+                            }
+                            if (joined == null) {
+                                Log.w(
+                                    "ClashRuntime: modules did not stop within " +
+                                        "${MODULE_JOIN_TIMEOUT_MS}ms, resetting anyway"
+                                )
+                            }
+
                             Clash.reset()
                             Clash.clearOverride(Clash.OverrideSlot.Session)
 

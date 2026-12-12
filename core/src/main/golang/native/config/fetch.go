@@ -38,6 +38,11 @@ type Status struct {
 type fetchHeader struct {
 	SubscriptionUserInfo  string
 	ProfileUpdateInterval string
+	// ContentLength is the declared body size, -1 when unknown.
+	// Checked against the fetch limit before anything is written
+	// (#7); the streaming cap in writeFile is the real guard for
+	// servers that lie or stream without a length.
+	ContentLength int64
 	// PrivateDirect is set when a proxy fetch was requested but the
 	// target host is a private/loopback IP literal, so it went
 	// direct on purpose (1.7.22): a LAN address never reaches the
@@ -126,6 +131,7 @@ func openUrl(ctx context.Context, url string, proxyPort int, proxyAuth string) (
 		return response.Body, fetchHeader{
 			SubscriptionUserInfo:  response.Header.Get("subscription-userinfo"),
 			ProfileUpdateInterval: response.Header.Get("profile-update-interval"),
+			ContentLength:         response.ContentLength,
 		}, nil
 	}
 
@@ -138,6 +144,7 @@ func openUrl(ctx context.Context, url string, proxyPort int, proxyAuth string) (
 	return response.Body, fetchHeader{
 		SubscriptionUserInfo:  response.Header.Get("subscription-userinfo"),
 		ProfileUpdateInterval: response.Header.Get("profile-update-interval"),
+		ContentLength:         response.ContentLength,
 		PrivateDirect:         privateDirect,
 	}, nil
 }
@@ -146,7 +153,14 @@ func openContent(url string) (io.ReadCloser, error) {
 	return app.OpenContent(url)
 }
 
-func fetch(url *U.URL, file string, proxyPort int, proxyAuth string) (fetchHeader, error) {
+// Download size caps (#7): a subscription config is at most a few
+// MB and a rule/node provider tens of MB; anything past these is a
+// broken or hostile source. Without a cap the 60s timeout was the
+// only limit and a fast source could write gigabytes and fill the
+// disk. maxConfigBytes lives in load.go, shared with the load path.
+const maxProviderBytes = 64 << 20
+
+func fetch(url *U.URL, file string, proxyPort int, proxyAuth string, limit int64) (fetchHeader, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
@@ -169,10 +183,14 @@ func fetch(url *U.URL, file string, proxyPort int, proxyAuth string) (fetchHeade
 
 	defer reader.Close()
 
-	return header, writeFile(file, reader)
+	if header.ContentLength > limit {
+		return fetchHeader{}, fmt.Errorf("下载内容过大，超过 %d MB 上限，已取消下载", limit>>20)
+	}
+
+	return header, writeFile(file, reader, limit)
 }
 
-func writeFile(file string, reader io.Reader) error {
+func writeFile(file string, reader io.Reader, limit int64) error {
 	_ = os.MkdirAll(P.Dir(file), 0700)
 
 	f, err := os.OpenFile(file, os.O_WRONLY|os.O_TRUNC|os.O_CREATE, 0600)
@@ -180,9 +198,15 @@ func writeFile(file string, reader io.Reader) error {
 		return err
 	}
 
-	defer f.Close()
+	// One byte past the limit distinguishes "exactly at the cap"
+	// from "over it" without ever writing more than limit+1 bytes.
+	written, err := io.Copy(f, io.LimitReader(reader, limit+1))
+	_ = f.Close()
 
-	_, err = io.Copy(f, reader)
+	if err == nil && written > limit {
+		err = fmt.Errorf("下载内容过大，超过 %d MB 上限，已取消下载", limit>>20)
+	}
+
 	if err != nil {
 		_ = os.Remove(file)
 	}
@@ -276,7 +300,7 @@ func FetchAndValid(
 
 		reportStatus(string(bytes))
 
-		header, err := fetch(url, configPath, proxyPort, proxyAuth)
+		header, err := fetch(url, configPath, proxyPort, proxyAuth, maxConfigBytes)
 		if err != nil {
 			return err
 		}
@@ -346,7 +370,7 @@ func FetchAndValid(
 					// so we maintain consistency with the old behavior.
 					if file, err := RB.Open(pib); err == nil {
 						defer file.Close()
-						if err := writeFile(ps, file); err == nil {
+						if err := writeFile(ps, file, maxProviderBytes); err == nil {
 							return
 						}
 					}
@@ -354,7 +378,7 @@ func FetchAndValid(
 			}
 		}
 
-		if _, err := fetch(url, ps, proxyPort, proxyAuth); err != nil {
+		if _, err := fetch(url, ps, proxyPort, proxyAuth, maxProviderBytes); err != nil {
 			// #11: record the provider name (and its kind) and keep
 			// fetching the rest; the error text must never contain the
 			// URL (it may carry a token, #12).

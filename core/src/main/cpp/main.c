@@ -239,6 +239,13 @@ Java_com_tuxundl_android_core_bridge_Bridge_nativeLoad(JNIEnv *env, jobject thiz
 }
 
 JNIEXPORT void JNICALL
+Java_com_tuxundl_android_core_bridge_Bridge_nativeInvalidateLoad(JNIEnv *env, jobject thiz) {
+    TRACE_METHOD();
+
+    invalidateLoad();
+}
+
+JNIEXPORT void JNICALL
 Java_com_tuxundl_android_core_bridge_Bridge_nativeFetchAndValid(JNIEnv *env, jobject thiz,
                                                                     jobject callback,
                                                                     jstring path,

@@ -31,6 +31,7 @@ import java.io.File
 
 private const val CN_DIRECT_BEGIN = "# TuxunDL-CN-DIRECT-BEGIN"
 private const val CN_DIRECT_END = "# TuxunDL-CN-DIRECT-END"
+private const val CUSTOM_RULES_BEGIN = "# TuxunDL-CUSTOM-RULES-BEGIN"
 private const val CUSTOM_RULES_END = "# TuxunDL-CUSTOM-RULES-END"
 
 private const val ASSET_DIR = "cn-direct"
@@ -126,8 +127,12 @@ fun injectCnDirectRules(profileDir: File, assetsReady: Boolean) {
         stripCnDirectBlock(lines)
 
         if (assetsReady) {
+            // Match the profile's own rules indentation (#1): a
+            // hardcoded two spaces corrupts 0-indent profiles into
+            // invalid YAML and swallows rules in 4-indent ones.
+            val pad = " ".repeat(detectRulesIndent(lines))
             val block = mutableListOf(CN_DIRECT_BEGIN)
-            CN_DIRECT_RULES.mapTo(block) { "  - $it" }
+            CN_DIRECT_RULES.mapTo(block) { "$pad- $it" }
             block += CN_DIRECT_END
 
             if (!insertCnDirectBlock(lines, block)) {
@@ -145,23 +150,91 @@ fun injectCnDirectRules(profileDir: File, assetsReady: Boolean) {
     }
 }
 
-/** Remove a previously injected block (markers inclusive), if present. */
+/**
+ * Remove a previously injected block (markers inclusive), if present.
+ * Entries may sit at any indentation (#1: blocks written by older
+ * builds always used two spaces, current ones follow the profile),
+ * so the scan accepts rule lines at any indent — removing an old
+ * two-space block from a 0/4-indent profile is what lets a config
+ * an older build already broke heal itself on the next load. If the
+ * END marker is missing (hand-edited file), only the BEGIN marker
+ * and following lines that are recognisably ours are removed, never
+ * the profile's own rules.
+ */
 private fun stripCnDirectBlock(lines: MutableList<String>) {
     val begin = lines.indexOfFirst { it.trim() == CN_DIRECT_BEGIN }
 
     if (begin < 0) return
 
     var end = -1
-    for (i in begin until lines.size) {
-        if (lines[i].trim() == CN_DIRECT_END) {
+    for (i in begin + 1 until lines.size) {
+        val line = lines[i]
+        if (line.trim() == CN_DIRECT_END) {
             end = i
             break
         }
-        if (i > begin && !lines[i].startsWith("  -")) break
+        if (line.isNotBlank() && !line.trimStart().startsWith("#") &&
+            !RULE_ENTRY.matches(line)
+        ) break
     }
 
-    val last = if (end >= 0) end else begin
+    if (end >= 0) {
+        lines.subList(begin, end + 1).clear()
+        return
+    }
+
+    var last = begin
+    while (last + 1 < lines.size) {
+        val entry = RULE_ENTRY.matchEntire(lines[last + 1]) ?: break
+        if (entry.groupValues[2].trim() !in CN_DIRECT_RULES) break
+        last++
+    }
     lines.subList(begin, last + 1).clear()
+}
+
+internal val RULE_ENTRY = Regex("^(\s*)-\s+(.*)$")
+
+/**
+ * Indentation of the first entry of the profile's own top-level
+ * `rules:` list (#1), skipping blanks, comments and whole injected
+ * blocks (custom rules and CN direct, including broken two-space
+ * blocks older builds left in 0/4-indent profiles — learning the
+ * indent from those would re-inject the same corruption instead of
+ * healing it). Defaults to two spaces when there is no entry to
+ * learn from (no rules section, empty list, or flow style — the
+ * caller handles flow style separately).
+ */
+internal fun detectRulesIndent(lines: List<String>): Int {
+    val index = lines.indexOfFirst { CN_RULES_KEY.matches(it) }
+
+    if (index < 0) return 2
+
+    var inInjectedBlock = false
+
+    for (i in index + 1 until lines.size) {
+        val line = lines[i]
+        val trimmed = line.trim()
+
+        if (trimmed == CN_DIRECT_BEGIN || trimmed == CUSTOM_RULES_BEGIN) {
+            inInjectedBlock = true
+            continue
+        }
+        if (trimmed == CN_DIRECT_END || trimmed == CUSTOM_RULES_END) {
+            inInjectedBlock = false
+            continue
+        }
+        if (inInjectedBlock) continue
+        if (line.isBlank() || line.trimStart().startsWith("#")) continue
+
+        val entry = RULE_ENTRY.matchEntire(line)
+        if (entry != null) return entry.groupValues[1].length
+
+        // A non-entry line ends the list (next top-level key or a
+        // malformed section); nothing to learn from it.
+        return 2
+    }
+
+    return 2
 }
 
 private val CN_RULES_KEY = Regex("""^rules\s*:.*$""")

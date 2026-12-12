@@ -195,6 +195,17 @@ object Clash {
         }
     }
 
+    /**
+     * Make any in-flight [load] discard its result instead of
+     * applying it (#3). The Go load goroutine cannot be cancelled,
+     * so a load that outlives its caller (30s timeout, blackhole
+     * entry) is invalidated by generation; the running config is
+     * not touched.
+     */
+    fun invalidateLoad() {
+        Bridge.nativeInvalidateLoad()
+    }
+
     fun queryProviders(): List<Provider> {
         val providers =
             Json.Default.decodeFromString(JsonArray.serializer(), Bridge.nativeQueryProviders())

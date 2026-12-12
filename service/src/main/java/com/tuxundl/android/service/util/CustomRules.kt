@@ -178,8 +178,12 @@ private fun injectRulesInner(context: Context, profileDir: File, uuid: UUID): In
 
         var result: InjectResult = InjectResult.Applied
         if (rules.isNotEmpty()) {
+            // Match the profile's own rules indentation (#1), same
+            // as the CN direct block: hardcoded two spaces corrupt
+            // 0-indent profiles and swallow rules in 4-indent ones.
+            val pad = " ".repeat(detectRulesIndent(lines))
             val block = mutableListOf(CUSTOM_RULES_BEGIN)
-            rules.mapTo(block) { "  - " + it.toRuleText() }
+            rules.mapTo(block) { pad + "- " + it.toRuleText() }
             block += CUSTOM_RULES_END
 
             if (!insertRulesBlock(lines, block)) {
@@ -207,21 +211,31 @@ private fun injectRulesInner(context: Context, profileDir: File, uuid: UUID): In
     }
 }
 
-/** Remove a previously injected block (markers inclusive), if present. */
+/**
+ * Remove a previously injected block (markers inclusive), if present.
+ * Entries may sit at any indentation (#1: older builds always wrote
+ * two spaces, current ones follow the profile), so rule lines at
+ * any indent are accepted between the markers — that is also what
+ * lets a config an older build already broke heal on the next load.
+ * Only rule/comment/blank lines may sit between the markers;
+ * anything else means the block is malformed, and only the BEGIN
+ * marker itself is removed rather than guessing.
+ */
 private fun stripInjectedBlock(lines: MutableList<String>) {
     val begin = lines.indexOfFirst { it.trim() == CUSTOM_RULES_BEGIN }
 
     if (begin < 0) return
 
     var end = -1
-    for (i in begin until lines.size) {
-        if (lines[i].trim() == CUSTOM_RULES_END) {
+    for (i in begin + 1 until lines.size) {
+        val line = lines[i]
+        if (line.trim() == CUSTOM_RULES_END) {
             end = i
             break
         }
-        // Only rule lines may sit between the markers; anything else means
-        // the block is malformed, so stop at the marker line itself.
-        if (i > begin && !lines[i].startsWith("  -")) break
+        if (line.isNotBlank() && !line.trimStart().startsWith("#") &&
+            !RULE_ENTRY.matches(line)
+        ) break
     }
 
     val last = if (end >= 0) end else begin

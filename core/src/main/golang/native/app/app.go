@@ -3,12 +3,20 @@ package app
 import (
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
 var appVersionName string
 var platformVersion int
-var installedAppsUid = map[int]string{}
+// installedAppsUid holds a map[int]string replaced wholesale by
+// NotifyInstallAppsChanged and read on connection goroutines by
+// QueryAppByUid (#5). A plain map variable raced: concurrent map
+// read/write is a fatal error recover cannot catch, and it fired
+// exactly when an app install/uninstall coincided with a new
+// connection. atomic.Value makes the swap and the read safe; the
+// stored map is never mutated after Store.
+var installedAppsUid atomic.Value
 
 func ApplyVersionName(versionName string) {
 	appVersionName = versionName
@@ -41,11 +49,13 @@ func NotifyInstallAppsChanged(uidList string) {
 		}
 	}
 
-	installedAppsUid = uids
+	installedAppsUid.Store(uids)
 }
 
 func QueryAppByUid(uid int) string {
-	return installedAppsUid[uid]
+	uids, _ := installedAppsUid.Load().(map[int]string)
+
+	return uids[uid]
 }
 
 func NotifyTimeZoneChanged(name string, offset int) {
