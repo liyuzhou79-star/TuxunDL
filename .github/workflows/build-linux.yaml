@@ -37,11 +37,11 @@ jobs:
           chmod +x gradlew
 
       - name: Compile desktop app
-        run: ./gradlew -p desktop compileKotlin --no-daemon --stacktrace --dependency-verification=strict --refresh-dependencies
+        run: ./gradlew -p desktop compileKotlin --no-daemon --stacktrace --dependency-verification=strict
 
       - name: Create app image
         if: success()
-        run: ./gradlew -p desktop createDistributable --no-daemon --stacktrace --dependency-verification=strict --refresh-dependencies
+        run: ./gradlew -p desktop createDistributable --no-daemon --stacktrace --dependency-verification=strict
 
       - name: Upload app image
         uses: actions/upload-artifact@v7
@@ -52,7 +52,7 @@ jobs:
 
       - name: Package installers
         if: success()
-        run: ./gradlew -p desktop packageDeb packageAppImage --no-daemon --stacktrace --dependency-verification=strict --refresh-dependencies
+        run: ./gradlew -p desktop packageDeb packageAppImage --no-daemon --stacktrace --dependency-verification=strict
 
       - name: Assemble AppImage
         if: success()

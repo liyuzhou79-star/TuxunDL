@@ -79,3 +79,27 @@ UpdateCheck.kt WINDOWS_VERSION；Linux 1.1.2 / Mac 1.0.2 不动）；
 CHANGELOG 顶部加 Windows 1.6.19 入口并把 1.6.18 标题补「（已发布）」；
 release-notes-win-v1.6.19.md 公开文风。本版对用户无功能变化，
 发布说明如实写构建供应链加固，不夸大。
+
+## 实测发现（2026-12-12 执行记录）
+
+生成 workflow 三端跑通（run 48934207702），合并后 127 个组件、238 个
+artifact 校验和，三端平台包（desktop-jvm-*/skiko-awt-runtime-*）齐全。
+负向测试踩到两个坑，都已处理：
+
+1. **缓存命中不复验**：setup-gradle 缓存命中时依赖不下载，改错的校验和
+   也拦不住（四条 workflow 全绿）。校验发生在下载时；缓存里的文件是
+   当初下载时验过的（本版起）。负向测试必须加 `--refresh-dependencies`
+   强制重下载才有意义，测完已撤掉该旗（常驻会让每次 CI 重下全部依赖）。
+2. **插件 marker POM 两仓字节不同**：四个插件 marker（kotlin jvm /
+   compose / serialization、org.jetbrains.compose）的 POM，Maven Central
+   与 Gradle Plugin Portal 提供的字节不一样（Central 是完整 POM，
+   Portal 是生成的精简版）。生成时冷解析走 Central 记录其校验和，CI
+   缓存里记的来源是 Portal，强制重下载即对不上。修法：每个 marker POM
+   在 verification-metadata.xml 里同时钉两份官方校验和（多 sha256 条目，
+   origin 标明来源），哪个仓库供货都验得过。**今后重新生成校验和时，
+   合并后必须把这四条 Portal 校验和补回去**，否则下一次缓存失效/
+   强制刷新时构建会红在 marker 上。
+
+负向测试最终形态：双校验和＋故意改错 jna 校验和＋强制重下载，四条
+workflow 全红、失败清单只有 jna 一个——证明校验真生效且覆盖完整。
+随后恢复正确校验和、撤强制重下载旗，收尾版号 1.6.19。
