@@ -5,6 +5,8 @@ import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 /** One hour of traffic: the hour it starts (epoch seconds) and its totals. */
 @Serializable
@@ -34,6 +36,44 @@ object TrafficHistory {
     private fun currentHour(): Long =
         System.currentTimeMillis() / 1000 / 3600 * 3600
 
+    /** Same app.log line format as CoreBridge.log (private there). */
+    private fun log(message: String) {
+        runCatching {
+            CoreBridge.workDir.mkdirs()
+            File(CoreBridge.workDir, "app.log").appendText("$message\n")
+        }
+    }
+
+    /**
+     * #55: write traffic-history.json atomically — write a temp file
+     * in the same directory, then move it over the real file, so a
+     * crash mid-write never leaves a half-written JSON behind (the
+     * old writeText truncated first; one bad write used to wipe all
+     * 7 days on the next load). Same approach as SettingsStore's
+     * writeTextAtomic: falls back to a plain (non-atomic) move when
+     * the filesystem does not support ATOMIC_MOVE.
+     */
+    private fun writeTextAtomic(text: String) {
+        CoreBridge.workDir.mkdirs()
+        val tmp = File(CoreBridge.workDir, "traffic-history.json.tmp")
+        tmp.writeText(text)
+        val moved = runCatching {
+            Files.move(
+                tmp.toPath(), file.toPath(),
+                StandardCopyOption.ATOMIC_MOVE,
+                StandardCopyOption.REPLACE_EXISTING,
+            )
+        }.recoverCatching {
+            Files.move(
+                tmp.toPath(), file.toPath(),
+                StandardCopyOption.REPLACE_EXISTING,
+            )
+        }
+        if (moved.isFailure) {
+            log("traffic-history.json 原子写入失败：${moved.exceptionOrNull()?.message}")
+        }
+    }
+
     @Synchronized
     private fun load(): MutableMap<Long, HourTraffic> {
         buckets?.let { return it }
@@ -42,7 +82,26 @@ object TrafficHistory {
                 json.decodeFromString<List<HourTraffic>>(file.readText())
                     .associateBy { it.hour }
                     .toMutableMap()
-            }.getOrDefault(mutableMapOf())
+            }.getOrElse { error ->
+                // #55: a corrupt history file used to be silently
+                // replaced by an empty map, and the next add() wrote
+                // that empty map back over it — 7 days gone with no
+                // trace. Keep the damaged file as a single .corrupt
+                // copy (overwritten, never piling up) and log it, so
+                // the reset is at least visible and recoverable.
+                runCatching {
+                    Files.move(
+                        file.toPath(),
+                        File(CoreBridge.workDir, "traffic-history.json.corrupt").toPath(),
+                        StandardCopyOption.REPLACE_EXISTING,
+                    )
+                }
+                log(
+                    "traffic-history.json 解析失败，流量历史已重置，" +
+                        "损坏文件已保留为 traffic-history.json.corrupt：${error.message}",
+                )
+                mutableMapOf()
+            }
         } else {
             mutableMapOf()
         }
@@ -68,8 +127,9 @@ object TrafficHistory {
         val cutoff = hour - (7 * 24 - 1) * 3600
         map.keys.removeIf { it < cutoff }
         runCatching {
-            CoreBridge.workDir.mkdirs()
-            file.writeText(json.encodeToString(map.values.sortedBy { it.hour }))
+            writeTextAtomic(json.encodeToString(map.values.sortedBy { it.hour }))
+        }.onFailure {
+            log("traffic-history.json 写入失败：${it.message}")
         }
     }
 
