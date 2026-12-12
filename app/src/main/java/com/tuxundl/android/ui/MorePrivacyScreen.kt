@@ -21,19 +21,26 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.tuxundl.android.R
 import com.tuxundl.android.design.store.UiStore
+import com.tuxundl.android.service.store.ServiceStore
+import com.tuxundl.android.util.DnsAntiLeak
+import kotlinx.coroutines.launch
 import com.tuxundl.android.design.R as DesignR
 
 /**
@@ -84,6 +91,24 @@ class MorePrivacyUiState {
 
     /** Hide the app from the recents list. */
     var hideFromRecents by mutableStateOf(false)
+
+    /** DNS anti-leak switch (1.7.22, mirrors DnsAntiLeak.load). */
+    var dnsAntiLeakEnabled by mutableStateOf(false)
+
+    /** Custom DNS owns the server list while anti-leak is on. */
+    var dnsAntiLeakCustomDns by mutableStateOf(false)
+
+    /** Current profile's flow-style dns section skips the preset. */
+    var dnsAntiLeakNotEffective by mutableStateOf(false)
+
+    /** Override DNS was hand-edited; anti-leak turned itself off. */
+    var dnsAntiLeakManual by mutableStateOf(false)
+
+    /** True while a DNS anti-leak toggle is being written. */
+    var dnsAntiLeakBusy by mutableStateOf(false)
+
+    /** Fetch profiles via proxy (ServiceStore, 1.7.22). */
+    var fetchViaProxy by mutableStateOf(false)
 }
 
 /**
@@ -113,6 +138,28 @@ fun MorePrivacyScreen(
     var showRelockPicker by remember { mutableStateOf(false) }
     var showHideIconConfirm by remember { mutableStateOf(false) }
     var showRecoveryCodeEditor by remember { mutableStateOf(false) }
+    val screenContext = LocalContext.current
+    val screenScope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val dnsOnMessage = stringResource(R.string.privacy_next_connection)
+    val dnsOffMessage = stringResource(
+        R.string.privacy_dns_anti_leak_restored,
+    )
+    val fetchMessage = stringResource(
+        R.string.privacy_fetch_via_proxy_summary,
+    )
+    // DNS anti-leak and fetch-via-proxy re-read their one storage
+    // key on every resume (1.7.22), like the rest of this page, so
+    // this page and the settings home never disagree.
+    PrivacyResumeEffect {
+        screenScope.launch {
+            runCatching { DnsAntiLeak.load(screenContext) }
+                .onSuccess { state.applyDnsAntiLeak(it) }
+            runCatching {
+                ServiceStore(screenContext).privacyFetchViaProxy
+            }.onSuccess { state.fetchViaProxy = it }
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -121,6 +168,7 @@ fun MorePrivacyScreen(
                 onBack = onBack,
             )
         },
+        snackbarHost = { SnackbarHost(snackbarHostState) },
     ) { padding ->
         Column(
             modifier = Modifier
@@ -134,6 +182,51 @@ fun MorePrivacyScreen(
             SettingsSectionTitle(
                 text = stringResource(R.string.privacy_group_leak),
                 first = true,
+            )
+            // DNS anti-leak (1.7.22): same row, same state as the
+            // settings home; disabled until the override is read,
+            // like allow-lan below.
+            DnsAntiLeakSwitchRow(
+                checked = state.dnsAntiLeakEnabled,
+                customDnsActive = state.dnsAntiLeakCustomDns,
+                notEffective = state.dnsAntiLeakNotEffective,
+                manuallyModified = state.dnsAntiLeakManual,
+                enabled = state.overrideLoaded &&
+                    !state.dnsAntiLeakBusy,
+                onCheckedChange = { enable ->
+                    launchDnsAntiLeakToggle(
+                        scope = screenScope,
+                        context = screenContext,
+                        snackbarHostState = snackbarHostState,
+                        enable = enable,
+                        onMessage = dnsOnMessage,
+                        offMessage = dnsOffMessage,
+                        onBusy = { state.dnsAntiLeakBusy = it },
+                        onState = { state.applyDnsAntiLeak(it) },
+                    )
+                },
+            )
+            SettingsSwitchCard(
+                icon = DesignR.drawable.ic_baseline_cloud_download,
+                title = stringResource(R.string.privacy_fetch_via_proxy),
+                summary = stringResource(
+                    R.string.privacy_fetch_via_proxy_summary,
+                ),
+                checked = state.fetchViaProxy,
+                onCheckedChange = { enable ->
+                    val written = runCatching {
+                        ServiceStore(screenContext)
+                            .privacyFetchViaProxy = enable
+                    }.isSuccess
+                    if (written) {
+                        state.fetchViaProxy = enable
+                        screenScope.launch {
+                            snackbarHostState.currentSnackbarData
+                                ?.dismiss()
+                            snackbarHostState.showSnackbar(fetchMessage)
+                        }
+                    }
+                },
             )
             SettingsSwitchCard(
                 icon = DesignR.drawable.ic_baseline_dns,
