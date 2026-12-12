@@ -19,9 +19,11 @@ import java.util.concurrent.TimeUnit
  * "clear traces" group). The UI picks categories; everything that
  * touches files lives here so the screen stays dumb.
  *
- * What clearing never does: it does not stop the proxy, and it does
- * not touch `traffic-live.json` (the current session's live state,
- * not history).
+ * What clearing never does: it does not stop the proxy. The traffic
+ * category also scrubs `traffic-live.json` (audit #198): its today
+ * totals, rate samples and stall instants are records too, and
+ * leaving them behind let the cleared today count bounce back into
+ * the UI whenever the writer process was stopped or dead.
  *
  * Per-category notes:
  *  - [ClearCategory.Logs]: every file under `cacheDir/logs` is
@@ -30,7 +32,7 @@ import java.util.concurrent.TimeUnit
  *    reopens, so new logs keep landing after a clear.
  *  - [ClearCategory.CrashRecords]: [CrashLog.clear].
  *  - [ClearCategory.Traffic]: the four recorded-history files
- *    (history/daily/monthly/delay) via
+ *    (history/daily/monthly/delay) and the live-state file via
  *    [TrafficSampler.clearTrafficHistory], which also leaves the
  *    writer process a clear request so its in-memory history is
  *    zeroed on its next tick instead of being written back; plus
@@ -111,11 +113,12 @@ object PrivacyCleanup {
     }
 
     /**
-     * Delete the four traffic-history files and ask the sampler's
-     * writer process to zero its in-memory history (see
-     * [TrafficSampler.clearTrafficHistory]), and delete the
-     * per-subscription traffic-chart snapshots (1.7.30). The
-     * chart's first-run intro flag is not cleared here.
+     * Delete the traffic-history files and the live-state file and
+     * ask the sampler's writer process to zero its in-memory
+     * history (see [TrafficSampler.clearTrafficHistory]), and
+     * delete the per-subscription traffic-chart snapshots
+     * (1.7.30). The chart's first-run intro flag is not cleared
+     * here.
      */
     fun clearTraffic(context: Context) {
         TrafficSampler.clearTrafficHistory(context)

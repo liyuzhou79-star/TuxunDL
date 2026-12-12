@@ -33,6 +33,16 @@ data class MonthlyTraffic(
  * Months roll over on the 1st (device-local timezone): the first
  * add() of a new month moves the finished month into [prevMonth].
  * Only the current month and the previous one are kept.
+ *
+ * Audit #200: [current] / [previous] roll over read-only against
+ * today's month key, so a new month reads as zero (and the finished
+ * month as previous) even before the next add() — load() alone used
+ * to keep reporting the old month as current until traffic flowed.
+ * [previous] only ever returns the month exactly before the current
+ * calendar month, never an older month left in [prevMonth] after a
+ * gap. A clock set forward and back does not zero anything: the
+ * future month stays stored, its predecessor keeps collecting while
+ * the clock is back, and [current] reports that predecessor.
  */
 class MonthlyTrafficStore(private val file: File) {
     private var month: String = currentMonthKey()
@@ -81,11 +91,18 @@ class MonthlyTrafficStore(private val file: File) {
             down = root.optLong("down", 0L)
             val prev = root.optJSONObject("prevMonth")
             if (prev != null) {
-                prevMonth = MonthlyTraffic(
+                val candidate = MonthlyTraffic(
                     prev.optString("month", ""),
                     prev.optLong("up", 0L),
                     prev.optLong("down", 0L),
                 )
+                // A prevMonth that is not strictly before the stored
+                // month is corrupt state, not a previous month.
+                if (candidate.month.isNotEmpty() &&
+                    candidate.month < month
+                ) {
+                    prevMonth = candidate
+                }
             }
         } catch (e: Exception) {
             Log.w("Read monthly traffic failed: $e", e)
@@ -111,7 +128,11 @@ class MonthlyTrafficStore(private val file: File) {
      * one). Segments arrive oldest first: a newer key rolls the
      * current month into [prevMonth]; the previous month's key
      * adds into [prevMonth]; anything older than both is beyond
-     * the two months kept and is dropped.
+     * the two months kept and is dropped. The rolled month is kept
+     * in [prevMonth] even across a gap (audit #200): [previous]
+     * filters it out unless it is exactly last month, and keeping
+     * it means a clock set forward past a month end and back again
+     * resumes booking into the real month instead of zeroing it.
      */
     fun addAt(monthKey: String, upBytes: Long, downBytes: Long) {
         when {
@@ -140,11 +161,55 @@ class MonthlyTrafficStore(private val file: File) {
         }
     }
 
-    /** This month's totals so far. */
-    fun current(): MonthlyTraffic = MonthlyTraffic(month, up, down)
+    /**
+     * This calendar month's totals so far, rolled over read-only
+     * (audit #200): when the stored month is behind the calendar,
+     * the new month reads as zero until the next add() rolls the
+     * store for real; when the clock was set forward, booked, and
+     * set back, the stored future month is kept aside and the month
+     * the clock is actually in (held in [prevMonth]) is reported.
+     * Nothing here mutates the store, so a reader can never roll
+     * the writer's file state by looking at it.
+     */
+    fun current(): MonthlyTraffic {
+        val now = currentMonthKey()
+        return when {
+            month == now -> MonthlyTraffic(month, up, down)
+            prevMonth?.month == now -> prevMonth!!
+            // Stored month is behind (new month, nothing booked
+            // yet) or ahead with no record of the calendar month
+            // (clock set back past both): either way this month
+            // has no totals yet, and the stored ones stay put.
+            else -> MonthlyTraffic(now, 0L, 0L)
+        }
+    }
 
-    /** Last month's totals, if the file has seen a rollover. */
-    fun previous(): MonthlyTraffic? = prevMonth
+    /**
+     * Last calendar month's totals, or null when none were kept.
+     * Only the month exactly before the current calendar month
+     * qualifies (audit #200): after a gap of a month or more, the
+     * older month still sitting in [prevMonth] must not pose as
+     * "last month". Before the first add() of a new month, the
+     * just-finished stored month is the previous one.
+     */
+    fun previous(): MonthlyTraffic? {
+        val wanted = previousMonthKey(currentMonthKey()) ?: return null
+        return when {
+            month == wanted -> MonthlyTraffic(month, up, down)
+            prevMonth?.month == wanted -> prevMonth
+            else -> null
+        }
+    }
+
+    /** Key of the month before [monthKey] ("yyyy-MM"), or null if malformed. */
+    private fun previousMonthKey(monthKey: String): String? {
+        val year = monthKey.substringBefore('-').toIntOrNull() ?: return null
+        val monthOfYear = monthKey.substringAfter('-', "")
+            .toIntOrNull() ?: return null
+        if (monthOfYear !in 1..12) return null
+        val index = year * 12 + (monthOfYear - 1) - 1
+        return "%04d-%02d".format(index / 12, index % 12 + 1)
+    }
 
     /**
      * First-run seed (1.7.6): when the monthly file does not exist

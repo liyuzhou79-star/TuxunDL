@@ -126,6 +126,28 @@ data class TrafficSnapshot(
 object TrafficSampler {
     private const val TICK_MS = 1_000L
 
+    /**
+     * Writer cadence while the tunnel is down (audit #204): the
+     * 1-second loop used to run forever, each tick paying a
+     * cross-process switch read, a sentinel stat and a provider
+     * IPC just to learn the tunnel is still down. Idle ticks slow
+     * to this; a tunnel start, a clear request or the no-history
+     * switch is then picked up within one idle period (the reader
+     * guards the clear in the meantime), and sampling itself is
+     * always back at [TICK_MS].
+     */
+    private const val IDLE_TICK_MS = 3_000L
+
+    /**
+     * Reader cadence while the live file is missing or stale
+     * (audit #204): mirroring a dead writer's file every second
+     * (whole-file read + parse, plus the switch IPC) bought
+     * nothing. Daily/monthly reloads still happen on these ticks
+     * (#199), just at this cadence; a fresh live file returns the
+     * reader to [TICK_MS] on the next tick.
+     */
+    private const val READER_IDLE_TICK_MS = 5_000L
+
     /** Ticks at most this late still record as one real-duration point. */
     private const val GAP_LIMIT_MS = 3_000L
 
@@ -167,15 +189,24 @@ object TrafficSampler {
 
     /**
      * One-time clear request (1.7.24): the UI process deletes the
-     * four recorded-history files and drops this sentinel; the
-     * writer process notices it on its next tick and zeroes its
-     * in-memory history too, instead of writing the cleared data
-     * straight back. Single-writer discipline is kept — the UI only
-     * ever deletes files and leaves a note, the writer owns memory.
+     * recorded-history files and the live file and drops this
+     * sentinel; the writer process notices it on its next tick and
+     * zeroes its in-memory history too, instead of writing the
+     * cleared data straight back. Single-writer discipline is kept
+     * — the UI only ever deletes files and leaves a note, the
+     * writer owns memory. While the sentinel exists the reader
+     * also refuses to mirror today/samples/stalls out of any live
+     * file still on disk (audit #198): such a file predates the
+     * writer's purge, and mirroring it is what made the cleared
+     * today count bounce back.
      */
     private const val CLEAR_REQUEST_FILE = "traffic-clear-request"
 
-    /** The recorded-history files (everything except the live file). */
+    /**
+     * The recorded-history files. The live file is handled
+     * separately (audit #198): clearing deletes it too, and the
+     * writer's purge rewrites it scrubbed.
+     */
     private val RECORDED_HISTORY_FILES = listOf(
         HISTORY_FILE,
         DAILY_FILE,
@@ -405,6 +436,10 @@ object TrafficSampler {
             if (noHistoryNow || clearRequestFile().exists()) {
                 clearRequestFile().delete()
                 deleteRecordedHistoryFiles()
+                // Audit #198: the live file goes too, before
+                // restoreSessionIfAny() below can resurrect the
+                // cleared session's samples/stalls from it.
+                TrafficFileIo.deleteWithSidecars(liveFile())
                 synchronized(dailyStore) { runCatching { dailyStore.load() } }
                 synchronized(monthlyStore) { runCatching { monthlyStore.load() } }
             }
@@ -483,12 +518,20 @@ object TrafficSampler {
     /**
      * UI entry point for clearing recorded traffic (1.7.24: the
      * no-history switch's confirm, and one-tap clear's traffic
-     * category). Deletes the four history files now and leaves a
-     * clear-request sentinel: the writer process zeroes its
-     * in-memory history/daily/monthly/delay data on its next tick
-     * (within a second while it lives; at its next start otherwise)
-     * instead of writing the cleared data back. The live file is
-     * never touched and the proxy keeps running.
+     * category). Deletes the history files and the live file now
+     * and leaves a clear-request sentinel: the writer process
+     * zeroes its in-memory history/daily/monthly/delay data on its
+     * next tick (within a second while sampling, one idle period
+     * while stopped, at its next start otherwise) instead of
+     * writing the cleared data back. The proxy keeps running.
+     *
+     * Audit #198: the live file must go with the rest. It carries
+     * today's totals, the last 120 rate samples and the stall
+     * instants; leaving it meant a stopped/dead writer's today
+     * count stayed on disk indefinitely and the reader mirrored
+     * it straight back after the clear. The sentinel is written
+     * first so the reader can refuse any live file a mid-tick
+     * writer publishes before its purge (see [readerStep]).
      *
      * Called from the UI process, the reader mirror is emptied
      * immediately so the chart clears without waiting for the
@@ -497,22 +540,25 @@ object TrafficSampler {
      */
     fun clearTrafficHistory(context: Context) {
         val dir = context.filesDir
-        for (name in RECORDED_HISTORY_FILES) {
-            TrafficFileIo.deleteWithSidecars(File(dir, name))
-        }
         runCatching {
             File(dir, CLEAR_REQUEST_FILE)
                 .writeText(System.currentTimeMillis().toString())
         }
+        for (name in RECORDED_HISTORY_FILES) {
+            TrafficFileIo.deleteWithSidecars(File(dir, name))
+        }
+        TrafficFileIo.deleteWithSidecars(File(dir, LIVE_FILE))
         if (::app.isInitialized && !writer) {
             readerHistoryPoints = emptyList()
             readerDisconnects = emptyList()
             snapshot = snapshot.copy(
+                samples = emptyList(),
                 historyPoints = emptyList(),
                 disconnectTimes = emptyList(),
                 todayUp = 0L,
                 todayDown = 0L,
                 todayConnectedSeconds = 0L,
+                stallCount = 0,
             )
             if (::dailyStore.isInitialized) {
                 synchronized(dailyStore) { runCatching { dailyStore.load() } }
@@ -520,14 +566,21 @@ object TrafficSampler {
             if (::monthlyStore.isInitialized) {
                 synchronized(monthlyStore) { runCatching { monthlyStore.load() } }
             }
+            readerDailyModified = dailyFile().lastModified()
+            readerMonthlyModified = monthlyFile().lastModified()
         }
     }
 
     /**
      * Writer-side purge (loop thread only): zero every in-memory
-     * recorded-history structure and delete the four files. Session
-     * totals and the live samples are current-session state, not
-     * history, and stay.
+     * recorded-history structure and delete the recorded files.
+     * Session totals are current-session state, not history, and
+     * stay; the rate samples and stall marks are records and go
+     * (audit #198). The live file is rewritten scrubbed — today
+     * zeroed, samples/stalls empty — instead of being left with
+     * the pre-clear values when the tunnel is stopped and no
+     * publish would overwrite it, or deleted under a running
+     * session the reader would flash as stopped.
      */
     private fun applyWriterClear() {
         history.clear()
@@ -538,6 +591,8 @@ object TrafficSampler {
             delaySamples = emptyList()
         }
         stallTimes = emptyList()
+        stallCount = 0
+        samples = emptyList()
         deleteRecordedHistoryFiles()
         synchronized(dailyStore) { runCatching { dailyStore.load() } }
         synchronized(monthlyStore) { runCatching { monthlyStore.load() } }
@@ -545,16 +600,40 @@ object TrafficSampler {
         // on its next mirror pass even before a new history file
         // is written.
         lastHistoryWriteWall = System.currentTimeMillis()
+        snapshot = snapshot.copy(
+            samples = emptyList(),
+            historyPoints = emptyList(),
+            disconnectTimes = emptyList(),
+            todayUp = 0L,
+            todayDown = 0L,
+            todayConnectedSeconds = 0L,
+            stallCount = 0,
+        )
+        writeLiveFile()
     }
 
     private suspend fun loop() {
         while (true) {
-            try {
+            val startedAt = SystemClock.elapsedRealtime()
+            val active = try {
                 step()
             } catch (e: Exception) {
                 Log.w("TrafficSampler step failed: $e", e)
+                sampling || restoredSession
             }
-            delay(TICK_MS)
+            // Audit #204: sampling keeps the 1-second cadence
+            // (step duration counted, so the period does not drift
+            // past a second by the step's own IPC time); a down
+            // tunnel idles at IDLE_TICK_MS instead of waking every
+            // second to re-check switches and provider state.
+            delay(
+                if (active) {
+                    val elapsed = SystemClock.elapsedRealtime() - startedAt
+                    (TICK_MS - elapsed).coerceIn(100L, TICK_MS)
+                } else {
+                    IDLE_TICK_MS
+                },
+            )
         }
     }
 
@@ -563,7 +642,8 @@ object TrafficSampler {
         runCatching { StatusClient(app).currentProfile() != null }
             .getOrDefault(false)
 
-    private suspend fun step() {
+    /** One writer tick; true while sampling (or about to resume). */
+    private suspend fun step(): Boolean {
         // No-history switch + clear requests (1.7.24), checked every
         // tick whether or not the tunnel is up, so flipping the
         // switch or clearing records takes effect within a second
@@ -601,7 +681,7 @@ object TrafficSampler {
                 writeHistoryFile()
                 publish(upRate = 0L, downRate = 0L)
             }
-            return
+            return sampling
         }
 
         val manager = clashManager
@@ -614,7 +694,7 @@ object TrafficSampler {
             } else {
                 bind()
             }
-            return
+            return sampling
         }
 
         // Raw cumulative counters straight from the core
@@ -638,9 +718,9 @@ object TrafficSampler {
                 bound = false
                 app.unbindServiceSilent(connection)
             }
-            return
+            return sampling
         }
-        if (rawTotal.size < 2) return
+        if (rawTotal.size < 2) return sampling
 
         // Delay probe (1.7.8, item 1): every 15 seconds while the
         // tunnel runs, in its own coroutine — a slow healthCheck
@@ -669,6 +749,7 @@ object TrafficSampler {
         if (!tunnelUp()) {
             stopSampling()
         }
+        return sampling
     }
 
     private fun startSampling() {
@@ -1325,6 +1406,12 @@ object TrafficSampler {
      */
     fun readStallTimes(): List<Long> {
         if (!::app.isInitialized) return emptyList()
+        // Audit #198: a clear still waiting for the writer (or the
+        // no-history switch) means any stall instants still in the
+        // live file are already cleared records, not current ones.
+        if (noHistoryNow || clearRequestFile().exists()) {
+            return emptyList()
+        }
         return readJson(liveFile())?.let { readStallsArray(it) } ?: emptyList()
     }
 
@@ -1463,28 +1550,48 @@ object TrafficSampler {
 
     private suspend fun readerLoop() {
         while (true) {
-            try {
+            val startedAt = SystemClock.elapsedRealtime()
+            val fresh = try {
                 readerStep()
             } catch (e: Exception) {
                 Log.w("TrafficSampler reader step failed: $e", e)
+                false
             }
-            delay(TICK_MS)
+            // Audit #204: a fresh live file mirrors at the
+            // 1-second cadence (step duration counted); a missing
+            // or stale one idles — the writer is gone, and
+            // re-reading its last file every second only burns
+            // wakeups. The first fresh tick after an idle stretch
+            // is at most READER_IDLE_TICK_MS late.
+            delay(
+                if (fresh) {
+                    val elapsed = SystemClock.elapsedRealtime() - startedAt
+                    (TICK_MS - elapsed).coerceIn(100L, TICK_MS)
+                } else {
+                    READER_IDLE_TICK_MS
+                },
+            )
         }
     }
 
-    private fun readerStep() {
+    /** One reader tick; true while the live file is fresh. */
+    private fun readerStep(): Boolean {
         val now = System.currentTimeMillis()
 
         // No-history switch (1.7.24), mirrored on the reader side:
         // on the on-transition, purge any recorded files the writer
         // has not got to yet (it may be dead) and empty the mirror,
         // so the chart and week views clear this session instead of
-        // showing stale history until a restart.
+        // showing stale history until a restart. The live file is
+        // purged too (audit #198, the same rule as one-tap clear): a
+        // live writer republishes it scrubbed on its next tick, a
+        // dead one leaves nothing behind.
         val noHistory = noHistoryFlag()
         noHistoryNow = noHistory
         if (noHistory && !readerNoHistoryApplied) {
             readerNoHistoryApplied = true
             deleteRecordedHistoryFiles()
+            TrafficFileIo.deleteWithSidecars(liveFile())
             readerHistoryPoints = emptyList()
             readerDisconnects = emptyList()
             synchronized(dailyStore) { runCatching { dailyStore.load() } }
@@ -1492,11 +1599,13 @@ object TrafficSampler {
             readerDailyModified = dailyFile().lastModified()
             readerMonthlyModified = monthlyFile().lastModified()
             snapshot = snapshot.copy(
+                samples = emptyList(),
                 historyPoints = emptyList(),
                 disconnectTimes = emptyList(),
                 todayUp = 0L,
                 todayDown = 0L,
                 todayConnectedSeconds = 0L,
+                stallCount = 0,
             )
         }
         if (!noHistory) readerNoHistoryApplied = false
@@ -1514,51 +1623,13 @@ object TrafficSampler {
             )
         }
 
-        val live = readJson(liveFile())
-
-        if (live == null) {
-            if (snapshot.running) snapshot = TrafficSnapshot()
-            return
-        }
-
-        val updatedAtWall = live.optLong("updatedAtWall", 0L)
-        val stale = now - updatedAtWall > LIVE_STALE_MS
-
-        if (stale) {
-            // The writer is gone (its process hosts the tunnel, so
-            // the tunnel is gone too): show the session as stopped,
-            // keeping the last recorded chart on screen — unless
-            // no-history is on, in which case there is no recorded
-            // chart to keep.
-            if (snapshot.running || (noHistory && snapshot.historyPoints.isNotEmpty())) {
-                snapshot = snapshot.copy(
-                    running = false,
-                    upRate = 0L,
-                    downRate = 0L,
-                    historyPoints = if (noHistory) {
-                        emptyList()
-                    } else {
-                        snapshot.historyPoints
-                    },
-                    disconnectTimes = if (noHistory) {
-                        emptyList()
-                    } else {
-                        snapshot.disconnectTimes
-                    },
-                    todayUp = if (noHistory) 0L else snapshot.todayUp,
-                    todayDown = if (noHistory) 0L else snapshot.todayDown,
-                    todayConnectedSeconds = if (noHistory) {
-                        0L
-                    } else {
-                        snapshot.todayConnectedSeconds
-                    },
-                )
-            }
-            return
-        }
-
-        // The daily store backs the week views: reload it when the
-        // writer's saves land, at most every few seconds.
+        // Audit #199: the daily/monthly mirrors reload on their own
+        // mtimes, BEFORE any live-file freshness gate. These used
+        // to sit behind the stale return below, so once the writer
+        // died the week views and the month bar froze at whatever
+        // the reader last mirrored, even though newer totals were
+        // already on disk. A deleted file (mtime 0) reloads as
+        // zeroes the same way.
         val dailyModified = dailyFile().lastModified()
         if (dailyModified != readerDailyModified &&
             now - readerDailyReloadAt > 4_000L
@@ -1569,8 +1640,6 @@ object TrafficSampler {
                 runCatching { dailyStore.load() }
             }
         }
-
-        // The monthly store backs the free-user bar: same mirror.
         val monthlyModified = monthlyFile().lastModified()
         if (monthlyModified != readerMonthlyModified &&
             now - readerMonthlyReloadAt > 4_000L
@@ -1582,7 +1651,108 @@ object TrafficSampler {
             }
         }
 
-        if (updatedAtWall == readerLiveStamp) return
+        // Audit #198: a clear the writer has not purged yet. Any
+        // live file present now predates that purge (or was
+        // published by a writer mid-tick), so its today totals,
+        // samples and stalls must not mirror back over the clear.
+        val clearPending = clearRequestFile().exists()
+        val scrubbed = noHistory || clearPending
+
+        val live = readJson(liveFile())
+
+        if (live == null) {
+            when {
+                scrubbed -> snapshot = snapshot.copy(
+                    running = false,
+                    upRate = 0L,
+                    downRate = 0L,
+                    samples = emptyList(),
+                    todayUp = 0L,
+                    todayDown = 0L,
+                    todayConnectedSeconds = 0L,
+                    stallCount = 0,
+                )
+                snapshot.running -> snapshot = TrafficSnapshot()
+            }
+            return false
+        }
+
+        val updatedAtWall = live.optLong("updatedAtWall", 0L)
+        val stale = now - updatedAtWall > LIVE_STALE_MS
+
+        if (stale) {
+            // The writer is gone (its process hosts the tunnel, so
+            // the tunnel is gone too): show the session as stopped,
+            // keeping the last recorded chart on screen — unless
+            // the records were cleared / no-history is on, in which
+            // case there is no recorded chart or today count to
+            // keep (audit #198: the stale branch used to preserve
+            // the cleared today count indefinitely).
+            if (snapshot.running || scrubbed) {
+                snapshot = snapshot.copy(
+                    running = false,
+                    upRate = 0L,
+                    downRate = 0L,
+                    samples = if (scrubbed) {
+                        emptyList()
+                    } else {
+                        snapshot.samples
+                    },
+                    historyPoints = if (scrubbed) {
+                        emptyList()
+                    } else {
+                        snapshot.historyPoints
+                    },
+                    disconnectTimes = if (scrubbed) {
+                        emptyList()
+                    } else {
+                        snapshot.disconnectTimes
+                    },
+                    todayUp = if (scrubbed) 0L else snapshot.todayUp,
+                    todayDown = if (scrubbed) 0L else snapshot.todayDown,
+                    todayConnectedSeconds = if (scrubbed) {
+                        0L
+                    } else {
+                        snapshot.todayConnectedSeconds
+                    },
+                    stallCount = if (scrubbed) 0 else snapshot.stallCount,
+                )
+            }
+            return false
+        }
+
+        if (clearPending) {
+            // Fresh live file, but the writer has not purged the
+            // clear yet: mirror only the live session state, never
+            // the recorded today/samples/stalls it still carries.
+            // The writer's scrubbed rewrite carries a newer stamp
+            // and mirrors normally once the sentinel is gone.
+            readerLiveStamp = updatedAtWall
+            snapshot = snapshot.copy(
+                running = live.optBoolean("running"),
+                packedTotal = if (live.optInt("v") >= 2) {
+                    live.optLong("packedTotal")
+                } else {
+                    0L
+                },
+                upRate = live.optLong("upRate"),
+                downRate = live.optLong("downRate"),
+                samples = emptyList(),
+                historyPoints = emptyList(),
+                disconnectTimes = emptyList(),
+                todayUp = 0L,
+                todayDown = 0L,
+                todayConnectedSeconds = 0L,
+                sessionUpBytes = live.optLong("sessionUp"),
+                sessionDownBytes = live.optLong("sessionDown"),
+                stallCount = 0,
+            )
+            readerHistoryPoints = emptyList()
+            readerDisconnects = emptyList()
+            return true
+        }
+
+        if (updatedAtWall == readerLiveStamp) return true
         readerLiveStamp = updatedAtWall
 
         val historyStamp = live.optLong("historyStamp", 0L)
@@ -1646,5 +1816,6 @@ object TrafficSampler {
             sessionDownBytes = live.optLong("sessionDown"),
             stallCount = live.optInt("stallCount"),
         )
+        return true
     }
 }

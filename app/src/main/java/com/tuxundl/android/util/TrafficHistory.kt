@@ -206,6 +206,12 @@ data class HealthSegment(
  * first healthy probe after the run (or to [nowMillis] when the run
  * is still going); unstable segment ends extend 15 s past the
  * window's last probe, up to the next probe.
+ *
+ * Audit #203: adjacency alone is not continuity. Probes more than
+ * [MAX_PROBE_GAP_MS] apart (process frozen, tunnel down, probes
+ * skipped) break runs and windows instead of being stitched into a
+ * segment spanning the silent gap, and a run's end never extends
+ * across such a gap.
  */
 fun analyzeHealth(probes: List<DelaySample>, nowMillis: Long): List<HealthSegment> {
     if (probes.size < MIN_RUN) return emptyList()
@@ -215,9 +221,26 @@ fun analyzeHealth(probes: List<DelaySample>, nowMillis: Long): List<HealthSegmen
     val inOutage = BooleanArray(sorted.size)
     val inPoor = BooleanArray(sorted.size)
 
+    // Two probes belong to the same stretch only when they are at
+    // most about two probe periods apart (audit #203).
+    fun contiguous(index: Int): Boolean =
+        sorted[index + 1].atMillis - sorted[index].atMillis in
+            0..MAX_PROBE_GAP_MS
+
     fun runEnd(runLast: Int): Long =
-        if (runLast + 1 < sorted.size) {
+        if (runLast + 1 < sorted.size && contiguous(runLast)) {
             sorted[runLast + 1].atMillis
+        } else if (runLast + 1 < sorted.size) {
+            // The next probe is across a silent gap: this run only
+            // speaks for one probe period past its last probe.
+            sorted[runLast].atMillis + PROBE_INTERVAL_MS
+        } else if (nowMillis - sorted[runLast].atMillis >
+            MAX_PROBE_GAP_MS
+        ) {
+            // No probe for a long while: the run is not known to
+            // still be going, so it ends one period after its last
+            // probe instead of stretching to now.
+            sorted[runLast].atMillis + PROBE_INTERVAL_MS
         } else {
             maxOf(nowMillis, sorted[runLast].atMillis)
         }
@@ -230,7 +253,11 @@ fun analyzeHealth(probes: List<DelaySample>, nowMillis: Long): List<HealthSegmen
             continue
         }
         var j = i
-        while (j + 1 < sorted.size && sorted[j + 1].delayMs < 0) j++
+        while (j + 1 < sorted.size && sorted[j + 1].delayMs < 0 &&
+            contiguous(j)
+        ) {
+            j++
+        }
         if (j - i + 1 >= MIN_RUN) {
             segments += HealthSegment(sorted[i].atMillis, runEnd(j), HealthKind.Outage)
             for (k in i..j) inOutage[k] = true
@@ -249,7 +276,7 @@ fun analyzeHealth(probes: List<DelaySample>, nowMillis: Long): List<HealthSegmen
             continue
         }
         var j = i
-        while (j + 1 < sorted.size && isBad(j + 1)) j++
+        while (j + 1 < sorted.size && isBad(j + 1) && contiguous(j)) j++
         if (j - i + 1 >= MIN_RUN) {
             segments += HealthSegment(sorted[i].atMillis, runEnd(j), HealthKind.Poor)
             for (k in i..j) inPoor[k] = true
@@ -268,6 +295,8 @@ fun analyzeHealth(probes: List<DelaySample>, nowMillis: Long): List<HealthSegmen
         val window = sorted.subList(w, w + UNSTABLE_WINDOW_PROBES)
         val clean = (w until w + UNSTABLE_WINDOW_PROBES).none { k ->
             inOutage[k] || inPoor[k]
+        } && (w until w + UNSTABLE_WINDOW_PROBES - 1).all { k ->
+            contiguous(k)
         }
         if (clean &&
             summarizeQuality(window).rating == QualityRating.Unstable
@@ -379,3 +408,11 @@ const val UNSTABLE_WINDOW_PROBES = 4
 
 /** Gap between two delay probes, ms (1.7.8, item 6). */
 const val PROBE_INTERVAL_MS = 15_000L
+
+/**
+ * Widest gap between neighbouring probes that still counts as one
+ * continuous stretch (audit #203): about two probe periods, which
+ * absorbs a slow probe or one skipped launch but breaks across a
+ * freeze / tunnel-down silence.
+ */
+const val MAX_PROBE_GAP_MS = 2 * PROBE_INTERVAL_MS

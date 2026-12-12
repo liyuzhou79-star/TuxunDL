@@ -163,7 +163,10 @@ object SelfUpdate {
      * no-op; a call after a failure retries from scratch.
      */
     fun start(context: Context, info: UpdateInfo) {
-        val url = info.downloadUrl
+        // Audit #206: only an https download URL may start; a
+        // non-https one converges to the same failure as a missing
+        // URL below instead of being fetched.
+        val url = httpsUrlOrNull(info.downloadUrl)
         val appContext = context.applicationContext
 
         synchronized(this) {
@@ -317,7 +320,11 @@ object SelfUpdate {
     /**
      * GET [url] into [dest], following redirects by hand (GitHub
      * asset URLs redirect to storage hosts) and publishing progress
-     * into [state] as it goes.
+     * into [state] as it goes. Every hop — the first URL and each
+     * redirect target — must be https (audit #206); a downgrade or
+     * a non-http scheme fails the download instead of being
+     * followed. Hosts are not allow-listed, so GitHub's redirect
+     * to *.githubusercontent.com keeps working.
      */
     private suspend fun downloadTo(
         url: String,
@@ -329,6 +336,9 @@ object SelfUpdate {
         var redirects = 0
 
         while (true) {
+            if (httpsUrlOrNull(currentUrl) == null) {
+                throw java.io.IOException("non-https download URL")
+            }
             val connection = URL(currentUrl).openConnection() as HttpURLConnection
             activeConnection = connection
 
@@ -346,6 +356,9 @@ object SelfUpdate {
                         throw java.io.IOException("bad redirect")
                     }
                     currentUrl = URL(URL(currentUrl), location).toString()
+                    if (httpsUrlOrNull(currentUrl) == null) {
+                        throw java.io.IOException("non-https redirect")
+                    }
                     continue
                 }
 
