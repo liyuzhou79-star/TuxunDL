@@ -6,6 +6,14 @@ import androidx.room.TypeConverters
 import com.tuxundl.android.service.model.Profile
 import java.util.*
 
+/**
+ * #71: [source] holds the stored form of the subscription link —
+ * ciphertext (`enc:v1:`-prefixed, see [SourceCrypto]) on API 23+,
+ * plaintext only on API 21/22 or before [SourceMigration] has
+ * swept the row. Never hand this value to a fetcher or the UI
+ * directly; go through [SourceCrypto.decrypt] (ProfileManager's
+ * resolveProfile and ProfileProcessor already do).
+ */
 @Entity(tableName = "pending", primaryKeys = ["uuid"])
 @TypeConverters(Converters::class)
 data class Pending(

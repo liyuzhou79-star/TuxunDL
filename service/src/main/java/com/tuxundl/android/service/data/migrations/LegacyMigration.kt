@@ -8,6 +8,7 @@ import androidx.core.text.isDigitsOnly
 import com.tuxundl.android.common.log.Log
 import com.tuxundl.android.service.data.Pending
 import com.tuxundl.android.service.data.PendingDao
+import com.tuxundl.android.service.data.SourceCrypto
 import com.tuxundl.android.service.model.Profile
 import com.tuxundl.android.service.util.generateProfileUUID
 import com.tuxundl.android.service.util.pendingDir
@@ -90,7 +91,15 @@ private suspend fun migrationFromLegacy234(
                 uuid = generateProfileUUID(),
                 name = cursor.getString(name),
                 type = newType,
-                source = if (newType != Profile.Type.File) cursor.getString(uri) else "",
+                // #71: migrated links land encrypted, not as a
+                // fresh plaintext row for the sweep to find.
+                source = SourceCrypto.encrypt(
+                    if (newType != Profile.Type.File) {
+                        cursor.getString(uri) ?: ""
+                    } else {
+                        ""
+                    }
+                ),
                 interval = if (version == 2) intervalValue * 1000 else intervalValue,
                 0,0,0,0
                 )
@@ -164,7 +173,7 @@ private suspend fun migrationFromLegacy1(context: Context, legacy: SQLiteDatabas
                 uuid = generateProfileUUID(),
                 name = cursor.getString(name),
                 type = newType,
-                source = source,
+                source = SourceCrypto.encrypt(source),
                 interval = 0,
                 0,0,0,0
             )

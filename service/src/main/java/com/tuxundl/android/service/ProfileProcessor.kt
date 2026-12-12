@@ -10,6 +10,7 @@ import com.tuxundl.android.service.data.Imported
 import com.tuxundl.android.service.data.ImportedDao
 import com.tuxundl.android.service.data.Pending
 import com.tuxundl.android.service.data.PendingDao
+import com.tuxundl.android.service.data.SourceCrypto
 import com.tuxundl.android.service.model.Profile
 import com.tuxundl.android.service.remote.IFetchObserver
 import com.tuxundl.android.service.store.ServiceStore
@@ -45,11 +46,22 @@ object ProfileProcessor {
     suspend fun apply(context: Context, uuid: UUID, callback: IFetchObserver? = null): Boolean {
         return withContext(NonCancellable) {
             processLock.withLock {
-                val snapshot = profileFilesLock.withLock {
+                // #71: snapshot stays the raw Pending row (the
+                // mid-save equality check below compares it with
+                // the stored row), so the decrypted link travels
+                // beside it instead of replacing snapshot.source.
+                val (snapshot, plainSource) = profileFilesLock.withLock {
                     val pending =
                         PendingDao().queryByUUID(uuid) ?: throw IllegalArgumentException("profile $uuid not found")
 
-                    pending.enforceFieldValid()
+                    val plainSource = SourceCrypto.decrypt(pending.source)
+                    if (plainSource == SourceCrypto.KEEP_EXISTING) {
+                        throw IllegalStateException(
+                            "Subscription source could not be decrypted"
+                        )
+                    }
+
+                    pending.enforceFieldValid(plainSource)
 
                     context.processingDir.deleteRecursively()
                     context.processingDir.mkdirs()
@@ -57,7 +69,7 @@ object ProfileProcessor {
                     context.pendingDir.resolve(pending.uuid.toString())
                         .copyRecursively(context.processingDir, overwrite = true)
 
-                    pending
+                    pending to plainSource
                 }
 
                 // #21: snapshot is a raw Pending row — its ageSecretKey
@@ -76,7 +88,7 @@ object ProfileProcessor {
                             ?.takeIf { it.isNotBlank() }
                     )
 
-                    fetchProfile(context, snapshot.uuid, snapshot.source, force, callback)
+                    fetchProfile(context, snapshot.uuid, plainSource, force, callback)
                 }
                 val subscriptionInfo = fetched.subscriptionInfo
 
@@ -95,7 +107,10 @@ object ProfileProcessor {
                             snapshot.uuid,
                             snapshot.name,
                             snapshot.type,
-                            snapshot.source,
+                            // #71: ciphertext verbatim from the
+                            // pending row (encrypt is idempotent);
+                            // a plaintext row is upgraded here.
+                            SourceCrypto.encrypt(snapshot.source),
                             updateInterval,
                             // #51: a missing subscription-userinfo
                             // field keeps the old value instead of
@@ -147,9 +162,20 @@ object ProfileProcessor {
     suspend fun update(context: Context, uuid: UUID, callback: IFetchObserver?): Boolean {
         return withContext(NonCancellable) {
             processLock.withLock {
-                val snapshot = profileFilesLock.withLock {
+                // #71: same raw-snapshot discipline as apply():
+                // the decrypted link travels beside the row so
+                // the changed-mid-fetch equality check below
+                // still compares stored form with stored form.
+                val (snapshot, plainSource) = profileFilesLock.withLock {
                     val imported =
                         ImportedDao().queryByUUID(uuid) ?: throw IllegalArgumentException("profile $uuid not found")
+
+                    val plainSource = SourceCrypto.decrypt(imported.source)
+                    if (plainSource == SourceCrypto.KEEP_EXISTING) {
+                        throw IllegalStateException(
+                            "Subscription source could not be decrypted"
+                        )
+                    }
 
                     context.processingDir.deleteRecursively()
                     context.processingDir.mkdirs()
@@ -161,7 +187,7 @@ object ProfileProcessor {
                     context.importedDir.resolve(imported.uuid.toString())
                         .copyRecursively(context.processingDir, overwrite = true)
 
-                    imported
+                    imported to plainSource
                 }
 
                 // #21: same as apply() — the snapshot's Room column is
@@ -174,7 +200,7 @@ object ProfileProcessor {
                             ?.takeIf { it.isNotBlank() }
                     )
 
-                    fetchProfile(context, snapshot.uuid, snapshot.source, true, callback)
+                    fetchProfile(context, snapshot.uuid, plainSource, true, callback)
                 }
                 val subscriptionInfo = fetched.subscriptionInfo
 
@@ -509,7 +535,9 @@ object ProfileProcessor {
         }
     }
 
-    private fun Pending.enforceFieldValid() {
+    // #71: validates the decrypted link, not the stored column
+    // (ciphertext would fail the scheme check as "enc").
+    private fun Pending.enforceFieldValid(source: String) {
         val scheme = Uri.parse(source)?.scheme?.lowercase(Locale.getDefault())
 
         when {

@@ -24,6 +24,7 @@ import com.tuxundl.android.common.util.componentName
 import com.tuxundl.android.common.util.setUUID
 import com.tuxundl.android.common.util.uuid
 import com.tuxundl.android.service.data.ImportedDao
+import com.tuxundl.android.service.data.SourceCrypto
 import com.tuxundl.android.service.store.ServiceStore
 import com.tuxundl.android.service.util.scrubUrl
 import com.tuxundl.android.service.util.sendProfileUpdateCompleted
@@ -137,7 +138,14 @@ class ProfileWorker : BaseService() {
         // an immediate catch-up, and re-check in 5 minutes via
         // the retry alarm in case this process dies first. The
         // next regular round is re-armed by the catch-up run.
-        if (scheduled && shouldDeferForProxy(imported.source)) {
+        // #71: imported is a raw row — decrypt before the
+        // http/private-host checks, or ciphertext would read as
+        // "not HTTP" and the deferral would never fire. An
+        // undecryptable source falls through to update(), which
+        // fails loudly and retries on the normal schedule.
+        if (scheduled &&
+            shouldDeferForProxy(SourceCrypto.decrypt(imported.source))
+        ) {
             val store = ServiceStore(this)
             store.privacyFetchWaitingUuids =
                 store.privacyFetchWaitingUuids + imported.uuid.toString()
