@@ -60,6 +60,11 @@ class TuxunWidgetProvider : AppWidgetProvider() {
             appWidgetId: Int,
         ) {
             val uiStore = UiStore(context)
+            // Rates are written by the sampler in the :background
+            // process and live in ServiceStore since 1.7.31 (see
+            // there); reading them through the multi-process store
+            // is also fresher than this process's UiStore cache.
+            val serviceStore = ServiceStore(context)
             val running = StatusClient(context).currentProfile() != null
             val options = manager.getAppWidgetOptions(appWidgetId)
             val minWidth = options.getInt(
@@ -124,9 +129,9 @@ class TuxunWidgetProvider : AppWidgetProvider() {
             if (!compact) {
                 // Rates are only meaningful while running and freshly sampled.
                 val fresh = running && !hideDetails &&
-                    System.currentTimeMillis() - uiStore.widgetUpdatedAt < 30_000L
-                val up = if (fresh) formatRate(uiStore.widgetUpRate) else "—"
-                val down = if (fresh) formatRate(uiStore.widgetDownRate) else "—"
+                    System.currentTimeMillis() - serviceStore.widgetUpdatedAt < 30_000L
+                val up = if (fresh) formatRate(serviceStore.widgetUpRate) else "—"
+                val down = if (fresh) formatRate(serviceStore.widgetDownRate) else "—"
                 views.setTextViewText(R.id.widget_rates, "↑ $up  ↓ $down")
             }
 

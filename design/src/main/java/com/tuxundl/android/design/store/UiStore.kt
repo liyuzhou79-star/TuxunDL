@@ -67,22 +67,13 @@ class UiStore(context: Context) {
         defaultValue = ""
     )
 
-    /** Last sampled up/down rates (bytes/s) for the home-screen widget. */
-    var widgetUpRate: Long by store.long(
-        key = "widget_up_rate",
-        defaultValue = 0L
-    )
-
-    var widgetDownRate: Long by store.long(
-        key = "widget_down_rate",
-        defaultValue = 0L
-    )
-
-    /** Epoch millis of the last widget rate sample. */
-    var widgetUpdatedAt: Long by store.long(
-        key = "widget_updated_at",
-        defaultValue = 0L
-    )
+    // Widget up/down rates live in ServiceStore since 1.7.31: the
+    // sampler writes them from the :background process, and a
+    // preferences file written from two processes loses keys —
+    // each process serializes its own whole cached map, so the
+    // sampler's stale map kept clobbering settings the UI process
+    // had just written (recovery code reverting after updates).
+    // This file is UI-process-only now; keep it that way.
 
     var showTrafficCard: Boolean by store.boolean(
         key = "show_traffic_card",
@@ -128,6 +119,7 @@ class UiStore(context: Context) {
     var hideIconRecoveryCode: String by store.string(
         key = "hide_icon_recovery_code",
         defaultValue = "",
+        commit = true
     )
 
     /** The code DialerReceiver currently answers to. */
@@ -526,13 +518,15 @@ class UiStore(context: Context) {
     /** Whether the app lock is armed (1.5.0, privacy section). */
     var appLockEnabled: Boolean by store.boolean(
         key = "app_lock_enabled",
-        defaultValue = false
+        defaultValue = false,
+        commit = true
     )
 
     /** App-lock kind: 0 = pattern, 1 = numeric PIN, 2 = password (1.5.0). */
     var appLockType: Int by store.int(
         key = "app_lock_type",
-        defaultValue = 1
+        defaultValue = 1,
+        commit = true
     )
 
     /**
@@ -541,7 +535,8 @@ class UiStore(context: Context) {
      */
     var appLockSalt: String by store.string(
         key = "app_lock_salt",
-        defaultValue = ""
+        defaultValue = "",
+        commit = true
     )
 
     /**
@@ -551,7 +546,8 @@ class UiStore(context: Context) {
      */
     var appLockHash: String by store.string(
         key = "app_lock_hash",
-        defaultValue = ""
+        defaultValue = "",
+        commit = true
     )
 
     /**
@@ -560,7 +556,8 @@ class UiStore(context: Context) {
      */
     var appLockRelockMinutes: Int by store.int(
         key = "app_lock_relock_minutes",
-        defaultValue = 1
+        defaultValue = 1,
+        commit = true
     )
 
     /**
@@ -571,7 +568,8 @@ class UiStore(context: Context) {
      */
     var appLockBiometric: Boolean by store.boolean(
         key = "app_lock_biometric",
-        defaultValue = true
+        defaultValue = true,
+        commit = true
     )
 
     /**
@@ -581,7 +579,8 @@ class UiStore(context: Context) {
      */
     var appLockFailCount: Int by store.int(
         key = "app_lock_fail_count",
-        defaultValue = 0
+        defaultValue = 0,
+        commit = true
     )
 
     /**
@@ -592,7 +591,8 @@ class UiStore(context: Context) {
      */
     var appLockCooldownUntil: Long by store.long(
         key = "app_lock_cooldown_until",
-        defaultValue = 0L
+        defaultValue = 0L,
+        commit = true
     )
 
     companion object {

@@ -8,6 +8,7 @@ import android.webkit.WebStorage
 import com.tuxundl.android.TuxunWidgetProvider
 import com.tuxundl.android.common.log.Log
 import com.tuxundl.android.design.store.UiStore
+import com.tuxundl.android.service.store.ServiceStore
 import com.tuxundl.android.log.CrashLog
 import java.io.File
 import java.util.concurrent.CountDownLatch
@@ -187,9 +188,12 @@ object PrivacyCleanup {
     fun clearWidgetCache(context: Context) {
         val uiStore = UiStore(context)
         uiStore.widgetNodeName = ""
-        uiStore.widgetUpRate = 0L
-        uiStore.widgetDownRate = 0L
-        uiStore.widgetUpdatedAt = 0L
+        // Rates live in ServiceStore since 1.7.31 (sampler writes
+        // them from the :background process).
+        val serviceStore = ServiceStore(context)
+        serviceStore.widgetUpRate = 0L
+        serviceStore.widgetDownRate = 0L
+        serviceStore.widgetUpdatedAt = 0L
         runCatching { TuxunWidgetProvider.requestUpdate(context) }
     }
 

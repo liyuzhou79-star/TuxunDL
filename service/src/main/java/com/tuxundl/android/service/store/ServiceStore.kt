@@ -174,4 +174,31 @@ class ServiceStore(context: Context) {
         key = "privacy_no_traffic_history",
         defaultValue = false
     )
+
+    /**
+     * Last sampled up/down rates (bytes/s) and sample time for the
+     * home-screen widget (moved from UiStore in 1.7.31). The
+     * sampler writes these from the :background process every
+     * 5 seconds; in UiStore's UI-process file that made the file
+     * two-writer, and each process serializes its whole cached
+     * map on write — the sampler's stale map kept clobbering
+     * settings the UI had just written (custom recovery code and
+     * other settings reverting after updates/restarts). Here the
+     * write stays in the background process and the widget reads
+     * through MultiProcessPreference, so both sides are fresh.
+     */
+    var widgetUpRate: Long by store.long(
+        key = "widget_up_rate",
+        defaultValue = 0L
+    )
+
+    var widgetDownRate: Long by store.long(
+        key = "widget_down_rate",
+        defaultValue = 0L
+    )
+
+    var widgetUpdatedAt: Long by store.long(
+        key = "widget_updated_at",
+        defaultValue = 0L
+    )
 }
