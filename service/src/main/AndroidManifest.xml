@@ -4,7 +4,8 @@
     <!-- #21: security-crypto declares minSdk 23 (verified in its AAR
          manifest) while the app supports 21; the library is only ever
          touched behind an SDK_INT >= 23 check (see AgeKeyStore), so
-         allow the merge. -->
+         allow the merge. 1.7.41: it is legacy-read-only now and goes
+         away with the dependency once TorLocalStore migrates too. -->
     <uses-sdk tools:overrideLibrary="androidx.security.crypto" />
 
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />

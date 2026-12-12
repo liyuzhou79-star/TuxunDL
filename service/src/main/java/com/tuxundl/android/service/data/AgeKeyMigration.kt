@@ -18,23 +18,33 @@ import java.util.UUID
  *
  * API 21/22: returns immediately without leaving a marker — those
  * devices keep the keys in Room (the design card's stated boundary).
+ *
+ * 1.7.41: before the Room check, [AgeKeyStore.migrateLegacy]
+ * drains the pre-1.7.41 EncryptedSharedPreferences file into the
+ * Keystore AES-GCM store. That drain is best-effort and separate:
+ * if it cannot run yet (Keystore locked), dual-read in
+ * [AgeKeyStore.read] keeps serving the legacy entries and the
+ * drain retries on the next launch. The Room move below writes
+ * through [AgeKeyStore.put], so it lands in the new store; if the
+ * Keystore is broken the put throws, Room is untouched, and the
+ * next launch retries — the same guarantee as before.
  */
 object AgeKeyMigration {
     suspend fun run(context: Context) {
         if (!AgeKeyStore.isSupported()) {
-            Log.d("AgeKeyMigration skipped: EncryptedSharedPreferences needs API 23+")
+            Log.d("AgeKeyMigration skipped: encrypted Age store needs API 23+")
             return
         }
 
-        val prefs = AgeKeyStore.open(context) ?: run {
-            // Keystore locked / unavailable (e.g. device just rebooted):
-            // skip silently, no marker, retry on the next launch.
-            Log.w("AgeKeyMigration skipped: encrypted store unavailable, will retry on next launch")
-            return
-        }
+        // Drain the legacy security-crypto file first, so the
+        // marker check below sees the marker in the new store and
+        // no entry is left depending on the deprecated library.
+        // Failure only defers the drain; it must not block the
+        // Room move or lose anything.
+        AgeKeyStore.migrateLegacy(context)
 
         try {
-            if (prefs.getString(AgeKeyStore.MIGRATED_KEY, null) == "1") return
+            if (AgeKeyStore.isMigrated(context)) return
 
             // 1. Collect every non-blank key from both tables. A UUID
             // that is in both tables keeps the pending value: pending
@@ -51,15 +61,12 @@ object AgeKeyMigration {
                     ?.let { keys.add(uuid to it) }
             }
 
-            // 2. All of them into the encrypted store first. If this
-            // commit fails, Room is untouched and there is no marker.
-            val editor = prefs.edit()
+            // 2. All of them into the encrypted store first. Each
+            // put commits on its own; a failure throws before the
+            // NULL step, Room is untouched, and the entries already
+            // written are rewritten identically next launch.
             for ((uuid, key) in keys) {
-                editor.putString(uuid.toString(), key)
-            }
-            if (!editor.commit()) {
-                Log.w("AgeKeyMigration aborted: encrypted store write failed, Room values kept")
-                return
+                AgeKeyStore.put(context, uuid, key)
             }
 
             // 3. Only now NULL the Room columns (direct SQL, not entity
@@ -80,7 +87,7 @@ object AgeKeyMigration {
 
             // 5. Mark done. If this write fails, the next launch reruns
             // a no-op (Room is already NULL) and marks it then.
-            if (!prefs.edit().putString(AgeKeyStore.MIGRATED_KEY, "1").commit()) {
+            if (!AgeKeyStore.markMigrated(context)) {
                 Log.w("AgeKeyMigration marker write failed, will rerun on next launch")
             } else {
                 Log.d("AgeKeyMigration done: moved ${keys.size} Age key(s) to encrypted storage")
