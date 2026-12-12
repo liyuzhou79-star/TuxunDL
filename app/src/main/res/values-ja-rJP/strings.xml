@@ -338,6 +338,7 @@
     <string name="privacy_dns_anti_leak_summary">DNSクエリをプロキシ経由で暗号化し、通信事業者にアクセス先ドメインを見られないようにします。次回接続時に有効になります。</string>
     <string name="privacy_dns_anti_leak_custom_dns">サーバーリストはカスタムDNSが管理しています</string>
     <string name="privacy_dns_anti_leak_not_effective">現在のプロファイルでは有効になっていません</string>
+    <string name="privacy_dns_antileak_no_proxy_target">現在のプロファイルには使えるプロキシ出口がないため、DNS が直接送信される可能性があります</string>
     <string name="privacy_dns_anti_leak_manual">上書き設定で手動変更されたため、漏洩防止はオフになっています</string>
     <string name="privacy_dns_anti_leak_restored">元のDNS設定に戻しました。次回接続時に有効になります</string>
     <string name="privacy_fetch_via_proxy">プロファイル更新をプロキシ経由にする</string>

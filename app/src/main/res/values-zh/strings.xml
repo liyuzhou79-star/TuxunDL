@@ -338,6 +338,7 @@
     <string name="privacy_dns_anti_leak_summary">DNS 查询强制走代理并加密，防止运营商看到你访问的域名。下次连接生效。</string>
     <string name="privacy_dns_anti_leak_custom_dns">服务器列表由自定义 DNS 接管</string>
     <string name="privacy_dns_anti_leak_not_effective">当前订阅未生效</string>
+    <string name="privacy_dns_antileak_no_proxy_target">当前订阅没有可用的代理出口，DNS 仍可能直连</string>
     <string name="privacy_dns_anti_leak_manual">已被覆写设置手动改动，防泄漏已关闭</string>
     <string name="privacy_dns_anti_leak_restored">已恢复原 DNS 设置，下次连接生效</string>
     <string name="privacy_fetch_via_proxy">订阅更新走代理</string>

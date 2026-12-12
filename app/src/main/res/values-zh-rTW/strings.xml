@@ -325,6 +325,7 @@
     <string name="privacy_dns_anti_leak_summary">DNS 查詢強制走代理並加密，防止電信業者看到你造訪的網域。下次連線生效。</string>
     <string name="privacy_dns_anti_leak_custom_dns">伺服器清單由自訂 DNS 接管</string>
     <string name="privacy_dns_anti_leak_not_effective">目前訂閱未生效</string>
+    <string name="privacy_dns_antileak_no_proxy_target">目前訂閱沒有可用的代理出口，DNS 仍可能直連</string>
     <string name="privacy_dns_anti_leak_manual">已被覆寫設定手動改動，防洩漏已關閉</string>
     <string name="privacy_dns_anti_leak_restored">已恢復原 DNS 設定，下次連線生效</string>
     <string name="privacy_fetch_via_proxy">訂閱更新走代理</string>

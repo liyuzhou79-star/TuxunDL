@@ -338,6 +338,7 @@
     <string name="privacy_dns_anti_leak_summary">DNS-запросы принудительно идут через прокси и шифруются, чтобы оператор не видел посещаемые домены. Применится при следующем подключении.</string>
     <string name="privacy_dns_anti_leak_custom_dns">Список серверов управляется пользовательским DNS</string>
     <string name="privacy_dns_anti_leak_not_effective">Не действует для текущего профиля</string>
+    <string name="privacy_dns_antileak_no_proxy_target">У текущего профиля нет доступного прокси-выхода, DNS может идти напрямую</string>
     <string name="privacy_dns_anti_leak_manual">Изменено вручную в настройках переопределения; защита от утечек отключена</string>
     <string name="privacy_dns_anti_leak_restored">Исходные настройки DNS восстановлены; применится при следующем подключении</string>
     <string name="privacy_fetch_via_proxy">Обновление профилей через прокси</string>
