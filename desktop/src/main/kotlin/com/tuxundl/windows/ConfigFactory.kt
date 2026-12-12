@@ -21,6 +21,20 @@ package com.tuxundl.windows
  * - The TUN switch always wins over whatever tun: block the
  *   subscription ships: on forces enable=true / stack=system, off
  *   forces enable=false.
+ *
+ * Key matching (win 1.6.15, audit #42): the desktop has no YAML
+ * library, so top-level keys are matched with normalization instead
+ * of an exact prefix: surrounding whitespace is trimmed, whitespace
+ * before the colon is allowed, one pair of quotes is stripped, and
+ * case is ignored. Every top-level occurrence of a managed key —
+ * including duplicates and each occurrence's indented block value —
+ * is removed, then exactly one canonical key is written back, so a
+ * subscription can never leave a second mixed-port /
+ * external-controller / allow-lan (or a second secret / tun block)
+ * behind for the core to pick instead of ours. Indented lines are
+ * never top-level keys, so nested content (a dns: mode:, a proxy
+ * named like a managed key, block-scalar text) is left untouched,
+ * as are all unmanaged top-level keys and their blocks.
  */
 object ConfigFactory {
 
@@ -43,7 +57,10 @@ object ConfigFactory {
         val safeLogLevel = if (logLevel in LOG_LEVELS) logLevel else "info"
         val safeMode = if (mode in CORE_MODES) mode else "rule"
 
-        var out = profileYaml
+        // A BOM is only legal at the very start of the stream; once
+        // keys are inserted above the first line it would sit in the
+        // middle of the document, so drop it up front.
+        var out = profileYaml.removePrefix("\uFEFF")
         // #19 (option 1): strip the subscription's own secrets.
         out = removeTopLevel(out, "secret")
         out = removeTopLevel(out, "external-controller-secret")
@@ -57,67 +74,300 @@ object ConfigFactory {
         return out
     }
 
-    private fun hasTopLevel(yaml: String, key: String): Boolean =
-        yaml.lineSequence().any { it.startsWith("$key:") }
-
-    /** Delete every column-0 `key:` line (all occurrences). */
-    private fun removeTopLevel(yaml: String, key: String): String =
-        yaml.lines().filterNot { it.startsWith("$key:") }.joinToString("\n")
+    // ---- normalized key matching (audit #42) ----
 
     /**
-     * Replace a top-level `key:` line when present, otherwise prepend
-     * the key. Only column-0 keys are touched, so nested profile
-     * content is never rewritten.
+     * Normalized key of a column-0 mapping line, or null when the
+     * line is not a top-level key line: blank, a comment, indented
+     * (a nested sub-key is never a top-level key), a list item, or
+     * no key colon at all. Normalization: whitespace around the key
+     * and before the colon is trimmed, one pair of single or double
+     * quotes is stripped, and the result is lower-cased, so
+     * "Mixed-Port : 7890", "'mixed-port': 7890" and "mixed-port: 7890"
+     * all read as "mixed-port".
+     */
+    private fun topLevelKey(line: String): String? {
+        if (line.isEmpty()) return null
+        val first = line[0]
+        if (first == ' ' || first == '\t' || first == '#') return null
+        if (first == '"' || first == '\'') return quotedKey(line, first)
+        // Plain key: the delimiter colon is the first colon followed
+        // by a space, tab, comment start, or end of line. That keeps
+        // a value containing colons ("127.0.0.1:9090") from being
+        // split, and a key that itself contains a colon
+        // ("mode:x: y" — the key is "mode:x") from being mistaken
+        // for the managed key "mode".
+        var colon = -1
+        for (i in line.indices) {
+            if (line[i] != ':') continue
+            val next = line.getOrNull(i + 1)
+            if (next == null || next == ' ' || next == '\t' || next == '#') {
+                colon = i
+                break
+            }
+        }
+        if (colon < 0) {
+            // No delimiter colon: "mode:rule" is not valid YAML
+            // mapping syntax, but it is plainly an attempt at the
+            // key, so fall back to the first colon. Callers only
+            // ever act on an exact managed-key match.
+            colon = line.indexOf(':')
+            if (colon < 0) return null
+        }
+        val raw = line.substring(0, colon).trim()
+        if (raw.isEmpty()) return null
+        // Indicators that cannot start a plain key we manage; in
+        // particular a list item ("- mode: rule") or a flow entry
+        // ("{mode: rule}") must never read as a top-level key.
+        if (raw[0] in "-?[]{},&*!|>%@`") return null
+        return raw.lowercase()
+    }
+
+    /** Normalized key of a quoted column-0 key line, or null. */
+    private fun quotedKey(line: String, quote: Char): String? {
+        val sb = StringBuilder()
+        var i = 1
+        while (i < line.length) {
+            val c = line[i]
+            if (quote == '"' && c == '\\' && i + 1 < line.length) {
+                val next = line[i + 1]
+                val unicode = if (next == 'u' && i + 5 < line.length) {
+                    line.substring(i + 2, i + 6).toIntOrNull(16)
+                } else {
+                    null
+                }
+                if (unicode != null) {
+                    sb.append(unicode.toChar())
+                    i += 6
+                } else {
+                    sb.append(next)
+                    i += 2
+                }
+                continue
+            }
+            if (c == quote) {
+                if (quote == '\'' && line.getOrNull(i + 1) == '\'') {
+                    sb.append('\'')
+                    i += 2
+                    continue
+                }
+                // Closing quote: only whitespace may precede the colon.
+                var j = i + 1
+                while (j < line.length && (line[j] == ' ' || line[j] == '\t')) j++
+                if (j >= line.length || line[j] != ':') return null
+                val raw = sb.toString().trim()
+                return if (raw.isEmpty()) null else raw.lowercase()
+            }
+            sb.append(c)
+            i++
+        }
+        return null
+    }
+
+    private fun indentOf(line: String): Int {
+        var i = 0
+        while (i < line.length && (line[i] == ' ' || line[i] == '\t')) i++
+        return i
+    }
+
+    private fun isListItem(line: String): Boolean {
+        val i = indentOf(line)
+        if (i >= line.length || line[i] != '-') return false
+        val next = line.getOrNull(i + 1)
+        return next == null || next == ' ' || next == '\t'
+    }
+
+    private fun isBlankOrComment(line: String): Boolean {
+        val trimmed = line.trim()
+        return trimmed.isEmpty() || trimmed.startsWith("#")
+    }
+
+    /** Whether [line] can belong to the value block of a key whose
+     *  own indent is [parentIndent]: anything more indented (nested
+     *  mapping, block-scalar body, plain-scalar continuation), plus
+     *  sequence items at the key's own indent or deeper (YAML allows
+     *  a block sequence at the same indent as its key). */
+    private fun belongsToBlock(line: String, parentIndent: Int): Boolean =
+        indentOf(line) > parentIndent ||
+            (isListItem(line) && indentOf(line) >= parentIndent)
+
+    /**
+     * Exclusive end index of the value block belonging to the key
+     * line at [start]. Blank and comment lines are only swallowed
+     * when block content follows them, so a comment introducing the
+     * next section survives a deletion, while a comment or blank
+     * line inside the block does not orphan the lines after it.
+     */
+    private fun blockEnd(lines: List<String>, start: Int, parentIndent: Int): Int {
+        var i = start + 1
+        while (i < lines.size) {
+            val line = lines[i]
+            if (isBlankOrComment(line)) {
+                var j = i
+                while (j < lines.size && isBlankOrComment(lines[j])) j++
+                if (j < lines.size && belongsToBlock(lines[j], parentIndent)) {
+                    i = j
+                    continue
+                }
+                break
+            }
+            if (!belongsToBlock(line, parentIndent)) break
+            i++
+        }
+        return i
+    }
+
+    /**
+     * Remove every top-level occurrence of [key] (normalized match),
+     * including each occurrence's block value. Returns the remaining
+     * lines and the index in them where the first removed occurrence
+     * sat, or -1 when the key never appeared.
+     */
+    private fun stripTopLevel(lines: List<String>, key: String): Pair<List<String>, Int> {
+        val kept = ArrayList<String>(lines.size)
+        var firstPos = -1
+        var i = 0
+        while (i < lines.size) {
+            if (topLevelKey(lines[i]) == key) {
+                if (firstPos < 0) firstPos = kept.size
+                i = blockEnd(lines, i, parentIndent = 0)
+            } else {
+                kept.add(lines[i])
+                i++
+            }
+        }
+        return kept to firstPos
+    }
+
+    /** Delete every top-level occurrence of [key], blocks included. */
+    private fun removeTopLevel(yaml: String, key: String): String =
+        stripTopLevel(yaml.lines(), key).first.joinToString("\n")
+
+    /**
+     * Replace all top-level occurrences of [key] with one canonical
+     * "key: value" line, written where the first occurrence sat (or
+     * prepended when the profile never had the key). Only column-0
+     * keys are touched, so nested profile content is never rewritten.
      */
     private fun overrideTopLevel(yaml: String, key: String, value: String): String {
-        val lines = yaml.lines()
-        val index = lines.indexOfFirst { it.startsWith("$key:") }
-        return if (index >= 0) {
-            lines.toMutableList()
-                .also { it[index] = "$key: $value" }
-                .joinToString("\n")
-        } else {
-            "$key: $value\n$yaml"
-        }
+        val (kept, firstPos) = stripTopLevel(yaml.lines(), key)
+        val at = if (firstPos >= 0) firstPos else prependIndex(kept)
+        val out = kept.toMutableList()
+        out.add(at.coerceIn(0, out.size), "$key: $value")
+        return out.joinToString("\n")
     }
+
+    /** Where a brand-new top-level key goes: after a leading
+     *  document-start marker ("---", with any directives or comments
+     *  before it) so the key stays inside the document, otherwise
+     *  at the very top. */
+    private fun prependIndex(lines: List<String>): Int {
+        var i = 0
+        while (i < lines.size) {
+            val trimmed = lines[i].trim()
+            if (trimmed.isEmpty() || trimmed.startsWith("#") ||
+                trimmed.startsWith("%")
+            ) {
+                i++
+                continue
+            }
+            break
+        }
+        if (i < lines.size) {
+            val trimmed = lines[i].trim()
+            if (trimmed == "---" || trimmed.startsWith("--- ") ||
+                trimmed.startsWith("---\t")
+            ) {
+                return i + 1
+            }
+        }
+        return 0
+    }
+
+    // ---- TUN block (audit #19, same normalization as #42) ----
 
     /**
      * Force the tun: block to match the TUN switch, even when the
      * subscription ships its own tun: block. On: enable=true and
      * stack=system (added when missing). Off: enable=false, the rest
      * of the block left alone. No tun: block at all and TUN off means
-     * nothing to do; TUN on appends the standard block.
+     * nothing to do; TUN on appends the standard block. Duplicate
+     * tun: blocks (in any normalized spelling) are removed — the
+     * first block's other keys are the ones kept.
      */
     private fun forceTun(yaml: String, tunMode: Boolean): String {
         val lines = yaml.lines()
-        val tunIndex = lines.indexOfFirst { it.startsWith("tun:") }
-        if (tunIndex < 0) {
+        val first = lines.indexOfFirst { topLevelKey(it) == "tun" }
+        if (first < 0) {
             return if (tunMode) yaml.trimEnd() + "\n\n" + TUN_BLOCK else yaml
         }
-        // The block runs until the next column-0 line (blank lines and
-        // comments inside do not end it; a column-0 comment does).
-        val end = (tunIndex + 1 until lines.size).firstOrNull { i ->
-            val line = lines[i]
-            line.isNotBlank() && !line.startsWith(" ") && !line.startsWith("\t")
-        } ?: lines.size
-        val block = lines.subList(tunIndex + 1, end).toMutableList()
-        // A flow-style `tun: {...}` line cannot hold nested keys: drop
-        // the inline value so the forced keys below have somewhere to go.
-        val tunLine = "tun:"
-        fun setBlockKey(key: String, value: String) {
-            val i = block.indexOfFirst { it.trimStart().startsWith("$key:") }
-            if (i >= 0) {
-                val indent = block[i].takeWhile { it == ' ' || it == '\t' }
-                    .ifEmpty { "  " }
-                block[i] = "$indent$key: $value"
+        val firstEnd = blockEnd(lines, first, parentIndent = 0)
+        // A flow-style "tun: {...}" line cannot hold nested keys: the
+        // inline value is dropped so the forced keys below have
+        // somewhere to go (the block lines, if any, are kept).
+        val block = forceTunBlock(lines.subList(first + 1, firstEnd), tunMode)
+        val tail = stripTopLevel(lines.subList(firstEnd, lines.size), "tun").first
+        return (lines.subList(0, first) + "tun:" + block + tail)
+            .joinToString("\n")
+    }
+
+    /** The child lines of the kept tun: block with enable (and, when
+     *  TUN is on, stack) forced to one canonical occurrence each. */
+    private fun forceTunBlock(block: List<String>, tunMode: Boolean): List<String> {
+        val content = block.filterNot { isBlankOrComment(it) }
+        val childIndent = content.minOfOrNull { indentOf(it) }
+        val hasMapping = childIndent != null && content.any {
+            indentOf(it) == childIndent && !isListItem(it) &&
+                topLevelKey(it.substring(childIndent)) != null
+        }
+        if (childIndent == null || !hasMapping) {
+            // Empty block, or a value that is not a mapping at all
+            // (a sequence, a bare scalar): nothing worth keeping,
+            // and keeping it next to forced mapping keys would make
+            // the output invalid YAML. Write just the forced keys.
+            val forced = mutableListOf("  enable: $tunMode")
+            if (tunMode) forced.add("  stack: system")
+            return forced
+        }
+        var kept = overrideChildKey(block, childIndent, "enable", tunMode.toString())
+        if (tunMode) {
+            kept = overrideChildKey(kept, childIndent, "stack", "system")
+        }
+        return kept
+    }
+
+    /**
+     * Replace all direct-child occurrences of [key] inside a block
+     * (normalized match, at exactly [childIndent] — a deeper nested
+     * key of the same name is not a direct child and is left alone)
+     * with one canonical line where the first occurrence sat, or
+     * appended at the end of the block when there was none.
+     */
+    private fun overrideChildKey(
+        block: List<String>,
+        childIndent: Int,
+        key: String,
+        value: String,
+    ): List<String> {
+        val kept = ArrayList<String>(block.size)
+        var firstPos = -1
+        var i = 0
+        while (i < block.size) {
+            val line = block[i]
+            val isChild = indentOf(line) == childIndent && !isListItem(line) &&
+                topLevelKey(line.substring(childIndent)) == key
+            if (isChild) {
+                if (firstPos < 0) firstPos = kept.size
+                i = blockEnd(block, i, parentIndent = childIndent)
             } else {
-                block.add("  $key: $value")
+                kept.add(line)
+                i++
             }
         }
-        setBlockKey("enable", tunMode.toString())
-        if (tunMode) setBlockKey("stack", "system")
-        return (lines.subList(0, tunIndex) + tunLine + block + lines.subList(end, lines.size))
-            .joinToString("\n")
+        val indent = " ".repeat(childIndent)
+        val at = if (firstPos >= 0) firstPos else kept.size
+        kept.add(at, "$indent$key: $value")
+        return kept
     }
 
     // The core runs with administrator/root rights in TUN mode (see
