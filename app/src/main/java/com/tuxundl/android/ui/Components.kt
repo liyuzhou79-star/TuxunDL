@@ -729,7 +729,13 @@ fun PairInputDialog(
 
     Dialog(onDismissRequest = onDismiss) {
         Card {
-            Column(modifier = Modifier.padding(20.dp)) {
+            // Scrollable like TextInputDialog (#163): small screens /
+            // landscape + keyboard must not push the buttons off-screen.
+            Column(
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp),
+            ) {
                 Text(text = title, style = MaterialTheme.typography.titleLarge)
                 Spacer(modifier = Modifier.height(16.dp))
                 OutlinedTextField(

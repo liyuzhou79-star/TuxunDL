@@ -70,8 +70,16 @@ class TuxunWidgetProvider : AppWidgetProvider() {
             val minWidth = options.getInt(
                 AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 250,
             )
-            // Narrow (2-cell) placements get the compact layout without rates.
-            val compact = minWidth < 220
+            val minHeight = options.getInt(
+                AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 110,
+            )
+            // Narrow (2-cell) placements get the compact layout
+            // without rates; so do short ones (#220): the full
+            // layout needs ~74dp, the compact one ~64dp, so a
+            // placement under 74dp tall (e.g. an old 1-cell
+            // placement from before the minHeight fix) must not
+            // use the full layout and crop its three lines.
+            val compact = minWidth < 220 || minHeight < 74
             val views = RemoteViews(
                 context.packageName,
                 if (compact) R.layout.widget_tuxun_small else R.layout.widget_tuxun,
