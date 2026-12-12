@@ -16,6 +16,10 @@ import com.tuxundl.android.ui.BackupUiState
 import com.tuxundl.android.ui.theme.TuxunDLTheme
 import com.tuxundl.android.ui.theme.customSeedColor
 import com.tuxundl.android.util.AutoBackupFile
+import com.tuxundl.android.util.BackupPasswordException
+import com.tuxundl.android.util.decryptBackupJson
+import com.tuxundl.android.util.encryptBackupJson
+import com.tuxundl.android.util.isEncryptedBackup
 import com.tuxundl.android.service.model.Profile
 import com.tuxundl.android.util.autoBackupDir
 import com.tuxundl.android.util.buildBackupJson
@@ -52,6 +56,9 @@ class BackupActivity : BaseActivity<AppSettingsDesign>() {
 
     /** Backup text held back by the offline dialog (1.7.22). */
     private var pendingRestoreText: String? = null
+
+    /** Encrypted envelope waiting for its password (1.7.24). */
+    private var pendingEncryptedText: String? = null
 
     private val exportLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/json"),
@@ -94,17 +101,18 @@ class BackupActivity : BaseActivity<AppSettingsDesign>() {
                     } ?: throw IllegalStateException("Cannot open input")
                 }
 
-                // 1.7.22: rebuilding subscriptions fetches them.
-                // Fetch-via-proxy on + offline asks once for the
-                // whole restore before anything is fetched.
-                if (restoreNeedsOfflineDialog(text)) {
-                    pendingRestoreText = text
-                    uiState.showFetchOfflineDialog = true
+                // 1.7.24: an encrypted backup asks for its
+                // password first; nothing is touched until the
+                // envelope opens.
+                if (isEncryptedBackup(text)) {
+                    pendingEncryptedText = text
+                    uiState.importPasswordError = false
+                    uiState.showImportPasswordDialog = true
                     uiState.working = false
                     return@launch
                 }
 
-                doRestore(text, directOnce = false)
+                startRestore(text)
             } catch (e: Exception) {
                 uiState.snackbarHostState.showSnackbar(
                     message = getString(R.string.backup_invalid),
@@ -137,6 +145,57 @@ class BackupActivity : BaseActivity<AppSettingsDesign>() {
         }
 
         return false
+    }
+
+    /**
+     * Restore plain backup [text], asking the offline
+     * fetch-via-proxy question first when it applies (1.7.22).
+     * Shared by the plain import path and the decrypted path.
+     */
+    private suspend fun startRestore(text: String) {
+        if (restoreNeedsOfflineDialog(text)) {
+            pendingRestoreText = text
+            uiState.showFetchOfflineDialog = true
+            return
+        }
+
+        doRestore(text, directOnce = false)
+    }
+
+    /**
+     * Try the password the user typed for an encrypted backup
+     * (1.7.24). Wrong password: error inside the dialog, dialog
+     * stays open, no data touched. Success: the decrypted text
+     * goes through the exact same restore path as a plain file.
+     */
+    private fun onImportPassword(password: String) {
+        val text = pendingEncryptedText ?: return
+        if (uiState.working) return
+
+        lifecycleScope.launch {
+            uiState.working = true
+
+            try {
+                val plain = withContext(Dispatchers.IO) {
+                    decryptBackupJson(text, password)
+                }
+
+                pendingEncryptedText = null
+                uiState.importPasswordError = false
+                uiState.showImportPasswordDialog = false
+                startRestore(plain)
+            } catch (e: BackupPasswordException) {
+                uiState.importPasswordError = true
+            } catch (e: Exception) {
+                pendingEncryptedText = null
+                uiState.showImportPasswordDialog = false
+                uiState.snackbarHostState.showSnackbar(
+                    message = getString(R.string.backup_invalid),
+                )
+            } finally {
+                uiState.working = false
+            }
+        }
     }
 
     private suspend fun doRestore(text: String, directOnce: Boolean) {
@@ -279,7 +338,31 @@ class BackupActivity : BaseActivity<AppSettingsDesign>() {
         }
     }
 
+    /**
+     * Export entry (1.7.24): with the backup-encryption switch on,
+     * straight to the set-a-password dialog; with it off, a choice
+     * dialog offers plain export (exactly as before) or encrypting
+     * this once.
+     */
     private fun onExport() {
+        if (uiState.working) return
+
+        if (uiStore.privacyBackupEncrypt) {
+            uiState.showExportPasswordDialog = true
+        } else {
+            uiState.showExportChoiceDialog = true
+        }
+    }
+
+    private fun onExportPlain() {
+        doExport(password = null)
+    }
+
+    private fun onExportEncrypted(password: String) {
+        doExport(password = password)
+    }
+
+    private fun doExport(password: String?) {
         if (uiState.working) return
 
         lifecycleScope.launch {
@@ -290,11 +373,22 @@ class BackupActivity : BaseActivity<AppSettingsDesign>() {
                 val versionName = packageManager
                     .getPackageInfo(packageName, 0).versionName ?: ""
 
-                val json = withContext(Dispatchers.IO) {
-                    buildBackupJson(this@BackupActivity, uiStore, profiles, versionName)
+                val text = withContext(Dispatchers.IO) {
+                    val json = buildBackupJson(
+                        this@BackupActivity,
+                        uiStore,
+                        profiles,
+                        versionName,
+                    )
+                    if (password == null) {
+                        json.toString(2)
+                    } else {
+                        encryptBackupJson(json.toString(), password)
+                            .toString(2)
+                    }
                 }
 
-                pendingExport = json.toString(2).toByteArray(Charsets.UTF_8)
+                pendingExport = text.toByteArray(Charsets.UTF_8)
 
                 val stamp = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
                 exportLauncher.launch("TuxunDL-backup-$stamp.json")
@@ -342,6 +436,18 @@ class BackupActivity : BaseActivity<AppSettingsDesign>() {
                         onFetchOfflineDismiss = {
                             pendingRestoreText = null
                             uiState.showFetchOfflineDialog = false
+                        },
+                        onExportPlain = { onExportPlain() },
+                        onExportEncrypted = { password ->
+                            onExportEncrypted(password)
+                        },
+                        onImportPassword = { password ->
+                            onImportPassword(password)
+                        },
+                        onImportPasswordDismiss = {
+                            pendingEncryptedText = null
+                            uiState.importPasswordError = false
+                            uiState.showImportPasswordDialog = false
                         },
                     )
                 }

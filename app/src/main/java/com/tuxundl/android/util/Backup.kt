@@ -492,3 +492,152 @@ fun Context.deleteAutoBackup(name: String): Boolean {
     val file = File(autoBackupDir(), name)
     return runCatching { file.delete() }.getOrDefault(false)
 }
+
+/**
+ * Encrypted backup envelope (1.7.24, privacy expansion section 7).
+ *
+ * Manual export with a password wraps the usual backup JSON in an
+ * envelope: {tuxundl_backup_encrypted:true, kdf:"PBKDF2-HMAC-SHA256",
+ * iterations, salt, iv, data}. The key is AES-256 derived with
+ * PBKDF2-HMAC-SHA256; data is the AES-GCM ciphertext (tag included)
+ * of the plain backup JSON, base64 like salt and iv. The plain
+ * format and BACKUP_FORMAT_VERSION are unchanged, old plain backups
+ * import as before, and automatic backups are never encrypted.
+ * The password is never stored anywhere.
+ */
+const val BACKUP_KDF_ITERATIONS = 210_000
+
+/** Thrown when an encrypted backup cannot be opened with the password. */
+class BackupPasswordException : Exception("Wrong backup password")
+
+/** True when [text] is an encrypted backup envelope, not plain JSON. */
+fun isEncryptedBackup(text: String): Boolean {
+    return runCatching {
+        JSONObject(text).optBoolean("tuxundl_backup_encrypted", false)
+    }.getOrDefault(false)
+}
+
+/** Wrap [plainJson] in an encrypted envelope under [password]. */
+fun encryptBackupJson(plainJson: String, password: String): JSONObject {
+    val random = java.security.SecureRandom()
+    val salt = ByteArray(16).also { random.nextBytes(it) }
+    val iv = ByteArray(12).also { random.nextBytes(it) }
+    val key = deriveBackupKey(password, salt, BACKUP_KDF_ITERATIONS)
+
+    val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+    cipher.init(
+        javax.crypto.Cipher.ENCRYPT_MODE,
+        javax.crypto.spec.SecretKeySpec(key, "AES"),
+        javax.crypto.spec.GCMParameterSpec(128, iv),
+    )
+    val data = cipher.doFinal(plainJson.toByteArray(Charsets.UTF_8))
+
+    return JSONObject()
+        .put("tuxundl_backup_encrypted", true)
+        .put("kdf", "PBKDF2-HMAC-SHA256")
+        .put("iterations", BACKUP_KDF_ITERATIONS)
+        .put("salt", android.util.Base64.encodeToString(salt, android.util.Base64.NO_WRAP))
+        .put("iv", android.util.Base64.encodeToString(iv, android.util.Base64.NO_WRAP))
+        .put("data", android.util.Base64.encodeToString(data, android.util.Base64.NO_WRAP))
+}
+
+/**
+ * Open an encrypted envelope with [password] and return the plain
+ * backup JSON. A wrong password (GCM tag mismatch) throws
+ * [BackupPasswordException]; a malformed envelope throws
+ * [IllegalArgumentException]. Nothing is restored here — callers
+ * hand the result to [restoreBackupJson] only after this succeeds.
+ */
+fun decryptBackupJson(envelopeText: String, password: String): String {
+    val root = runCatching { JSONObject(envelopeText) }.getOrElse {
+        throw IllegalArgumentException("Not a TuxunDL backup")
+    }
+    if (!root.optBoolean("tuxundl_backup_encrypted", false) ||
+        root.optString("kdf", "") != "PBKDF2-HMAC-SHA256"
+    ) {
+        throw IllegalArgumentException("Not an encrypted TuxunDL backup")
+    }
+
+    val iterations = root.optInt("iterations", 0)
+    // The count comes from the file; cap it so a crafted envelope
+    // cannot stall the import for minutes.
+    if (iterations !in 1..2_000_000) {
+        throw IllegalArgumentException("Bad backup KDF parameters")
+    }
+
+    val salt: ByteArray
+    val iv: ByteArray
+    val data: ByteArray
+    try {
+        salt = android.util.Base64.decode(
+            root.getString("salt"),
+            android.util.Base64.NO_WRAP,
+        )
+        iv = android.util.Base64.decode(
+            root.getString("iv"),
+            android.util.Base64.NO_WRAP,
+        )
+        data = android.util.Base64.decode(
+            root.getString("data"),
+            android.util.Base64.NO_WRAP,
+        )
+    } catch (e: Exception) {
+        throw IllegalArgumentException("Bad encrypted backup envelope")
+    }
+    if (salt.isEmpty() || iv.isEmpty() || data.isEmpty()) {
+        throw IllegalArgumentException("Bad encrypted backup envelope")
+    }
+
+    if (password.isEmpty()) throw BackupPasswordException()
+
+    val key = deriveBackupKey(password, salt, iterations)
+    val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+    cipher.init(
+        javax.crypto.Cipher.DECRYPT_MODE,
+        javax.crypto.spec.SecretKeySpec(key, "AES"),
+        javax.crypto.spec.GCMParameterSpec(128, iv),
+    )
+
+    val plain = try {
+        cipher.doFinal(data)
+    } catch (e: javax.crypto.AEADBadTagException) {
+        throw BackupPasswordException()
+    } catch (e: javax.crypto.BadPaddingException) {
+        throw BackupPasswordException()
+    }
+
+    return plain.decodeToString()
+}
+
+/**
+ * PBKDF2-HMAC-SHA256 with a 32-byte output (one block, since the
+ * hash length already equals the AES-256 key length). Written out
+ * by hand because SecretKeyFactory's PBKDF2WithHmacSHA256 only
+ * exists on API 26+ and minSdk is 21; the password is UTF-8.
+ */
+private fun deriveBackupKey(
+    password: String,
+    salt: ByteArray,
+    iterations: Int,
+): ByteArray {
+    val mac = javax.crypto.Mac.getInstance("HmacSHA256")
+    mac.init(
+        javax.crypto.spec.SecretKeySpec(
+            password.toByteArray(Charsets.UTF_8),
+            "HmacSHA256",
+        ),
+    )
+
+    // U1 = HMAC(password, salt || INT32BE(1)); then iterate and XOR.
+    mac.update(salt)
+    var u = mac.doFinal(byteArrayOf(0, 0, 0, 1))
+    val result = u.copyOf()
+    repeat(iterations - 1) {
+        u = mac.doFinal(u)
+        for (i in result.indices) {
+            result[i] = (result[i].toInt() xor u[i].toInt()).toByte()
+        }
+    }
+
+    return result
+}
