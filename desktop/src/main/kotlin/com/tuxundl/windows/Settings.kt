@@ -117,6 +117,16 @@ object SettingsStore {
         applyAutoStart(value)
     }
 
+    /**
+     * #24: rewrite the system autostart entry when it is on, so
+     * entries written by older versions (bare exe path, no
+     * --minimized) pick up the current command at next launch
+     * instead of waiting for the user to toggle the switch.
+     */
+    fun refreshAutoStartEntry() {
+        if (autoStart()) applyAutoStart(true)
+    }
+
     /** Connect on launch when a subscription profile is ready. */
     fun autoConnect(): Boolean =
         read()["autoConnect"]?.jsonPrimitive?.booleanOrNull ?: false
@@ -280,6 +290,57 @@ object SettingsStore {
         )
     }
 
+    /**
+     * #25: saved main-window geometry (dp). [x]/[y] are null when
+     * no position was ever saved — the window then opens at the
+     * platform default spot. [maximized] is kept apart from the
+     * floating size/position so un-maximizing returns to the
+     * floating geometry instead of the full-screen bounds.
+     */
+    data class WindowGeometry(
+        val width: Int,
+        val height: Int,
+        val x: Int?,
+        val y: Int?,
+        val maximized: Boolean,
+    )
+
+    fun windowGeometry(): WindowGeometry? {
+        val values = read()
+        val width = values["windowWidth"]?.jsonPrimitive?.intOrNull
+            ?: return null
+        val height = values["windowHeight"]?.jsonPrimitive?.intOrNull
+            ?: return null
+        return WindowGeometry(
+            width = width,
+            height = height,
+            x = values["windowX"]?.jsonPrimitive?.intOrNull,
+            y = values["windowY"]?.jsonPrimitive?.intOrNull,
+            maximized = values["windowMaximized"]
+                ?.jsonPrimitive?.booleanOrNull ?: false,
+        )
+    }
+
+    fun setWindowGeometry(geometry: WindowGeometry) {
+        val values = mutableMapOf<String, kotlinx.serialization.json.JsonElement>(
+            "windowWidth" to
+                kotlinx.serialization.json.JsonPrimitive(geometry.width),
+            "windowHeight" to
+                kotlinx.serialization.json.JsonPrimitive(geometry.height),
+            "windowMaximized" to
+                kotlinx.serialization.json.JsonPrimitive(geometry.maximized),
+        )
+        // A null position keeps whatever was saved before instead
+        // of erasing it (the merge in write() only adds keys).
+        geometry.x?.let {
+            values["windowX"] = kotlinx.serialization.json.JsonPrimitive(it)
+        }
+        geometry.y?.let {
+            values["windowY"] = kotlinx.serialization.json.JsonPrimitive(it)
+        }
+        write(values)
+    }
+
     /** All settings as one JSON object, for backup export. */
     fun snapshot(): kotlinx.serialization.json.JsonObject =
         kotlinx.serialization.json.JsonObject(read())
@@ -342,9 +403,12 @@ object SettingsStore {
             if (value) {
                 val exe = ProcessHandle.current().info().command().orElse("")
                 if (exe.isNotBlank()) {
+                    // #24: autostart goes straight to the tray —
+                    // --minimized keeps the main window hidden at
+                    // sign-in; a manual launch still shows it.
                     ProcessBuilder(
                         "reg", "add", key, "/v", "TuxunDL", "/t", "REG_SZ",
-                        "/d", "\"$exe\"", "/f",
+                        "/d", "\"$exe\" --minimized", "/f",
                     ).start().waitFor()
                 }
             } else {
@@ -370,11 +434,12 @@ object SettingsStore {
                     ?: ProcessHandle.current().info().command().orElse("")
                 if (exe.isBlank()) return
                 dir.mkdirs()
+                // #24: --minimized = start in the tray only.
                 entry.writeText(
                     "[Desktop Entry]\n" +
                         "Type=Application\n" +
                         "Name=TuxunDL\n" +
-                        "Exec=\"$exe\"\n" +
+                        "Exec=\"$exe\" --minimized\n" +
                         "X-GNOME-Autostart-enabled=true\n",
                 )
             } else {
@@ -413,6 +478,8 @@ object SettingsStore {
                         "\t<key>ProgramArguments</key>\n" +
                         "\t<array>\n" +
                         "\t\t<string>$exe</string>\n" +
+                        // #24: --minimized = start in the tray only.
+                        "\t\t<string>--minimized</string>\n" +
                         "\t</array>\n" +
                         "\t<key>RunAtLoad</key>\n" +
                         "\t<true/>\n" +

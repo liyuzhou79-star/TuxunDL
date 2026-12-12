@@ -3,6 +3,8 @@ package com.tuxundl.windows
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * TUN mode needs the core to create a virtual network adapter, which
@@ -80,34 +82,156 @@ object Elevation {
 
     /** What [relaunchElevated] managed to do. */
     sealed interface RelaunchResult {
-        /** The elevated instance is up; this one may exit now. */
+        /**
+         * The elevated instance proved it is alive (handoff
+         * heartbeat matched, #23); this one may exit now.
+         */
         data object Launched : RelaunchResult
+
+        /**
+         * #22: an elevation is already in flight — the UAC box is
+         * up or the handoff is being confirmed. The caller shows
+         * "正在等 UAC" instead of stacking a second prompt.
+         */
+        data object Waiting : RelaunchResult
 
         /** Nothing was relaunched; this instance stays as it is. */
         data class Failed(val reason: String) : RelaunchResult
     }
 
+    // #22: one elevation at a time, process-wide. The auto-connect
+    // path and the power button can both reach relaunchElevated();
+    // without this, a second click while UAC is up stacked a
+    // second prompt and could start two elevated instances.
+    private val relaunchInFlight = AtomicBoolean(false)
+
+    // #23: one-time handoff token. Start-Process only proves a
+    // process was created, and the single-instance mutex would
+    // make the elevated instance exit as a "second instance"
+    // before this one leaves. So the token travels as a command
+    // line argument, is checked against a short-lived token file,
+    // and the new instance answers with a heartbeat file carrying
+    // the same token and its PID. Only a matching heartbeat lets
+    // this instance exit; the new instance meanwhile waits for
+    // the mutex and gives up on its own if it never frees.
+    const val HANDOFF_ARG_PREFIX = "--elevation-handoff="
+
+    /** Token stays valid long enough to answer the UAC box. */
+    private const val HANDOFF_TOKEN_TTL_MS = 5 * 60 * 1000L
+
+    /** How long the old instance waits for the heartbeat. */
+    private const val HANDOFF_HEARTBEAT_TIMEOUT_MS = 30_000L
+
+    private fun handoffTokenFile(): File =
+        File(CoreBridge.workDir, "elevation-handoff.token")
+
+    private fun handoffHeartbeatFile(): File =
+        File(CoreBridge.workDir, "elevation-handoff.heartbeat")
+
+    /**
+     * #23, new-instance side: if [args] carry a handoff token
+     * that matches the token file and has not expired, write the
+     * heartbeat (token + PID), consume the token file so it
+     * cannot be replayed, and return true — the caller then
+     * waits for the old instance to release the single-instance
+     * mutex instead of exiting as a second instance. A missing,
+     * mismatched or expired token returns false and changes
+     * nothing, so the token can never bypass single-instance
+     * for anyone who does not hold it.
+     */
+    fun consumeHandoffToken(args: Array<String>): Boolean {
+        val token = args.firstOrNull { it.startsWith(HANDOFF_ARG_PREFIX) }
+            ?.removePrefix(HANDOFF_ARG_PREFIX)
+            ?.takeIf { it.isNotBlank() }
+            ?: return false
+        return runCatching {
+            val file = handoffTokenFile()
+            if (!file.isFile) return@runCatching false
+            val lines = file.readText().lines()
+            val expected = lines.getOrNull(0)?.trim()
+            val expiresAt = lines.getOrNull(1)?.trim()?.toLongOrNull()
+                ?: return@runCatching false
+            if (expected != token ||
+                System.currentTimeMillis() > expiresAt
+            ) {
+                return@runCatching false
+            }
+            // Consume before answering: one token, one handoff.
+            file.delete()
+            CoreBridge.workDir.mkdirs()
+            handoffHeartbeatFile().writeText(
+                "$token\n${ProcessHandle.current().pid()}\n",
+            )
+            true
+        }.getOrDefault(false)
+    }
+
+    /**
+     * #23: after the mutex is ours, drop any handoff leftovers.
+     * The old instance normally cleans the heartbeat itself
+     * before exiting; this covers it dying mid-handoff.
+     */
+    fun clearHandoffFiles() {
+        runCatching { handoffTokenFile().delete() }
+        runCatching { handoffHeartbeatFile().delete() }
+    }
+
     /**
      * Restart this app elevated (UAC prompt). Waits for PowerShell
      * to report whether Start-Process really launched a new process
-     * and only then returns [RelaunchResult.Launched]; the caller
-     * decides when to stop the core and exit. A refused UAC prompt
-     * or any other launch failure returns [RelaunchResult.Failed]
-     * and this instance stays put, so the app never vanishes on a
-     * failed elevation. No timeout: the UAC box may sit there until
-     * the user answers, and that is not a failure.
+     * and then, #23, for the new instance's handoff heartbeat;
+     * only a matching heartbeat returns [RelaunchResult.Launched]
+     * and lets the caller stop the core and exit. A refused UAC
+     * prompt, any launch failure, or a new instance that never
+     * proves it is alive returns [RelaunchResult.Failed] and this
+     * instance stays put, so the app never vanishes on a failed
+     * elevation. No timeout on the UAC box itself: it may sit
+     * there until the user answers, and that is not a failure —
+     * but #22, a second call while one is in flight returns
+     * [RelaunchResult.Waiting] at once instead of stacking
+     * another prompt.
      */
-    suspend fun relaunchElevated(): RelaunchResult = withContext(Dispatchers.IO) {
+    suspend fun relaunchElevated(): RelaunchResult {
+        if (!relaunchInFlight.compareAndSet(false, true)) {
+            return RelaunchResult.Waiting
+        }
+        try {
+            return withContext(Dispatchers.IO) { relaunchElevatedLocked() }
+        } finally {
+            relaunchInFlight.set(false)
+        }
+    }
+
+    private fun relaunchElevatedLocked(): RelaunchResult {
         val launcher = launcherPath()
-            ?: return@withContext RelaunchResult.Failed(
+            ?: return RelaunchResult.Failed(
                 "找不到安装后的启动器。开发运行（java.exe 直接跑）下没有安装启动器，" +
                     "TUN 提权重启不可用。",
             )
+        // #23: mint the one-time token and leave it where the new
+        // instance can check it; clear any stale heartbeat first
+        // so only this handoff can answer.
+        val token = UUID.randomUUID().toString()
+        val tokenWritten = runCatching {
+            CoreBridge.workDir.mkdirs()
+            handoffHeartbeatFile().delete()
+            handoffTokenFile().writeText(
+                "$token\n" +
+                    "${System.currentTimeMillis() + HANDOFF_TOKEN_TTL_MS}\n",
+            )
+        }.isSuccess
+        if (!tokenWritten) {
+            return RelaunchResult.Failed(
+                "没能准备提权交接（数据目录写不进去），程序还留在原地，TUN 没开。",
+            )
+        }
         val escaped = launcher.absolutePath.replace("'", "''")
         val exitCode = try {
             val process = ProcessBuilder(
                 "powershell", "-NoProfile", "-Command",
-                "try { \$p = Start-Process -FilePath '$escaped' -Verb RunAs -PassThru; " +
+                "try { \$p = Start-Process -FilePath '$escaped' " +
+                    "-ArgumentList '$HANDOFF_ARG_PREFIX$token' " +
+                    "-Verb RunAs -PassThru; " +
                     "if (\$null -eq \$p) { exit 2 }; exit 0 } " +
                     "catch { if (\$_.Exception.Message -match 'cancel') { exit 1 }; exit 2 }",
             ).redirectErrorStream(true).start()
@@ -116,21 +240,63 @@ object Elevation {
             process.inputStream.bufferedReader().readText()
             process.waitFor()
         } catch (e: Exception) {
-            return@withContext RelaunchResult.Failed(
+            clearHandoffFiles()
+            return RelaunchResult.Failed(
                 "提权重启失败（${e.message}），程序还留在原地，TUN 没开。",
             )
         }
-        when (exitCode) {
-            0 -> RelaunchResult.Launched
-            1 -> RelaunchResult.Failed(
-                "你点了取消，TUN 需要管理员权限才能开。想用 TUN 的话再点一次连接，" +
-                    "UAC 弹出来时点“是”。",
-            )
-            else -> RelaunchResult.Failed(
-                "没能以管理员身份重启。请右键点 TuxunDL，选“以管理员身份运行”，" +
-                    "再开 TUN。",
-            )
+        return when (exitCode) {
+            0 -> awaitHandoffHeartbeat(token)
+            1 -> {
+                clearHandoffFiles()
+                RelaunchResult.Failed(
+                    "你点了取消，TUN 需要管理员权限才能开。想用 TUN 的话再点一次连接，" +
+                        "UAC 弹出来时点“是”。",
+                )
+            }
+            else -> {
+                clearHandoffFiles()
+                RelaunchResult.Failed(
+                    "没能以管理员身份重启。请右键点 TuxunDL，选“以管理员身份运行”，" +
+                        "再开 TUN。",
+                )
+            }
         }
+    }
+
+    /**
+     * #23: Start-Process succeeding only proves a process was
+     * created. Poll for the heartbeat carrying our token and a
+     * different PID; only then is the elevated instance really
+     * up. On timeout this instance stays put and says so — the
+     * new instance, if it is alive at all, is waiting for the
+     * mutex and exits on its own when that wait runs out, so
+     * two instances never linger side by side.
+     */
+    private fun awaitHandoffHeartbeat(token: String): RelaunchResult {
+        val deadline = System.currentTimeMillis() +
+            HANDOFF_HEARTBEAT_TIMEOUT_MS
+        val ownPid = ProcessHandle.current().pid()
+        while (System.currentTimeMillis() < deadline) {
+            val matched = runCatching {
+                val file = handoffHeartbeatFile()
+                if (!file.isFile) return@runCatching false
+                val lines = file.readText().lines()
+                lines.getOrNull(0)?.trim() == token &&
+                    lines.getOrNull(1)?.trim()?.toLongOrNull()
+                        ?.let { it != ownPid } == true
+            }.getOrDefault(false)
+            if (matched) {
+                clearHandoffFiles()
+                return RelaunchResult.Launched
+            }
+            runCatching { Thread.sleep(250) }
+        }
+        clearHandoffFiles()
+        return RelaunchResult.Failed(
+            "以管理员身份启动的新实例没能确认自己活着（可能启动就退出了），" +
+                "所以这个实例没有退出。TUN 没开，可以再点一次连接重试。",
+        )
     }
 
     /**
