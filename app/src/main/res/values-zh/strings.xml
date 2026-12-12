@@ -806,6 +806,8 @@
     <string name="subscription_traffic_disabled_button">打开更多隐私</string>
     <string name="subscription_traffic_intro_title">放心，这个不监听你</string>
     <string name="subscription_traffic_intro_subtitle">看图之前先说几句，只会出现这一次。</string>
+    <string name="subscription_traffic_intro_point0_title">这项目是开源的</string>
+    <string name="subscription_traffic_intro_point0_body">代码全公开，谁都能查。我们不会收集你的任何信息——连诊断记录、崩溃记录都不会拿去追踪；你的信息不会通过任何途径上传到我们的服务器，我们也没有任何权利去调取或收集。</string>
     <string name="subscription_traffic_intro_point1_title">只记一个数字</string>
     <string name="subscription_traffic_intro_point1_body">记的只是订阅已用流量这个数字，就是服务商本来就会告诉 App 的那个，没有别的。</string>
     <string name="subscription_traffic_intro_point2_title">不看你上网干什么</string>

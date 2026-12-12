@@ -807,6 +807,8 @@
     <string name="subscription_traffic_disabled_button">Open More privacy</string>
     <string name="subscription_traffic_intro_title">Relax — this doesn\'t watch you</string>
     <string name="subscription_traffic_intro_subtitle">A quick word before the chart. You will only see this once.</string>
+    <string name="subscription_traffic_intro_point0_title">This project is open source</string>
+    <string name="subscription_traffic_intro_point0_body">The code is public for anyone to check. We don\'t collect anything about you — not even diagnostics or crash reports for tracking. Your information is never uploaded to any server of ours, by any route, and we have no right to request or gather it.</string>
     <string name="subscription_traffic_intro_point1_title">Just one number</string>
     <string name="subscription_traffic_intro_point1_body">All it notes down is how much traffic your subscription says you have used — the same figure your provider already sends the app.</string>
     <string name="subscription_traffic_intro_point2_title">Not what you do online</string>

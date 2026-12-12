@@ -805,6 +805,8 @@
     <string name="subscription_traffic_disabled_button">プライバシーの詳細を開く</string>
     <string name="subscription_traffic_intro_title">ご安心を — あなたを見張ったりしません</string>
     <string name="subscription_traffic_intro_subtitle">グラフの前に少しだけ。これは一度だけ表示されます。</string>
+    <string name="subscription_traffic_intro_point0_title">このプロジェクトはオープンソースです</string>
+    <string name="subscription_traffic_intro_point0_body">コードはすべて公開されていて、誰でも確認できます。あなたの情報を集めることはありません。診断記録やクラッシュ記録を追跡に使うこともありません。情報が私たちのサーバーに送られることは、どんな経路でもありませんし、取り寄せたり集めたりする権利も私たちにはありません。</string>
     <string name="subscription_traffic_intro_point1_title">数字ひとつだけ</string>
     <string name="subscription_traffic_intro_point1_body">記録するのは、サブスクリプションの使用量という数字だけです。プロバイダがもともとアプリに知らせている、あの数字です。</string>
     <string name="subscription_traffic_intro_point2_title">ネットで何をするかは見ません</string>
