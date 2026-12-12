@@ -10,6 +10,8 @@ import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 
@@ -221,6 +223,15 @@ object CoreBridge {
      * without the other.
      */
     private const val LOG_ROTATE_BYTES = 5L * 1024 * 1024
+
+    /**
+     * #61: timestamp prefix for every app.log line, same shape as
+     * Main.kt's crash line ("[yyyy-MM-dd HH:mm:ss] [ERROR] ..."),
+     * so app.log can be lined up against core.log by time.
+     * DateTimeFormatter is thread-safe, one shared instance is fine.
+     */
+    private val logStampFormat: DateTimeFormatter =
+        DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
 
     init {
         // #5: JVM 正常退出（main 正常返回）或异常退出（未捕获异常）
@@ -1139,13 +1150,24 @@ object CoreBridge {
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
-    private fun log(message: String) {
+    /**
+     * #61: the one app.log writer. Every line carries a
+     * "[yyyy-MM-dd HH:mm:ss] [INFO]" prefix (the crash writer in
+     * Main.kt uses the same shape with [ERROR]); without it the log
+     * page cannot place a line in time or line it up against
+     * core.log. Internal, not private, so other files append
+     * through here instead of writing app.log directly and drifting
+     * out of format again. Best-effort: a failed append is dropped,
+     * never thrown into the caller.
+     */
+    internal fun log(message: String) {
         runCatching {
             workDir.mkdirs()
             val file = File(workDir, "app.log")
             // #13: app.log 超 5 MB 时轮转为 app.log.1 再新建。
             rotateLogIfOversized(file)
-            file.appendText("$message\n")
+            val stamp = LocalDateTime.now().format(logStampFormat)
+            file.appendText("[$stamp] [INFO] $message\n")
         }
     }
 
