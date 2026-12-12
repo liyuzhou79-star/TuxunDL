@@ -20,6 +20,18 @@
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
 
+# -dontobfuscate is kept deliberately for now (audit #232).
+# Obfuscation is NOT safe to enable yet: there is no complete
+# keep-rule set covering the name-sensitive paths -- the JNI /
+# Go bridge (core bridge classes called back from native code
+# by name), kotlinx-serialization @Serializable models, Room
+# entities/DAOs and reflective hideapi access. The library
+# consumer-rules.pro files are mostly empty (core only keeps
+# kotlinx-serialization-json companions). Removing this line
+# without writing those keeps and regression-testing on a real
+# device risks runtime crashes that CI cannot see. Revisit
+# once keeps exist and a device pass covers Tor, update,
+# paywall and hidden-icon flows.
 -dontobfuscate
 
 -assumenosideeffects class kotlin.jvm.internal.Intrinsics {

@@ -24,6 +24,9 @@ jobs:
           distribution: "temurin"
           java-version: 21
 
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
+
       - name: Setup Go
         uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c
         with:
@@ -46,7 +49,10 @@ jobs:
 
       - name: Install update-go-mod-replace
         run: |
-          go install github.com/metacubex/update-go-mod-replace@latest
+          # Pinned (audit #235): upstream publishes no tags, so pin the
+          # pseudo-version @latest resolved to on 2026-12-12
+          # (proxy.golang.org .../@latest) instead of floating.
+          go install github.com/metacubex/update-go-mod-replace@v0.0.0-20240524042313-f782cd79bccf
 
       - name: Update Foss Gomod
         run: |
@@ -59,6 +65,20 @@ jobs:
           cd ${{ github.workspace }}/core/src/main/golang/
           update-go-mod-replace ${{ github.workspace }}/core/src/foss/golang/clash/go.mod $(pwd)/go.mod
           go mod tidy
+
+      - name: Update CA
+        run: |
+          sudo apt-get update && sudo apt-get install ca-certificates
+          sudo update-ca-certificates
+          cp -f /etc/ssl/certs/ca-certificates.crt core/src/foss/golang/clash/component/ca/ca-certificates.crt
+
+      # Build verification before opening the PR (audit #235):
+      # updated core/Go modules must assemble first, debug-signed
+      # like Build Debug; a broken update fails here instead of
+      # landing as an unverified PR.
+      - name: Verify build with updated dependencies
+        if: success()
+        run: ./gradlew --no-daemon app:assembleAlphaRelease -PallowDebugSignedRelease=true
 
       - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
         id: generate-token
