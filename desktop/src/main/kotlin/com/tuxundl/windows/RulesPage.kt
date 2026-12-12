@@ -34,8 +34,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
 private val Indigo get() = ThemeState.accent
 private val PanelDark = Color(0xFF1E1E2A)
@@ -59,6 +61,9 @@ internal fun RulesPage(
     val scope = rememberCoroutineScope()
     var rules by remember { mutableStateOf<List<RuleRow>>(emptyList()) }
     var loaded by remember { mutableStateOf(false) }
+    // #51: last refresh came back empty because the core did not
+    // answer (api.lastError set), not because there are no rules.
+    var coreError by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var typeFilter by remember { mutableStateOf<String?>(null) }
 
@@ -76,12 +81,33 @@ internal fun RulesPage(
     fun refresh() {
         val api = CoreBridge.api ?: return
         scope.launch {
-            rules = api.rules().map { obj ->
-                RuleRow(
-                    type = obj["type"]?.jsonPrimitive?.content ?: "",
-                    payload = obj["payload"]?.jsonPrimitive?.content ?: "",
-                    proxy = obj["proxy"]?.jsonPrimitive?.content ?: "",
-                )
+            // #52: safe casts only (a dirty field such as
+            // payload: null reads as empty, never throws), and the
+            // whole parse is guarded so a failure lands in the #51
+            // error state instead of killing the refresh.
+            val parsed = runCatching {
+                api.rules().map { obj ->
+                    RuleRow(
+                        type = (obj["type"] as? JsonPrimitive)
+                            ?.contentOrNull ?: "",
+                        payload = (obj["payload"] as? JsonPrimitive)
+                            ?.contentOrNull ?: "",
+                        proxy = (obj["proxy"] as? JsonPrimitive)
+                            ?.contentOrNull ?: "",
+                    )
+                }
+            }
+            val result = parsed.getOrNull()
+            if (result != null) {
+                rules = result
+                // #51: empty + core error means "core not
+                // answering"; empty alone is a rule-less config.
+                coreError = result.isEmpty() && api.lastError != null
+            } else {
+                if (parsed.exceptionOrNull() is CancellationException) {
+                    throw parsed.exceptionOrNull()!!
+                }
+                coreError = true
             }
             loaded = true
         }
@@ -156,11 +182,33 @@ internal fun RulesPage(
         Spacer(Modifier.height(16.dp))
 
         if (loaded && rules.isEmpty()) {
-            Text(
-                text = "当前配置没有规则",
-                color = TextDim,
-                fontSize = 15.sp,
-            )
+            if (coreError) {
+                // #51: the core did not answer; do not blame the
+                // subscription config.
+                Column {
+                    Text(
+                        text = "核心无响应，请检查连接",
+                        color = Color(0xFFFF6B6B),
+                        fontSize = 15.sp,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "重试",
+                        color = Indigo,
+                        fontSize = 15.sp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { refresh() }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
+                }
+            } else {
+                Text(
+                    text = "当前配置没有规则",
+                    color = TextDim,
+                    fontSize = 15.sp,
+                )
+            }
         }
         if (loaded && rules.isNotEmpty() && shownRules.isEmpty()) {
             Text(
