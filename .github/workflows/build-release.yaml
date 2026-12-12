@@ -18,7 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        uses: actions/checkout@v6
         with:
           fetch-depth: 0
 
@@ -31,14 +31,13 @@ jobs:
       - name: Restore release keystore from secret
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
         run: |
           if [ -z "$KEYSTORE_BASE64" ]; then
             echo "::error::KEYSTORE_BASE64 secret is not set; refusing to build a release that would be signed with the wrong key."
             exit 1
           fi
           echo "$KEYSTORE_BASE64" | base64 -d > release.keystore
-          keytool -list -keystore release.keystore -storepass "$SIGNING_STORE_PASSWORD" > /dev/null \
+          keytool -list -keystore release.keystore -storepass "${{ secrets.SIGNING_STORE_PASSWORD }}" > /dev/null \
             && echo "Keystore restored and readable." \
             || { echo "::error::Restored keystore cannot be opened with SIGNING_STORE_PASSWORD."; exit 1; }
       
@@ -46,13 +45,13 @@ jobs:
         run: git submodule update --init --recursive --force
 
       - name: Setup Java
-        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        uses: actions/setup-java@v5
         with:
           distribution: "temurin"
           java-version: 21
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
+        uses: gradle/actions/setup-gradle@v5
 
       - name: Setup Go
         uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c
@@ -65,7 +64,7 @@ jobs:
           cd $(go env GOROOT)
           for p in $GITHUB_WORKSPACE/.github/patch/*.patch; do patch --verbose -p 1 < "$p"; done
 
-      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+      - uses: actions/cache@v5
         with:
           path: |
             ~/.cache/go-build
@@ -87,7 +86,7 @@ jobs:
       
       # Re-write version in build.gradle.kts
       - name: Re-write version
-        uses: Devofure/advance-android-version-actions@136e68c99f8e6c591964c3f3520c8ccc0386d7a9 # v1.5
+        uses: Devofure/advance-android-version-actions@v1.5
         with:
           gradlePath: build.gradle.kts
           versionCode: ${{ steps.process-version.outputs.versonCode }}
@@ -126,6 +125,9 @@ jobs:
           echo keystore.password="$SIGNING_STORE_PASSWORD" > signing.properties
           echo key.alias="$SIGNING_KEY_ALIAS" >> signing.properties
           echo key.password="$SIGNING_KEY_PASSWORD" >> signing.properties
+            
+          echo "cat signing.properties"
+          cat signing.properties
 
       # -PreleaseAbis=true trims the ABI splits to the two that ship
       # (arm64-v8a + armeabi-v7a, no universal / x86 / x86_64); see the
@@ -159,14 +161,14 @@ jobs:
       # uploaded as a run artifact first, so they stay retrievable
       # even if release creation is denied too.
       - name: Upload APK artifact (fallback)
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@v4
         if: ${{ success() }}
         with:
           name: release-apks-${{ steps.process-version.outputs.versonName }}
           path: release-assets/
 
       - name: Upload Release
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
+        uses: softprops/action-gh-release@v3
         if: ${{ success() }}
         with:
           tag_name: ${{ inputs.release-tag }}
@@ -177,7 +179,7 @@ jobs:
           generate_release_notes: true
 
       - name: Release Changelog Builder
-        uses: mikepenz/release-changelog-builder-action@fd5e5bd95bc816fdb5da704f80acfdb18895aca6 # v6
+        uses: mikepenz/release-changelog-builder-action@v6
         with:
           configurationJson: |
             {
