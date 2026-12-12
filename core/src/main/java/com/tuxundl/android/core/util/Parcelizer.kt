@@ -3,6 +3,7 @@ package com.tuxundl.android.core.util
 import android.os.Parcel
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.SerializationStrategy
 import kotlinx.serialization.descriptors.SerialDescriptor
 import kotlinx.serialization.encoding.CompositeDecoder
@@ -13,8 +14,21 @@ import kotlinx.serialization.modules.EmptySerializersModule
 import kotlinx.serialization.modules.SerializersModule
 
 object Parcelizer {
+    /**
+     * Upper bound for a decoded collection size. Real payloads
+     * (proxy groups, package lists, override rows) stay orders of
+     * magnitude below this; a negative or larger value means a
+     * malformed or version-skewed parcel, and handing it to a
+     * collection deserializer would let it drive a huge
+     * allocation. No polymorphic or contextual serializers are
+     * registered anywhere in the codebase, so both directions use
+     * [EmptySerializersModule]; register here first if that ever
+     * changes.
+     */
+    private const val MAX_COLLECTION_SIZE = 100_000
+
     private class ParcelDecoder(private val parcel: Parcel) : Decoder, CompositeDecoder {
-        override val serializersModule: SerializersModule = SerializersModule {}
+        override val serializersModule: SerializersModule = EmptySerializersModule
 
         @ExperimentalSerializationApi
         override fun decodeSequentially(): Boolean = true
@@ -61,7 +75,12 @@ object Parcelizer {
         }
 
         override fun decodeCollectionSize(descriptor: SerialDescriptor): Int {
-            return decodeInt()
+            val size = decodeInt()
+
+            if (size !in 0..MAX_COLLECTION_SIZE)
+                throw SerializationException("Invalid collection size in parcel: $size")
+
+            return size
         }
 
         override fun decodeBoolean(): Boolean {
@@ -116,12 +135,13 @@ object Parcelizer {
         }
 
         override fun decodeString(): String {
-            return parcel.readString()!!
+            return parcel.readString()
+                ?: throw SerializationException("Null string in parcel")
         }
     }
 
     private class ParcelEncoder(private val parcel: Parcel) : Encoder, CompositeEncoder {
-        override val serializersModule: SerializersModule = SerializersModule {}
+        override val serializersModule: SerializersModule = EmptySerializersModule
 
         override fun encodeBooleanElement(
             descriptor: SerialDescriptor,
@@ -185,6 +205,11 @@ object Parcelizer {
             descriptor: SerialDescriptor,
             collectionSize: Int
         ): CompositeEncoder {
+            if (collectionSize !in 0..MAX_COLLECTION_SIZE)
+                throw SerializationException(
+                    "Collection too large to parcel: $collectionSize"
+                )
+
             encodeInt(collectionSize)
 
             return super.beginCollection(descriptor, collectionSize)
