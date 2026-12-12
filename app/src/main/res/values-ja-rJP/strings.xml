@@ -823,4 +823,15 @@
     <string name="a11y_clear_search">検索をクリア</string>
     <string name="a11y_reset_to_auto">自動に戻す</string>
     <string name="no_browser_available">この端末にはブラウザアプリがありません</string>
+    <string name="a11y_tap_to_cancel">タップでキャンセル</string>
+    <string name="proxy_delay_tier_fast">高速</string>
+    <string name="proxy_delay_tier_good">良好</string>
+    <string name="proxy_delay_tier_fair">やや遅い</string>
+    <string name="proxy_delay_tier_slow">遅い</string>
+    <string name="proxy_delay_a11y">遅延 %1$d ミリ秒、%2$s</string>
+    <string name="providers_loading">プロバイダーを読み込み中…</string>
+    <string name="providers_empty_title">プロバイダーがありません</string>
+    <string name="providers_empty_body">現在の設定には更新できるプロバイダーがありません。サブスクリプションやプロファイルのプロバイダーがここに表示されます。</string>
+    <string name="providers_update_none">更新できるプロバイダーがありません</string>
+    <string name="providers_updating">%1$d 件のプロバイダーを更新中…</string>
 </resources>

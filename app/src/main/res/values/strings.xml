@@ -825,4 +825,15 @@
     <string name="a11y_clear_search">Clear search</string>
     <string name="a11y_reset_to_auto">Reset to auto</string>
     <string name="no_browser_available">No browser app found on this device</string>
+    <string name="a11y_tap_to_cancel">Tap to cancel</string>
+    <string name="proxy_delay_tier_fast">Fast</string>
+    <string name="proxy_delay_tier_good">Good</string>
+    <string name="proxy_delay_tier_fair">Fair</string>
+    <string name="proxy_delay_tier_slow">Slow</string>
+    <string name="proxy_delay_a11y">Delay %1$d milliseconds, %2$s</string>
+    <string name="providers_loading">Loading providers…</string>
+    <string name="providers_empty_title">No providers</string>
+    <string name="providers_empty_body">This configuration has no providers to update. Providers from your subscription or profile will appear here.</string>
+    <string name="providers_update_none">No providers to update</string>
+    <string name="providers_updating">Updating %1$d provider(s)…</string>
 </resources>

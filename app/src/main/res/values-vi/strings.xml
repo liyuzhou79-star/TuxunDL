@@ -823,4 +823,15 @@
     <string name="a11y_clear_search">Xóa tìm kiếm</string>
     <string name="a11y_reset_to_auto">Đặt lại về tự động</string>
     <string name="no_browser_available">Thiết bị này không có trình duyệt</string>
+    <string name="a11y_tap_to_cancel">Nhấn để hủy</string>
+    <string name="proxy_delay_tier_fast">Nhanh</string>
+    <string name="proxy_delay_tier_good">Tốt</string>
+    <string name="proxy_delay_tier_fair">Hơi chậm</string>
+    <string name="proxy_delay_tier_slow">Chậm</string>
+    <string name="proxy_delay_a11y">Độ trễ %1$d mili giây, %2$s</string>
+    <string name="providers_loading">Đang tải nhà cung cấp…</string>
+    <string name="providers_empty_title">Không có nhà cung cấp</string>
+    <string name="providers_empty_body">Cấu hình hiện tại không có nhà cung cấp nào để cập nhật. Nhà cung cấp từ đăng ký hoặc hồ sơ của bạn sẽ xuất hiện tại đây.</string>
+    <string name="providers_update_none">Không có nhà cung cấp nào để cập nhật</string>
+    <string name="providers_updating">Đang cập nhật %1$d nhà cung cấp…</string>
 </resources>

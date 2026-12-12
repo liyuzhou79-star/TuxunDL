@@ -824,4 +824,15 @@
     <string name="a11y_clear_search">清除搜尋</string>
     <string name="a11y_reset_to_auto">恢復自動</string>
     <string name="no_browser_available">這台裝置上沒有可用的瀏覽器</string>
+    <string name="a11y_tap_to_cancel">點按取消</string>
+    <string name="proxy_delay_tier_fast">快</string>
+    <string name="proxy_delay_tier_good">較快</string>
+    <string name="proxy_delay_tier_fair">較慢</string>
+    <string name="proxy_delay_tier_slow">慢</string>
+    <string name="proxy_delay_a11y">延遲 %1$d 毫秒，%2$s</string>
+    <string name="providers_loading">正在載入服務商…</string>
+    <string name="providers_empty_title">暫無服務商</string>
+    <string name="providers_empty_body">目前設定沒有可更新的服務商。訂閱或設定裡的服務商會顯示在這裡。</string>
+    <string name="providers_update_none">沒有可更新的服務商</string>
+    <string name="providers_updating">正在更新 %1$d 個服務商…</string>
 </resources>
