@@ -129,6 +129,18 @@ private fun logCrash(error: Throwable) {
     }
 }
 
+/**
+ * Append one line to app.log (same file and plain-line format as
+ * CoreBridge.log, which is private there — SettingsStore keeps a
+ * copy of this helper for the same reason).
+ */
+private fun logApp(message: String) {
+    runCatching {
+        CoreBridge.workDir.mkdirs()
+        File(CoreBridge.workDir, "app.log").appendText("$message\n")
+    }
+}
+
 /** #3: tell the user visibly instead of vanishing silently. */
 private fun showCrashDialog(error: Throwable) {
     if (!crashDialogShown.compareAndSet(false, true)) return
@@ -628,11 +640,19 @@ private fun runMain(args: Array<String>) {
         val startedAt = System.currentTimeMillis()
         var prevDown = 0L
         var prevUp = 0L
+        // #56: when the baseline above was sampled. The rate
+        // denominator is the measured gap between two successful
+        // samples, not a hard-coded 2 s — the real period is two
+        // API round trips plus the 2 s delay, and a failed round
+        // stretches it further, so /2 systematically overstated
+        // the rate and doubled it after a dropped poll.
+        var prevSampleAtMs = 0L
         var first = true
         var failures = 0
         while (true) {
             val api = CoreBridge.api ?: break
             val totals = api.totals()
+            val sampledAtMs = System.currentTimeMillis()
             // isAlive() blocks (up to ~2 s when the API is wedged),
             // so it runs on IO, never on the UI thread.
             val alive = withContext(Dispatchers.IO) {
@@ -664,19 +684,47 @@ private fun runMain(args: Array<String>) {
                     break
                 }
             } else {
+                // #56: only a successful sample moves the baseline
+                // (values and timestamp). A failed round above
+                // leaves both untouched, so the next delta is
+                // divided by the real, longer interval instead of
+                // showing up as a doubled-rate spike.
                 failures = 0
                 val (down, up) = totals
                 if (first) {
+                    // No baseline yet: this sample only sets it,
+                    // the rate below comes out as 0.
                     prevDown = down
                     prevUp = up
+                    prevSampleAtMs = sampledAtMs
                     first = false
                 }
-                val downDelta = (down - prevDown).coerceAtLeast(0)
-                val upDelta = (up - prevUp).coerceAtLeast(0)
-                val downRate = downDelta / 2
-                val upRate = upDelta / 2
+                // #57: totals are the core's cumulative counters;
+                // a core restart resets them, so a value below the
+                // baseline means the interval straddles a restart.
+                // That interval's traffic cannot be recovered from
+                // the counters — count it as 0 and restart from
+                // the new baseline (as the old coerceAtLeast(0)
+                // did), but leave a line in app.log instead of
+                // dropping it silently. The baseline moves below,
+                // so this logs once per restart, not every round.
+                val rolledBack = down < prevDown || up < prevUp
+                if (rolledBack) {
+                    logApp(
+                        "核心累计流量回落（核心可能已重启）：下载 $prevDown -> $down，" +
+                            "上传 $prevUp -> $up；本采样间隔按新基线起算，该间隔流量不计",
+                    )
+                }
+                val downDelta = if (rolledBack) 0L else down - prevDown
+                val upDelta = if (rolledBack) 0L else up - prevUp
+                val elapsedMs = sampledAtMs - prevSampleAtMs
+                val downRate =
+                    if (elapsedMs > 0) downDelta * 1000 / elapsedMs else 0L
+                val upRate =
+                    if (elapsedMs > 0) upDelta * 1000 / elapsedMs else 0L
                 prevDown = down
                 prevUp = up
+                prevSampleAtMs = sampledAtMs
                 liveRateText = "↓ ${fmtBytes(downRate)}/s   ↑ ${fmtBytes(upRate)}/s"
                 liveSessionText = "本次会话 ${fmtBytes(down + up)}"
                 liveSamples = (liveSamples + (downRate to upRate)).takeLast(60)
