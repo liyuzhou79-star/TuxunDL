@@ -79,6 +79,9 @@ internal fun SettingsPage() {
     var note by remember { mutableStateOf<String?>(null) }
     var updateText by remember { mutableStateOf<String?>(null) }
     var updateUrl by remember { mutableStateOf<String?>(null) }
+    // Audit #104: one update check at a time; clicks while a check
+    // is running do nothing (same shape as dataDirBusy below).
+    var updateChecking by remember { mutableStateOf(false) }
     var coreVersion by remember { mutableStateOf<String?>(null) }
     // Two-step confirm for "恢复默认设置", same pattern as the log
     // page's clear button: first click arms, second click executes.
@@ -368,7 +371,7 @@ internal fun SettingsPage() {
         Text(text = "数据备份", color = Color.White, fontSize = 16.sp)
         Spacer(Modifier.height(4.dp))
         Text(
-            text = "把订阅列表和全部设置导出成一个 JSON 文件，换电脑或重装时导入回来。订阅的配置文件不在备份里，导入后到订阅页点「更新全部」重新拉取一次，再选一下当前订阅就行。备份含订阅链接，请妥善保管，别随便发给别人。",
+            text = "把订阅列表和全部设置导出成一个 JSON 文件，换电脑或重装时导入回来。订阅的配置文件不在备份里，导入后到订阅页点「更新全部」重新拉取一次，再选一下当前订阅就行。备份含订阅链接，请妥善保管，别随便发给别人。另外，订阅配置文件是明文存在数据文件夹的 profiles 里、含节点凭证，数据文件夹也别整包发给别人。",
             color = TextDim,
             fontSize = 13.sp,
         )
@@ -703,28 +706,34 @@ internal fun SettingsPage() {
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                text = "检查更新",
+                text = if (updateChecking) "检查中…" else "检查更新",
                 color = Color.White,
                 fontSize = 15.sp,
                 modifier = Modifier
                     .clip(RoundedCornerShape(8.dp))
                     .background(Indigo)
                     .clickable {
-                        updateText = "检查中…"
+                        if (updateChecking) return@clickable
+                        updateChecking = true
+                        updateText = null
                         scope.launch {
-                            when (val result = DesktopUpdateCheck.check()) {
-                                is DesktopUpdateCheck.Result.UpdateAvailable -> {
-                                    updateText = "发现新版 v${result.version}"
-                                    updateUrl = result.pageUrl
+                            try {
+                                when (val result = DesktopUpdateCheck.check()) {
+                                    is DesktopUpdateCheck.Result.UpdateAvailable -> {
+                                        updateText = "发现新版 v${result.version}"
+                                        updateUrl = result.pageUrl
+                                    }
+                                    DesktopUpdateCheck.Result.UpToDate -> {
+                                        updateText = "已是最新版"
+                                        updateUrl = null
+                                    }
+                                    is DesktopUpdateCheck.Result.Failed -> {
+                                        updateText = "检查失败：网络或限流，稍后再试"
+                                        updateUrl = null
+                                    }
                                 }
-                                DesktopUpdateCheck.Result.UpToDate -> {
-                                    updateText = "已是最新版"
-                                    updateUrl = null
-                                }
-                                is DesktopUpdateCheck.Result.Failed -> {
-                                    updateText = "检查失败：网络或限流，稍后再试"
-                                    updateUrl = null
-                                }
+                            } finally {
+                                updateChecking = false
                             }
                         }
                     }
