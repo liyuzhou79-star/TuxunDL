@@ -36,8 +36,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -62,11 +64,15 @@ import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Tray
 import androidx.compose.ui.window.Window
+import androidx.compose.ui.window.WindowPlacement
+import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.application
+import androidx.compose.ui.window.rememberWindowState
 
 // The accent comes from ThemeState (default indigo, matching the
 // Android app) so the settings page can recolor the whole app live.
@@ -98,6 +104,15 @@ private var orphanCoreNote: String? = null
 // uncaught handler and the main() catch cannot pop two dialogs
 // for the same failure.
 private val crashDialogShown = java.util.concurrent.atomic.AtomicBoolean(false)
+
+// #21: auto-connect is attempted at most once per process. Hiding
+// the window destroys the App() composition and reopening rebuilds
+// it, so HomePage's LaunchedEffect(Unit) reruns — this process-wide
+// flag, CASed at the auto-connect entry, is what stops a tray
+// disconnect + reopen from reconnecting (or re-popping UAC in TUN
+// mode) behind the user's back. Manual connect stays available.
+private val autoConnectAttempted =
+    java.util.concurrent.atomic.AtomicBoolean(false)
 
 /** #3: write an uncaught error to app.log (same file CoreBridge uses). */
 private fun logCrash(error: Throwable) {
@@ -146,6 +161,8 @@ internal interface Win32Kernel32 : Library {
     ): Pointer?
 
     fun GetLastError(): Int
+
+    fun CloseHandle(hObject: Pointer?): Boolean
 }
 
 internal interface Win32User32 : Library {
@@ -199,10 +216,28 @@ private object SingleInstance {
             }.getOrNull()
             ?: return true
         return if (Native.getLastError() == ERROR_ALREADY_EXISTS) {
+            // Not ours: drop our handle to the existing mutex so
+            // repeated polls (#23) do not pile handles up.
+            runCatching { k32.CloseHandle(handle) }
             false
         } else {
             mutexHandle = handle
             true
+        }
+    }
+
+    /**
+     * #23: the elevated handoff instance waits here for the old
+     * instance to see the heartbeat and exit, releasing the
+     * mutex. False when it never frees in time — the caller then
+     * exits on its own instead of lingering as a second instance.
+     */
+    fun waitAcquire(timeoutMs: Long): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (true) {
+            if (tryAcquire()) return true
+            if (System.currentTimeMillis() >= deadline) return false
+            runCatching { Thread.sleep(250) }
         }
     }
 
@@ -223,6 +258,43 @@ private object SingleInstance {
                 .writeText(System.currentTimeMillis().toString())
         }
     }
+}
+
+/**
+ * #25: the saved window geometry, made safe to restore — size
+ * clamped to something usable, and the position dropped (back to
+ * the platform default spot) when it no longer lands on any
+ * visible screen, e.g. the external monitor it was saved on is
+ * gone. Saved dp are compared against AWT screen bounds in
+ * device pixels; under display scaling the two differ by the
+ * scale factor, so the test only asks for a usable slice of the
+ * window (title bar included) to overlap a screen — enough to
+ * never restore fully off-screen, never so strict it throws
+ * away a good position.
+ */
+private fun restoredWindowGeometry(): SettingsStore.WindowGeometry? {
+    val saved = runCatching { SettingsStore.windowGeometry() }
+        .getOrNull() ?: return null
+    val width = saved.width.coerceIn(640, 3840)
+    val height = saved.height.coerceIn(480, 2160)
+    val x = saved.x
+    val y = saved.y
+    val onScreen = x != null && y != null && runCatching {
+        java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment()
+            .screenDevices.any { device ->
+                val bounds = device.defaultConfiguration.bounds
+                x < bounds.x + bounds.width - 80 &&
+                    x + width > bounds.x + 80 &&
+                    y >= bounds.y - 8 &&
+                    y < bounds.y + bounds.height - 40
+            }
+    }.getOrDefault(false)
+    return saved.copy(
+        width = width,
+        height = height,
+        x = if (onScreen) x else null,
+        y = if (onScreen) y else null,
+    )
 }
 
 /**
@@ -316,7 +388,7 @@ private fun fallbackTrayPainter(): Painter {
     return BitmapPainter(image.toComposeImageBitmap())
 }
 
-fun main() {
+fun main(args: Array<String>) {
     // #3: no more silent deaths — a jpackage GUI process has no
     // console, so an uncaught exception used to vanish with the
     // core and the proxy left behind. Everything uncaught is now
@@ -326,7 +398,7 @@ fun main() {
         showCrashDialog(error)
     }
     try {
-        runMain()
+        runMain(args)
     } catch (t: Throwable) {
         logCrash(t)
         showCrashDialog(t)
@@ -334,15 +406,43 @@ fun main() {
     }
 }
 
-private fun runMain() {
-    // #1: single instance — grab the named mutex before anything
-    // else touches settings, ports or the proxy. A second launch
-    // wakes the running window and exits; it never starts a second
-    // core or a second tray icon.
+private fun runMain(args: Array<String>) {
+    // #24: autostart entries pass --minimized so signing in lands
+    // in the tray instead of popping the main window; a manual
+    // launch has no such argument and shows the window as before.
+    val startMinimized = args.contains("--minimized")
+
+    // #23: an elevated handoff instance carries a one-time token.
+    // A valid token means: answer with the heartbeat (done inside
+    // consumeHandoffToken) and wait for the old instance to
+    // release the mutex, instead of exiting as a second instance.
+    // No token, a mismatched one, or an expired one changes
+    // nothing — single-instance behaves exactly as before.
+    val handoff = Platform.isWindows &&
+        Elevation.consumeHandoffToken(args)
     if (Platform.isWindows && !SingleInstance.tryAcquire()) {
-        SingleInstance.requestBringToFront()
-        return
+        if (handoff) {
+            if (!SingleInstance.waitAcquire(30_000)) {
+                // The old instance never left (heartbeat missed,
+                // or it is stuck). Give up quietly rather than
+                // run as a second instance beside it.
+                return
+            }
+            Elevation.clearHandoffFiles()
+        } else {
+            // #1: single instance — a second launch wakes the
+            // running window and exits; it never starts a second
+            // core or a second tray icon.
+            SingleInstance.requestBringToFront()
+            return
+        }
+    } else if (handoff) {
+        Elevation.clearHandoffFiles()
     }
+
+    // #24: refresh an autostart entry written by an older version
+    // so it gains --minimized without a settings toggle.
+    runCatching { SettingsStore.refreshAutoStartEntry() }
 
     // #5: an orphan core from a run that did not exit cleanly —
     // ask before touching it; never kill silently. A "no" (or a
@@ -390,7 +490,101 @@ private fun runMain() {
         runCatching { BackupManager.maybeAutoBackup() }
     }
     application {
-    var windowVisible by remember { mutableStateOf(true) }
+    // #24: --minimized (autostart) starts hidden in the tray.
+    var windowVisible by remember { mutableStateOf(!startMinimized) }
+    // #27: set when a stop() from the tray or the close button
+    // reports the core did not stop; shown on the home page and
+    // in the tray tooltip until a stop or connect succeeds, so a
+    // failed stop is never silently swallowed.
+    var stopFailedNote by remember { mutableStateOf<String?>(null) }
+
+    // #25: window size/position/maximized persist across launches.
+    // The state lives here, above the windowVisible gate, so
+    // hiding to the tray and reopening keeps the same geometry
+    // instead of snapping back to defaults.
+    val savedGeometry = remember { restoredWindowGeometry() }
+    val windowState = rememberWindowState(
+        placement = if (savedGeometry?.maximized == true) {
+            WindowPlacement.Maximized
+        } else {
+            WindowPlacement.Floating
+        },
+        position = savedGeometry?.let { geometry ->
+            val x = geometry.x
+            val y = geometry.y
+            if (x != null && y != null) {
+                WindowPosition.Absolute(x.dp, y.dp)
+            } else {
+                WindowPosition.PlatformDefault
+            }
+        } ?: WindowPosition.PlatformDefault,
+        size = DpSize(
+            (savedGeometry?.width ?: 800).dp,
+            (savedGeometry?.height ?: 600).dp,
+        ),
+    )
+    // Last floating geometry seen; while maximized the state's
+    // size/position are the full-screen bounds, which must not
+    // overwrite the floating geometry the user returns to.
+    var lastFloatingGeometry by remember {
+        mutableStateOf(savedGeometry)
+    }
+
+    // #25: persist the current geometry. Declared before every
+    // caller (the save effect, close request, tray exit).
+    fun saveWindowGeometryNow() {
+        if (windowState.placement == WindowPlacement.Fullscreen) return
+        val maximized =
+            windowState.placement == WindowPlacement.Maximized
+        val position = windowState.position
+        val floating = if (!maximized &&
+            position is WindowPosition.Absolute
+        ) {
+            SettingsStore.WindowGeometry(
+                width = windowState.size.width.value.toInt(),
+                height = windowState.size.height.value.toInt(),
+                x = position.x.value.toInt(),
+                y = position.y.value.toInt(),
+                maximized = false,
+            )
+        } else {
+            lastFloatingGeometry
+        }
+        val toSave = floating?.copy(maximized = maximized)
+            ?: if (maximized) {
+                // Maximized before any floating geometry was ever
+                // seen: keep the maximized flag, invent no size.
+                null
+            } else {
+                SettingsStore.WindowGeometry(
+                    width = windowState.size.width.value.toInt(),
+                    height = windowState.size.height.value.toInt(),
+                    x = null,
+                    y = null,
+                    maximized = false,
+                )
+            }
+        if (floating != null) lastFloatingGeometry = floating
+        if (toSave != null) {
+            runCatching { SettingsStore.setWindowGeometry(toSave) }
+        }
+    }
+
+    // #25: save on change, debounced so dragging the window does
+    // not rewrite settings.json on every pixel; hide/close/exit
+    // also save explicitly at their call sites.
+    LaunchedEffect(windowState) {
+        snapshotFlow {
+            Triple(
+                windowState.placement,
+                windowState.position,
+                windowState.size,
+            )
+        }.collectLatest {
+            delay(600)
+            withContext(Dispatchers.IO) { saveWindowGeometryNow() }
+        }
+    }
     // #3: a missing or broken tray-icon.png used to kill startup
     // outright; fall back to a program-drawn icon instead.
     val trayIcon = runCatching { painterResource("tray-icon.png") }
@@ -447,19 +641,26 @@ private fun runMain() {
             if (totals == null || !alive) {
                 failures++
                 if (failures >= 3) {
-                    coreDiedNote = if (totals == null) {
-                        "核心已退出（连续 $failures 次读不到核心数据），" +
-                            "已清理系统代理，请重新连接"
-                    } else {
-                        "核心已退出（核心进程不在了），已清理系统代理，" +
-                            "请重新连接"
-                    }
                     // stop() flips running to false and restores
                     // the system proxy; disable() once more,
                     // explicitly, so the cleanup does not depend
-                    // on stop()'s internals.
-                    CoreBridge.stop()
+                    // on stop()'s internals. #27: when stop()
+                    // reports failure, do not claim the cleanup
+                    // happened — say the core may still be there.
+                    val stopped = CoreBridge.stop()
                     SystemProxy.disable()
+                    coreDiedNote = when {
+                        !stopped ->
+                            "核心已退出（连续 $failures 次读不到核心数据），" +
+                                "但停止核心没成功，进程或系统代理可能还留着；" +
+                                "请再点一次断开，或手动结束 mihomo 进程"
+                        totals == null ->
+                            "核心已退出（连续 $failures 次读不到核心数据），" +
+                                "已清理系统代理，请重新连接"
+                        else ->
+                            "核心已退出（核心进程不在了），已清理系统代理，" +
+                                "请重新连接"
+                    }
                     break
                 }
             } else {
@@ -529,6 +730,7 @@ private fun runMain() {
         icon = trayIcon,
         tooltip = when {
             coreDiedNote != null -> "TuxunDL — 核心已退出"
+            stopFailedNote != null -> "TuxunDL — 核心没停掉"
             CoreBridge.running -> "TuxunDL — 已连接"
             else -> "TuxunDL — 未连接"
         },
@@ -546,7 +748,16 @@ private fun runMain() {
                         // handling the connection; the "core died"
                         // note stops applying either way.
                         coreDiedNote = null
-                        CoreBridge.stop()
+                        // #27: a failed stop is said out loud and
+                        // the window comes up so the user can
+                        // retry from the power button.
+                        if (CoreBridge.stop()) {
+                            stopFailedNote = null
+                        } else {
+                            stopFailedNote =
+                                "核心没停掉，还在运行，可以再点一次断开"
+                            windowVisible = true
+                        }
                     } else {
                         windowVisible = true
                     }
@@ -593,8 +804,17 @@ private fun runMain() {
             Item(
                 text = "退出",
                 onClick = {
-                    CoreBridge.stop()
-                    exitApplication()
+                    // #27: if the core refuses to stop, staying
+                    // alive with the window up beats exiting and
+                    // orphaning the core plus the system proxy.
+                    if (CoreBridge.stop()) {
+                        saveWindowGeometryNow()
+                        exitApplication()
+                    } else {
+                        stopFailedNote =
+                            "核心没停掉，还在运行，可以再点一次断开"
+                        windowVisible = true
+                    }
                 },
             )
         },
@@ -667,13 +887,21 @@ private fun runMain() {
     if (windowVisible) {
         Window(
             onCloseRequest = {
+                // #25: geometry is saved on hide and on quit.
+                saveWindowGeometryNow()
                 if (SettingsStore.closeToTray()) {
                     windowVisible = false
-                } else {
-                    CoreBridge.stop()
+                } else if (CoreBridge.stop()) {
                     exitApplication()
+                } else {
+                    // #27: core would not stop — keep the window
+                    // open and say so instead of quitting into an
+                    // orphaned core.
+                    stopFailedNote =
+                        "核心没停掉，还在运行，可以再点一次断开"
                 }
             },
+            state = windowState,
             title = "TuxunDL",
             icon = trayIcon,
         ) {
@@ -689,6 +917,8 @@ private fun runMain() {
                         liveWeekHistory = liveWeekHistory,
                         coreDiedNote = coreDiedNote,
                         onClearCoreDiedNote = { coreDiedNote = null },
+                        stopFailedNote = stopFailedNote,
+                        onClearStopFailedNote = { stopFailedNote = null },
                         orphanNote = orphanCoreNote,
                         autoConnectAllowed = orphanCoreNote == null,
                     )
@@ -696,6 +926,10 @@ private fun runMain() {
                     OnboardingScreen(
                         onFinish = { onboardingDone = true },
                         onExit = {
+                            // Declining the disclaimer before the
+                            // home page ever composed: no core can
+                            // be running yet, so the stop result
+                            // cannot strand anything.
                             CoreBridge.stop()
                             exitApplication()
                         },
@@ -721,6 +955,8 @@ internal fun App(
     liveWeekHistory: List<HourTraffic> = TrafficHistory.last7Days(),
     coreDiedNote: String? = null,
     onClearCoreDiedNote: () -> Unit = {},
+    stopFailedNote: String? = null,
+    onClearStopFailedNote: () -> Unit = {},
     orphanNote: String? = null,
     autoConnectAllowed: Boolean = true,
 ) {
@@ -777,6 +1013,8 @@ internal fun App(
                     liveWeekHistory = liveWeekHistory,
                     coreDiedNote = coreDiedNote,
                     onClearCoreDiedNote = onClearCoreDiedNote,
+                    stopFailedNote = stopFailedNote,
+                    onClearStopFailedNote = onClearStopFailedNote,
                     orphanNote = orphanNote,
                     autoConnectAllowed = autoConnectAllowed,
                 )
@@ -859,6 +1097,8 @@ private fun HomePage(
     liveWeekHistory: List<HourTraffic> = TrafficHistory.last7Days(),
     coreDiedNote: String? = null,
     onClearCoreDiedNote: () -> Unit = {},
+    stopFailedNote: String? = null,
+    onClearStopFailedNote: () -> Unit = {},
     orphanNote: String? = null,
     autoConnectAllowed: Boolean = true,
 ) {
@@ -888,7 +1128,16 @@ private fun HomePage(
     // Auto-connect once when the home page first appears, if the
     // user turned it on and a profile is ready. This is the same
     // start path as the power button below, elevation included.
+    // #21: the CAS comes first, before any check — hiding and
+    // reopening the window recomposes this page and reruns this
+    // effect, and only the first composition of the process may
+    // auto-connect. A manual disconnect therefore stays
+    // disconnected across hide/reopen, and TUN never re-pops UAC
+    // on reopen; the power button still connects by hand.
     LaunchedEffect(Unit) {
+        if (!autoConnectAttempted.compareAndSet(false, true)) {
+            return@LaunchedEffect
+        }
         // #5: an orphan core the user did not agree to stop (or
         // that could not be stopped) blocks auto-connect —
         // ploughing on would only hit the busy port and fail.
@@ -898,32 +1147,53 @@ private fun HomePage(
         }
         val profile = CoreBridge.profileFile()
         if (!profile.exists()) return@LaunchedEffect
-        if (SettingsStore.tunMode() &&
-            Elevation.isWindows() &&
-            !Elevation.isElevated()
-        ) {
-            statusNote = "TUN 需要管理员权限，正在以管理员身份重启…"
-            when (val result = Elevation.relaunchElevated()) {
-                is Elevation.RelaunchResult.Launched -> {
-                    CoreBridge.stop()
-                    exitProcess(0)
-                }
-                is Elevation.RelaunchResult.Failed -> statusNote = result.reason
-            }
-            return@LaunchedEffect
-        }
+        // #31: busy resets in finally on every path — success,
+        // failure, exception — so the power button can never be
+        // stuck on "处理中…" until restart.
         busy = true
-        val ok = CoreBridge.start(
-            profileYaml = profile.readText(),
-            tunMode = SettingsStore.tunMode(),
-            mixedPort = SettingsStore.mixedPort(),
-        )
-        if (ok) {
-            onClearCoreDiedNote()
-        } else {
-            statusNote = CoreBridge.lastStartError ?: "自动连接失败，细节在日志页"
+        try {
+            if (SettingsStore.tunMode() &&
+                Elevation.isWindows() &&
+                !Elevation.isElevated()
+            ) {
+                statusNote = "TUN 需要管理员权限，正在等 UAC…"
+                when (val result = Elevation.relaunchElevated()) {
+                    is Elevation.RelaunchResult.Launched -> {
+                        // The elevated instance is up and waiting
+                        // for the mutex; this one must exit to
+                        // release it even if the core stop reports
+                        // failure — the new instance's orphan-core
+                        // check catches a leftover core.
+                        CoreBridge.stop()
+                        exitProcess(0)
+                    }
+                    // #22: another path is already elevating.
+                    is Elevation.RelaunchResult.Waiting ->
+                        statusNote = "正在等 UAC，点“是”后会自动以管理员身份重启"
+                    is Elevation.RelaunchResult.Failed ->
+                        statusNote = result.reason
+                }
+                return@LaunchedEffect
+            }
+            val ok = CoreBridge.start(
+                profileYaml = profile.readText(),
+                tunMode = SettingsStore.tunMode(),
+                mixedPort = SettingsStore.mixedPort(),
+            )
+            if (ok) {
+                onClearCoreDiedNote()
+                onClearStopFailedNote()
+            } else {
+                statusNote = CoreBridge.lastStartError
+                    ?: "自动连接失败，细节在日志页"
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            statusNote = "自动连接失败（${e.message}），细节在日志页"
+        } finally {
+            busy = false
         }
-        busy = false
     }
 
     Column(
@@ -983,49 +1253,87 @@ private fun HomePage(
                     // the connection themselves; the "core died"
                     // note stops applying either way.
                     onClearCoreDiedNote()
+                    // #31: busy resets in finally on every path —
+                    // success, failure, exception, early return —
+                    // so the button never sticks on "处理中…".
                     busy = true
-                    if (CoreBridge.running) {
-                        CoreBridge.stop()
-                        statusNote = null
-                    } else {
-                        val profile = CoreBridge.profileFile()
-                        if (!profile.exists()) {
-                            statusNote = "还没有订阅配置，先到订阅页添加"
-                        } else if (SettingsStore.tunMode() &&
-                            Elevation.isWindows() &&
-                            !Elevation.isElevated()
-                        ) {
-                            // TUN needs administrator rights: restart
-                            // elevated; Windows shows its UAC prompt.
-                            // Only when the new instance is confirmed
-                            // up does this one stop and exit; a failed
-                            // elevation leaves the app in place with
-                            // the reason on screen.
-                            statusNote = "TUN 需要管理员权限，正在以管理员身份重启…"
-                            busy = false
-                            when (val result = Elevation.relaunchElevated()) {
-                                is Elevation.RelaunchResult.Launched -> {
-                                    CoreBridge.stop()
-                                    exitProcess(0)
-                                }
-                                is Elevation.RelaunchResult.Failed -> statusNote = result.reason
-                            }
-                            return@launch
-                        } else {
-                            val ok = CoreBridge.start(
-                                profileYaml = profile.readText(),
-                                tunMode = SettingsStore.tunMode(),
-                                mixedPort = SettingsStore.mixedPort(),
-                            )
-                            statusNote = if (ok) {
-                                null
+                    try {
+                        if (CoreBridge.running) {
+                            // #27: never pretend a failed stop
+                            // disconnected; the core is still
+                            // running and the user can retry.
+                            if (CoreBridge.stop()) {
+                                statusNote = null
+                                onClearStopFailedNote()
                             } else {
-                                CoreBridge.lastStartError
-                                    ?: "核心启动失败，细节在日志页"
+                                statusNote =
+                                    "核心没停掉，还在运行，可以再点一次断开"
+                            }
+                        } else {
+                            val profile = CoreBridge.profileFile()
+                            if (!profile.exists()) {
+                                statusNote = "还没有订阅配置，先到订阅页添加"
+                            } else if (SettingsStore.tunMode() &&
+                                Elevation.isWindows() &&
+                                !Elevation.isElevated()
+                            ) {
+                                // TUN needs administrator rights:
+                                // restart elevated; Windows shows
+                                // its UAC prompt. Only when the new
+                                // instance proves it is alive (#23
+                                // heartbeat) does this one stop and
+                                // exit; a failed elevation leaves
+                                // the app in place with the reason
+                                // on screen. busy stays on while
+                                // waiting, and #22 turns any second
+                                // trigger into a Waiting answer
+                                // instead of a second UAC box.
+                                statusNote =
+                                    "TUN 需要管理员权限，正在等 UAC…"
+                                when (
+                                    val result =
+                                        Elevation.relaunchElevated()
+                                ) {
+                                    is Elevation.RelaunchResult.Launched -> {
+                                        // Release the mutex for the
+                                        // elevated instance even if
+                                        // the core stop reports
+                                        // failure; its orphan-core
+                                        // check catches a leftover.
+                                        CoreBridge.stop()
+                                        exitProcess(0)
+                                    }
+                                    is Elevation.RelaunchResult.Waiting ->
+                                        statusNote =
+                                            "正在等 UAC，点“是”后会自动以管理员身份重启"
+                                    is Elevation.RelaunchResult.Failed ->
+                                        statusNote = result.reason
+                                }
+                            } else {
+                                val ok = CoreBridge.start(
+                                    profileYaml = profile.readText(),
+                                    tunMode = SettingsStore.tunMode(),
+                                    mixedPort = SettingsStore.mixedPort(),
+                                )
+                                if (ok) onClearStopFailedNote()
+                                statusNote = if (ok) {
+                                    null
+                                } else {
+                                    CoreBridge.lastStartError
+                                        ?: "核心启动失败，细节在日志页"
+                                }
                             }
                         }
+                    } catch (
+                        e: kotlinx.coroutines.CancellationException
+                    ) {
+                        throw e
+                    } catch (e: Exception) {
+                        statusNote =
+                            "操作失败（${e.message}），细节在日志页"
+                    } finally {
+                        busy = false
                     }
-                    busy = false
                 }
             },
         )
@@ -1036,12 +1344,17 @@ private fun HomePage(
             text = when {
                 busy -> "处理中…"
                 statusNote != null -> statusNote!!
+                // #27: a stop that failed outranks "已连接" — the
+                // core is running, but not because the user wants
+                // it to be.
+                stopFailedNote != null -> stopFailedNote!!
                 coreDiedNote != null -> coreDiedNote!!
                 connected -> "已连接$liveDurationText"
                 else -> "未连接"
             },
             color = when {
                 coreDiedNote != null -> WarnRed
+                stopFailedNote != null && statusNote == null -> WarnAmber
                 connected -> IndigoSoft
                 else -> TextDim
             },
