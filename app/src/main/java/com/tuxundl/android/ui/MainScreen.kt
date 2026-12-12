@@ -81,6 +81,9 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Switch
 import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberTimePickerState
@@ -124,6 +127,7 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -1539,11 +1543,17 @@ private fun PowerCircle(
             expanded = menuOpen,
             onDismissRequest = { menuOpen = false },
         ) {
-            listOf(
-                TunnelState.Mode.Rule to DesignR.string.rule_mode,
-                TunnelState.Mode.Global to DesignR.string.global_mode,
-                TunnelState.Mode.Direct to DesignR.string.direct_mode,
-            ).forEach { (mode, labelRes) ->
+            // #83: when the config put the tunnel in Script mode,
+            // show that entry too so the current mode is visible
+            // (and check-marked) instead of matching nothing.
+            buildList {
+                add(TunnelState.Mode.Rule to DesignR.string.rule_mode)
+                add(TunnelState.Mode.Global to DesignR.string.global_mode)
+                add(TunnelState.Mode.Direct to DesignR.string.direct_mode)
+                if (state.mode == TunnelState.Mode.Script) {
+                    add(TunnelState.Mode.Script to DesignR.string.script_mode)
+                }
+            }.forEach { (mode, labelRes) ->
                 DropdownMenuItem(
                     text = { Text(text = stringResource(labelRes)) },
                     onClick = {
@@ -1664,41 +1674,81 @@ private fun DrawScope.drawWavyRing(
     )
 }
 
-/** Rule / Global / Direct switch, right under the power circle. */
+/** Rule / Global / Direct switch, right under the power circle.
+ *
+ * #83: official Material 3 [SingleChoiceSegmentedButtonRow]. When
+ * the config put the tunnel in Script mode a Script segment is
+ * added (selected), so the current mode is always shown with a
+ * selected state instead of matching no segment; picking Rule /
+ * Global / Direct switches away as before. Tor builds get one
+ * extra segment: onion routing. It is a page, not a tunnel mode —
+ * selecting it opens the Tor page; while Tor mode is active it
+ * stays selected, and picking any real mode exits Tor first
+ * (MainActivity performs the exit before SetMode). Labels may wrap
+ * to two lines instead of truncating on narrow screens.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ModeSelector(
     state: MainUiState,
     onRequest: (MainDesign.Request) -> Unit,
 ) {
-    val modes = listOf(
-        TunnelState.Mode.Rule,
-        TunnelState.Mode.Global,
-        TunnelState.Mode.Direct,
-    )
+    val modes = buildList {
+        add(TunnelState.Mode.Rule)
+        add(TunnelState.Mode.Global)
+        add(TunnelState.Mode.Direct)
+        if (state.mode == TunnelState.Mode.Script) {
+            add(TunnelState.Mode.Script)
+        }
+    }
+    val labels = modes.map { mode ->
+        stringResource(
+            when (mode) {
+                TunnelState.Mode.Rule -> DesignR.string.rule_mode
+                TunnelState.Mode.Global -> DesignR.string.global_mode
+                TunnelState.Mode.Direct -> DesignR.string.direct_mode
+                TunnelState.Mode.Script -> DesignR.string.script_mode
+            },
+        )
+    } + if (state.torAvailable) {
+        listOf(stringResource(DesignR.string.tor_mode))
+    } else {
+        emptyList()
+    }
+    val selectedIndex = if (state.torActive) {
+        labels.lastIndex
+    } else {
+        modes.indexOf(state.mode)
+    }
 
-    // Tor builds get a fourth segment: 洋葱路由. It is a page, not a
-    // tunnel mode — selecting it opens the Tor page; while Tor mode
-    // is active it stays selected, and picking any real mode exits
-    // Tor first (MainActivity performs the exit before SetMode).
-    val options = listOf(
-        stringResource(DesignR.string.rule_mode),
-        stringResource(DesignR.string.global_mode),
-        stringResource(DesignR.string.direct_mode),
-    ) + if (state.torAvailable) listOf(stringResource(DesignR.string.tor_mode)) else emptyList()
-
-    // Sliding-pill segmented row: the selected background glides.
-    TuxunSegmentedRow(
-        options = options,
-        selectedIndex = if (state.torActive) options.lastIndex else modes.indexOf(state.mode),
-        onSelect = { index ->
-            if (state.torAvailable && index == options.lastIndex) {
-                onRequest(MainDesign.Request.OpenTor)
-            } else {
-                onRequest(MainDesign.Request.SetMode(modes[index]))
-            }
-        },
-        modifier = Modifier.fillMaxWidth(),
-    )
+    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+        labels.forEachIndexed { index, label ->
+            SegmentedButton(
+                selected = index == selectedIndex,
+                onClick = {
+                    if (state.torAvailable && index == labels.lastIndex) {
+                        onRequest(MainDesign.Request.OpenTor)
+                    } else {
+                        onRequest(MainDesign.Request.SetMode(modes[index]))
+                    }
+                },
+                shape = SegmentedButtonDefaults.itemShape(
+                    index = index,
+                    count = labels.size,
+                ),
+                modifier = Modifier.weight(1f),
+                label = {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelMedium,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        softWrap = true,
+                    )
+                },
+            )
+        }
+    }
 }
 
 /** Which time field the schedule panel's shared time picker edits. */
@@ -3100,36 +3150,29 @@ private fun TrafficMonitorCard(
                 }
             }
 
-            // Live totals cross-fade as they tick up (1.3.0).
-            AnimatedContent(
-                targetState = state.traffic.trafficDownload() to
-                    state.traffic.trafficUpload(),
-                transitionSpec = {
-                    fadeIn(todayEnterSpec) togetherWith fadeOut(todayExitSpec)
-                },
-                label = "totalsRow",
-            ) { (downText, upText) ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = "↓ $downText",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                    Text(
-                        text = "↑ $upText",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.tertiary,
-                    )
-                }
+            // Live totals (#85): plain Text refreshed in place.
+            // AnimatedContent here cross-faded every second while
+            // traffic flowed, which only made the numbers flicker.
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "↓ ${state.traffic.trafficDownload()}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                    text = "↑ ${state.traffic.trafficUpload()}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.tertiary,
+                )
             }
 
             // Today's forwarded total (app-open time only) plus the
             // previous days. When the proxy is stopped the chart is
-            // empty, so say so instead of showing a dead card. The line
-            // cross-fades as the totals tick up.
+            // empty, so say so instead of showing a dead card. Plain
+            // Text (#85): it ticks up every second while running.
             val todayText = if (!state.clashRunning) {
                 stringResource(R.string.traffic_not_running)
             } else {
@@ -3139,23 +3182,15 @@ private fun TrafficMonitorCard(
                     state.todayDown.toBytesString(),
                 )
             }
-            AnimatedContent(
-                targetState = todayText,
-                transitionSpec = {
-                    fadeIn(todayEnterSpec) togetherWith fadeOut(todayExitSpec)
+            Text(
+                text = todayText,
+                style = if (state.clashRunning) {
+                    MaterialTheme.typography.bodyMedium
+                } else {
+                    MaterialTheme.typography.bodySmall
                 },
-                label = "todayLine",
-            ) { text ->
-                Text(
-                    text = text,
-                    style = if (state.clashRunning) {
-                        MaterialTheme.typography.bodyMedium
-                    } else {
-                        MaterialTheme.typography.bodySmall
-                    },
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             // (The "app-open time only" note lives in the advanced
             // panel now; the home card stays clean.)
 
@@ -3532,9 +3567,16 @@ private fun SubscriptionCard(state: MainUiState) {
     val uiStore = remember { UiStore(context) }
 
     // Traffic alert quick setting (1.5.0): mirrors the exact UiStore
-    // fields the settings page edits, so the two never disagree.
-    var alertEnabled by remember { mutableStateOf(uiStore.trafficAlertEnabled) }
-    var alertThresholdGb by remember { mutableStateOf(uiStore.trafficAlertThresholdGb) }
+    // fields the settings page edits. #84: read UiStore directly on
+    // every (re)composition instead of a remember snapshot, and bump
+    // a tick on resume, so a change made on the settings page is
+    // what this card shows when the user comes back home.
+    var resumeTick by remember { mutableStateOf(0) }
+    PrivacyResumeEffect { resumeTick++ }
+    val alertEnabled = remember(resumeTick) { uiStore.trafficAlertEnabled }
+    val alertThresholdGb = remember(resumeTick) {
+        uiStore.trafficAlertThresholdGb
+    }
     var showAlertDialog by remember { mutableStateOf(false) }
 
     // The card fades + grows in when the profile gains subscription
@@ -3721,10 +3763,10 @@ private fun SubscriptionCard(state: MainUiState) {
             thresholdGb = alertThresholdGb,
             onConfirm = { enabled, gb ->
                 showAlertDialog = false
-                alertEnabled = enabled
-                alertThresholdGb = gb
                 uiStore.trafficAlertEnabled = enabled
                 uiStore.trafficAlertThresholdGb = gb
+                // Re-read UiStore so the card shows the new values.
+                resumeTick++
                 Haptics.buzz(context, uiStore, Haptics.Kind.Tap)
             },
             onDismiss = { showAlertDialog = false },

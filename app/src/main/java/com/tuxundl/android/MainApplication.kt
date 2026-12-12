@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.res.Configuration
 import android.os.Build
 import android.os.LocaleList
+import android.os.Process
 import com.tuxundl.android.common.Global
 import com.tuxundl.android.common.compat.currentProcessName
 import com.tuxundl.android.common.log.Log
@@ -97,67 +98,87 @@ class MainApplication : Application() {
     }
 
     /**
-     * 1.7.15 startup guard: this is the only unprotected throw site
-     * in Application.onCreate, and a failure here used to kill the
-     * process before any activity existed. Now a failure is recorded
-     * (kind startup-guard, with the file being copied when it failed)
-     * and parked in [CrashLog.geoCopyFailure] for MainActivity to
-     * show once, and onCreate keeps running. This is hardening, not
-     * a fix for the 1.7.13 crash — its cause is still undiagnosed.
+     * 1.7.15 startup guard, 1.7.29 #82: copying the four Geo assets
+     * used to run synchronously on the main thread in onCreate
+     * (first-install / post-upgrade jank), and a copy that died
+     * halfway left a truncated file whose fresh mtime made every
+     * later launch skip re-copying it — a permanently broken Geo
+     * file. Now the copy runs on a background thread, each file is
+     * written to a per-process temp file first, size-checked, and
+     * only then renamed over the target; a failure deletes the
+     * temp file and leaves any previous target untouched, so the
+     * next launch retries. Failures are recorded (kind
+     * startup-guard, with the file being copied) and parked in
+     * [CrashLog.geoCopyFailure] for MainActivity to show once.
      * The catch is deliberately Throwable and deliberately only here.
      */
     private fun extractGeoFiles() {
-        var currentFile = ""
+        Thread {
+            var currentFile = ""
+            try {
+                clashDir.mkdirs()
+
+                val updateDate =
+                    packageManager.getPackageInfo(packageName, 0).lastUpdateTime
+                for (name in listOf(
+                    "geoip.metadb",
+                    "geosite.dat",
+                    "ASN.mmdb",
+                    "BundleMRS.7z",
+                )) {
+                    currentFile = name
+                    extractGeoFile(name, updateDate)
+                }
+            } catch (t: Throwable) {
+                CrashLog.writeGuard(
+                    this,
+                    step = "extractGeoFiles",
+                    error = t,
+                    file = currentFile,
+                )
+                CrashLog.geoCopyFailure = t
+            }
+        }.start()
+    }
+
+    /**
+     * Copy one Geo asset to [clashDir] via a temp file + rename
+     * (#82). A target that already exists, is non-empty and is not
+     * older than the last app update is left alone. The temp name
+     * carries the pid so the UI and :background processes extracting
+     * at the same time never write into each other's temp file;
+     * the rename itself replaces the target in one step.
+     */
+    private fun extractGeoFile(name: String, updateDate: Long) {
+        val target = File(clashDir, name)
+        if (target.exists() && target.length() > 0L &&
+            target.lastModified() >= updateDate
+        ) {
+            return
+        }
+
+        val temp = File(clashDir, ".$name.tmp-${Process.myPid()}")
         try {
-            clashDir.mkdirs()
-
-            val updateDate = packageManager.getPackageInfo(packageName, 0).lastUpdateTime
-            currentFile = "geoip.metadb"
-            val geoipFile = File(clashDir, "geoip.metadb")
-            if (geoipFile.exists() && geoipFile.lastModified() < updateDate) {
-                geoipFile.delete()
-            }
-            if (!geoipFile.exists()) {
-                FileOutputStream(geoipFile).use {
-                    assets.open("geoip.metadb").copyTo(it)
+            temp.delete()
+            val copied = assets.open(name).use { input ->
+                FileOutputStream(temp).use { output ->
+                    input.copyTo(output)
                 }
             }
-
-            currentFile = "geosite.dat"
-            val geositeFile = File(clashDir, "geosite.dat")
-            if (geositeFile.exists() && geositeFile.lastModified() < updateDate) {
-                geositeFile.delete()
+            if (copied <= 0L || temp.length() != copied) {
+                throw IllegalStateException(
+                    "Geo copy size mismatch for $name: " +
+                        "copied=$copied file=${temp.length()}",
+                )
             }
-            if (!geositeFile.exists()) {
-                FileOutputStream(geositeFile).use {
-                    assets.open("geosite.dat").copyTo(it)
-                }
-            }
-
-            currentFile = "ASN.mmdb"
-            val asnFile = File(clashDir, "ASN.mmdb")
-            if (asnFile.exists() && asnFile.lastModified() < updateDate) {
-                asnFile.delete()
-            }
-            if (!asnFile.exists()) {
-                FileOutputStream(asnFile).use {
-                    assets.open("ASN.mmdb").copyTo(it)
-                }
-            }
-
-            currentFile = "BundleMRS.7z"
-            val bundleMRSFile = File(clashDir, "BundleMRS.7z")
-            if (bundleMRSFile.exists() && bundleMRSFile.lastModified() < updateDate) {
-                bundleMRSFile.delete()
-            }
-            if (!bundleMRSFile.exists()) {
-                FileOutputStream(bundleMRSFile).use {
-                    assets.open("BundleMRS.7z").copyTo(it)
-                }
+            if (!temp.renameTo(target)) {
+                throw IllegalStateException("Geo rename failed for $name")
             }
         } catch (t: Throwable) {
-            CrashLog.writeGuard(this, step = "extractGeoFiles", error = t, file = currentFile)
-            CrashLog.geoCopyFailure = t
+            // Never leave a partial temp behind; the previous target
+            // (if any) stays as it was and the next launch retries.
+            temp.delete()
+            throw t
         }
     }
 

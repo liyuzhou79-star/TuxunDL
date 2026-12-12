@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -18,15 +20,21 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.tuxundl.android.R
 import com.tuxundl.android.design.FilesDesign
 import com.tuxundl.android.design.model.File
 import com.tuxundl.android.design.util.ValidatorFileName
@@ -46,6 +54,9 @@ class FilesUiState {
 
     /** File being renamed, if any. */
     var renameFile by mutableStateOf<File?>(null)
+
+    /** File awaiting delete confirmation (#90), if any. */
+    var deleteFile by mutableStateOf<File?>(null)
 
     /** Default name for the import-name prompt, if it is open. */
     var importNameDefault by mutableStateOf<String?>(null)
@@ -201,13 +212,62 @@ fun FilesScreen(
                     ClickRow(
                         title = stringResource(DesignR.string.delete),
                         onClick = {
+                            // #90: ask first; the delete request is
+                            // only sent after confirmation below.
                             state.menuFile = null
-                            onRequest(FilesDesign.Request.DeleteFile(menuFile))
+                            state.deleteFile = menuFile
                         },
                     )
                 }
             }
         }
+    }
+
+    val deleteFile = state.deleteFile
+    if (deleteFile != null) {
+        // #90: M3E delete confirmation. The title carries the file
+        // name (long names wrap), confirm is error-coloured and
+        // cancel takes the default focus.
+        val cancelFocus = remember { FocusRequester() }
+        LaunchedEffect(deleteFile) {
+            runCatching { cancelFocus.requestFocus() }
+        }
+        AlertDialog(
+            onDismissRequest = { state.deleteFile = null },
+            title = {
+                Text(
+                    text = stringResource(
+                        R.string.delete_file_confirm_title,
+                        deleteFile.name,
+                    ),
+                    softWrap = true,
+                )
+            },
+            text = {
+                Text(text = stringResource(R.string.delete_confirm_body))
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        state.deleteFile = null
+                        onRequest(FilesDesign.Request.DeleteFile(deleteFile))
+                    },
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error,
+                    ),
+                ) {
+                    Text(text = stringResource(DesignR.string.delete))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { state.deleteFile = null },
+                    modifier = Modifier.focusRequester(cancelFocus),
+                ) {
+                    Text(text = stringResource(DesignR.string.cancel))
+                }
+            },
+        )
     }
 
     val renameFile = state.renameFile

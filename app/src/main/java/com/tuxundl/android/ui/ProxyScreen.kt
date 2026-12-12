@@ -47,9 +47,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -145,6 +147,19 @@ fun ProxyScreen(
     onOpenRules: () -> Unit,
     onBack: () -> Unit,
 ) {
+    // #93: the node search word lives in the activity-owned state
+    // holder, which rotation recreates. Mirror it into a
+    // rememberSaveable here and push the restored value back into
+    // the holder, so the filter survives rotation / folding.
+    var savedSearchQuery by rememberSaveable {
+        mutableStateOf(state.searchQuery)
+    }
+    LaunchedEffect(savedSearchQuery) {
+        if (state.searchQuery != savedSearchQuery) {
+            state.searchQuery = savedSearchQuery
+        }
+    }
+
     Scaffold(
         snackbarHost = { SnackbarHost(state.snackbarHostState) },
         topBar = {
@@ -191,7 +206,10 @@ fun ProxyScreen(
             // live filter over node names, blank shows everything.
             OutlinedTextField(
                 value = state.searchQuery,
-                onValueChange = { state.searchQuery = it },
+                onValueChange = {
+                    state.searchQuery = it
+                    savedSearchQuery = it
+                },
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 4.dp),
@@ -204,7 +222,12 @@ fun ProxyScreen(
                 },
                 trailingIcon = {
                     if (state.searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { state.searchQuery = "" }) {
+                        IconButton(
+                            onClick = {
+                                state.searchQuery = ""
+                                savedSearchQuery = ""
+                            },
+                        ) {
                             Icon(
                                 painter = painterResource(DesignR.drawable.ic_baseline_close),
                                 contentDescription = null,
@@ -592,21 +615,31 @@ private fun ModeSelector(
     onModeChange: (TunnelState.Mode) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val modes = listOf(
-        TunnelState.Mode.Rule,
-        TunnelState.Mode.Global,
-        TunnelState.Mode.Direct,
-    )
+    // #83 consistency: a Script session mode gets its own segment
+    // so it shows as selected instead of matching nothing.
+    val modes = buildList {
+        add(TunnelState.Mode.Rule)
+        add(TunnelState.Mode.Global)
+        add(TunnelState.Mode.Direct)
+        if (mode == TunnelState.Mode.Script) {
+            add(TunnelState.Mode.Script)
+        }
+    }
 
     // Sliding-pill segmented row (see Components.kt): the selected
     // background glides between modes instead of jumping. A null mode
     // ("do not modify") shows no selection.
     TuxunSegmentedRow(
-        options = listOf(
-            stringResource(DesignR.string.rule_mode),
-            stringResource(DesignR.string.global_mode),
-            stringResource(DesignR.string.direct_mode),
-        ),
+        options = modes.map { entry ->
+            stringResource(
+                when (entry) {
+                    TunnelState.Mode.Rule -> DesignR.string.rule_mode
+                    TunnelState.Mode.Global -> DesignR.string.global_mode
+                    TunnelState.Mode.Direct -> DesignR.string.direct_mode
+                    TunnelState.Mode.Script -> DesignR.string.script_mode
+                },
+            )
+        },
         selectedIndex = mode?.let { modes.indexOf(it) } ?: -1,
         onSelect = { onModeChange(modes[it]) },
         modifier = modifier,

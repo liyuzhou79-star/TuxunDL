@@ -54,6 +54,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -135,7 +137,11 @@ class BackupActivity : BaseActivity<AppSettingsDesign>() {
             try {
                 val text = withContext(Dispatchers.IO) {
                     contentResolver.openInputStream(uri)?.use {
-                        it.readBytes().decodeToString()
+                        // #96: stream with a hard 512 MB ceiling
+                        // (same cap as the Geo import) instead of
+                        // readBytes() with no limit — an oversized
+                        // or hostile file must not OOM the app.
+                        readBackupTextLimited(it)
                     } ?: throw IllegalStateException("Cannot open input")
                 }
 
@@ -151,6 +157,13 @@ class BackupActivity : BaseActivity<AppSettingsDesign>() {
                 }
 
                 startRestore(text)
+            } catch (e: BackupTooLargeException) {
+                uiState.snackbarHostState.showSnackbar(
+                    message = getString(
+                        R.string.backup_import_too_large,
+                        MAX_BACKUP_IMPORT_MB,
+                    ),
+                )
             } catch (e: Exception) {
                 uiState.snackbarHostState.showSnackbar(
                     message = getString(R.string.backup_invalid),
@@ -159,6 +172,30 @@ class BackupActivity : BaseActivity<AppSettingsDesign>() {
                 uiState.working = false
             }
         }
+    }
+
+    /** The picked backup ran past the import size ceiling (#96). */
+    private class BackupTooLargeException : Exception()
+
+    /**
+     * Read a backup stream as UTF-8 text, aborting as soon as more
+     * than 512 MB has been read (#96). The check runs per chunk
+     * before the bytes are kept, so memory stays bounded by the
+     * ceiling plus one chunk.
+     */
+    private fun readBackupTextLimited(input: InputStream): String {
+        val limit = MAX_BACKUP_IMPORT_MB.toLong() * 1024L * 1024L
+        val output = ByteArrayOutputStream()
+        val buffer = ByteArray(64 * 1024)
+        var total = 0L
+        while (true) {
+            val read = input.read(buffer)
+            if (read < 0) break
+            total += read
+            if (total > limit) throw BackupTooLargeException()
+            output.write(buffer, 0, read)
+        }
+        return output.toByteArray().decodeToString()
     }
 
     /**
@@ -787,3 +824,6 @@ private fun BackupPreviewDialog(
         },
     )
 }
+
+/** Backup import ceiling in MB (#96; same 512 MB cap as Geo import). */
+private const val MAX_BACKUP_IMPORT_MB = 512
