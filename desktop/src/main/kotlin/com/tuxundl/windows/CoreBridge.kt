@@ -201,11 +201,14 @@ object CoreBridge {
     private val lifecycleLock = Semaphore(1, true)
 
     /**
-     * Controller port the current (or last) core was started with.
-     * The controller port has no settings entry — start() always
-     * passes 9090 unless a caller overrides it — so this is only
-     * ever 9090 in practice, but the probe functions read it from
-     * here instead of hard-coding the number a second time.
+     * Controller port the current (or last launched) core was
+     * started with (#33). Recorded at launch time in startLocked(),
+     * never before the leftover cleanup, so a retained pkexec core
+     * is probed on the port it actually bound even when the new
+     * start() asks for a different one. The pkexec kill probe and
+     * the orphan/alive probes read it from here instead of
+     * hard-coding 9090; 9090 is only the pre-first-start default,
+     * matching start()'s own default parameter.
      */
     private var activeControllerPort: Int = 9090
 
@@ -232,8 +235,12 @@ object CoreBridge {
 
     /**
      * When the running core was started through pkexec (Linux TUN),
-     * the pkill pattern that matches exactly this instance's command
-     * line; null for a normally started core. See [stop].
+     * the pkill -f pattern that matches exactly this instance's
+     * command line (the data-dir path in it is regex-escaped, #33,
+     * so a dot in the path cannot match another mihomo's folder);
+     * null for a normally started core. Cleared only once the core
+     * is confirmed dead — a failed or cancelled kill keeps it so a
+     * retry stop() can try again. See [killPkexecCore].
      */
     private var pkexecKillPattern: String? = null
 
@@ -289,14 +296,19 @@ object CoreBridge {
     ): Boolean {
         if (running) return true
         lastStartError = null
-        activeControllerPort = controllerPort
+        // #33: activeControllerPort is deliberately NOT overwritten
+        // here. The leftover cleanup below must probe the port the
+        // retained core was started with; the new controllerPort is
+        // recorded at launch time, once cleanup has passed.
 
         // #28: a core retained from an earlier failed start (it
         // refused to die) must be cleaned up before a new one is
-        // launched, never silently overwritten and leaked.
+        // launched, never silently overwritten and leaked. A
+        // retained pkexec kill pattern counts as a leftover even
+        // without a process reference (#33).
         val leftover = process
-        if (leftover != null) {
-            if (leftover.isAlive || pkexecKillPattern != null) {
+        if (leftover != null || pkexecKillPattern != null) {
+            if (leftover?.isAlive == true || pkexecKillPattern != null) {
                 if (!stopLocked()) {
                     val message = "连接失败：上次启动留下的核心还没停掉，" +
                         "端口可能还被它占着。先点一次断开把它停掉，再重新连接"
@@ -346,6 +358,33 @@ object CoreBridge {
             // System-proxy mode does not need the driver; a failed
             // repair there is logged by ensureBundled and must not
             // block a connection that never touches TUN.
+            if (tunMode) {
+                // #41: the TUN checks used to live only in the UI,
+                // so any caller bypassing it (auto-connect, a
+                // future entry point) launched a core that could
+                // not create its adapter and failed silently.
+                // Self-check here, after the #32 unpack/verify
+                // above: elevated, and wintun.dll really present
+                // beside the core. Non-TUN and non-Windows starts
+                // never reach this.
+                if (!Elevation.isElevated()) {
+                    val message = "连接失败：TUN 模式需要管理员权限，" +
+                        "当前程序没有以管理员身份运行，核心开不了虚拟网卡。" +
+                        "请以管理员身份重新打开 TuxunDL 再连接 TUN，" +
+                        "或者改用系统代理模式"
+                    log(message)
+                    lastStartError = message
+                    return false
+                }
+                if (!wintun.isFile) {
+                    val message = "连接失败：TUN 模式需要的 wintun.dll " +
+                        "不在核心旁边（解包后复查没找到）。" +
+                        "重新安装一遍，或者改用系统代理模式"
+                    log("$message (${wintun.absolutePath})")
+                    lastStartError = message
+                    return false
+                }
+            }
         }
 
         // Port pre-flight: if the mixed or controller port is already
@@ -429,7 +468,13 @@ object CoreBridge {
                 "pkexec", exe.absolutePath, "-d", tunHome.absolutePath,
                 "-f", configFile.absolutePath,
             )
-            pkexecKillPattern = "mihomo -d ${tunHome.absolutePath}"
+            // #33: pkill -f takes a regex; escape both paths so
+            // their dots and friends cannot match another mihomo
+            // started from a look-alike folder, and anchor at the
+            // start so the pattern cannot match the pkexec/pkill
+            // command line itself (which contains the pattern).
+            pkexecKillPattern = "^${regexEscape(exe.absolutePath)}" +
+                " -d ${regexEscape(tunHome.absolutePath)}"
         }
 
         // #13: core.log 启动时若超 5 MB 先轮转再追加，避免它无限长大。
@@ -440,6 +485,11 @@ object CoreBridge {
         // run's identical error for this one's.
         val coreLogOffset = if (coreLog.exists()) coreLog.length() else 0L
 
+        // #33: from here on the probes (alive/orphan/pkexec kill)
+        // must talk to this core's controller port. Recording it
+        // only now keeps a start that failed its pre-flight checks
+        // from repointing the probes away from a retained core.
+        activeControllerPort = controllerPort
         val started = runCatching {
             ProcessBuilder(command)
                 .directory(workDir)
@@ -905,23 +955,48 @@ object CoreBridge {
     }.getOrNull()
 
     /**
+     * Escape [text] for use inside a pkill -f pattern: pkill takes
+     * an extended regex, so every metacharacter in a data-dir path
+     * (the dot in ~/.local is the common one) must be backslashed
+     * or it matches look-alike folders of other mihomo processes
+     * (#33). In an extended regex a backslashed metacharacter is
+     * the literal character.
+     */
+    private fun regexEscape(text: String): String = buildString {
+        for (ch in text) {
+            if (ch in "\\.^$|()[]{}*+?") append('\\')
+            append(ch)
+        }
+    }
+
+    /**
      * Cleanup for a core started through pkexec (Linux TUN):
      * destroying the pkexec wrapper does not guarantee the
      * root-owned core died with it, so when the controller still
      * answers afterwards, ask pkexec to kill exactly this instance
-     * (matched by its unique home folder). True when no pkexec core
-     * is left answering; on failure the kill pattern is kept so a
-     * retry stop() can try again instead of forgetting it.
+     * (matched by its unique home folder). The probe uses the
+     * controller port this core was started with (#33), not a
+     * hard-coded 9090. True only when the core is confirmed dead
+     * (controller no longer answering); the pattern is cleared
+     * only then. A failed kill or a cancelled authorization
+     * dialog keeps the pattern, logs the pkill exit code, and
+     * returns false so a retry stop() can try again.
      */
     private fun killPkexecCore(): Boolean {
         val pattern = pkexecKillPattern ?: return true
+        val controllerPort = activeControllerPort
         fun controllerAnswers(): Boolean = runCatching {
             java.net.Socket().use { socket ->
-                socket.connect(java.net.InetSocketAddress("127.0.0.1", 9090), 300)
+                socket.connect(
+                    java.net.InetSocketAddress("127.0.0.1", controllerPort),
+                    300,
+                )
                 true
             }
         }.getOrDefault(false)
         if (!controllerAnswers()) {
+            // Already dead (it went down with the wrapper): no
+            // authorization dialog needed, pattern can go.
             pkexecKillPattern = null
             return true
         }
@@ -931,6 +1006,18 @@ object CoreBridge {
                 .start()
                 .waitFor()
         }.getOrNull()
+        if (killExit != 0) {
+            // 126/127 from pkexec mean the authorization was
+            // cancelled or refused; 1 from pkill means nothing
+            // matched. Either way the exit code is logged, not
+            // discarded, and death is still re-checked below
+            // before the pattern is dropped.
+            log(
+                "pkexec pkill exited with $killExit " +
+                    "(authorization cancelled, or no process matched); " +
+                    "re-checking whether the core is really gone",
+            )
+        }
         // Give the root core a moment to actually release the port.
         repeat(20) {
             if (!controllerAnswers()) {
@@ -940,8 +1027,9 @@ object CoreBridge {
             Thread.sleep(100)
         }
         log(
-            "pkexec core still answering after pkill " +
-                "(exit $killExit); keeping the kill pattern for a retry",
+            "pkexec core still answering on controller port " +
+                "$controllerPort after pkill (exit $killExit); " +
+                "keeping the kill pattern for a retry stop()",
         )
         return false
     }
