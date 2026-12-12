@@ -130,7 +130,12 @@ fun SubscriptionsPage() {
                 },
         )
     }
-    var busy by remember { mutableStateOf(false) }
+    // Per-card busy state: a single card's update locks only that
+    // card (its update / activate / delete buttons), never the
+    // whole page. "Update all" puts every id in here. The add
+    // form has its own flag, and pinning is never locked.
+    var busyIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var addingBusy by remember { mutableStateOf(false) }
     var updateAllProgress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     // Why the last update of a subscription failed, by subscription
     // id; shown on its card until an update succeeds again.
@@ -181,11 +186,12 @@ fun SubscriptionsPage() {
             Spacer(Modifier.weight(1f))
 
             Button(
-                enabled = !busy && updateAllProgress == null &&
+                enabled = busyIds.isEmpty() &&
+                    updateAllProgress == null &&
                     subscriptions.isNotEmpty(),
                 onClick = {
                     val targets = subscriptions.toList()
-                    busy = true
+                    busyIds = targets.map { it.id }.toSet()
                     scope.launch {
                         var failures = 0
                         val failedNames = mutableListOf<String>()
@@ -229,7 +235,7 @@ fun SubscriptionsPage() {
                                 "（${failedNames.joinToString("、")}）"
                         }
                         updateAllProgress = null
-                        busy = false
+                        busyIds = emptySet()
                     }
                 },
             ) {
@@ -261,10 +267,18 @@ fun SubscriptionsPage() {
             modifier = Modifier.fillMaxWidth(),
         )
 
+        // Plain-http / private-network links get a warning line,
+        // but adding is not blocked: a self-hosted subscription
+        // on the LAN is a legitimate setup.
+        subscriptionUrlWarning(url)?.let { warning ->
+            Spacer(Modifier.height(6.dp))
+            Text(text = warning, color = WarnAmber, fontSize = 13.sp)
+        }
+
         Spacer(Modifier.height(12.dp))
 
         Button(
-            enabled = !busy && url.isNotBlank(),
+            enabled = !addingBusy && url.isNotBlank(),
             onClick = {
                 val trimmedName = name.trim()
                 val trimmedUrl = url.trim()
@@ -286,7 +300,7 @@ fun SubscriptionsPage() {
                     name = trimmedName.ifBlank { "未命名订阅" },
                     url = trimmedUrl,
                 )
-                busy = true
+                addingBusy = true
                 status = "正在拉取…"
                 scope.launch {
                     SubscriptionStore.fetch(sub)
@@ -307,7 +321,7 @@ fun SubscriptionsPage() {
                         .onFailure {
                             status = "拉取失败：${updateFailureReason(it)}"
                         }
-                    busy = false
+                    addingBusy = false
                 }
             },
         ) {
@@ -354,7 +368,7 @@ fun SubscriptionsPage() {
             items(ordered, key = { it.id }) { sub ->
                 SubscriptionCard(
                     sub = sub,
-                    busy = busy,
+                    busy = sub.id in busyIds,
                     pinned = sub.id in pinned,
                     updateError = updateErrors[sub.id],
                     onTogglePin = {
@@ -371,7 +385,7 @@ fun SubscriptionsPage() {
                         }
                     },
                     onUpdate = {
-                        busy = true
+                        busyIds = busyIds + sub.id
                         updateErrors = updateErrors - sub.id
                         status = "正在更新 ${sub.name}…"
                         scope.launch {
@@ -388,7 +402,7 @@ fun SubscriptionsPage() {
                                         (sub.id to reason)
                                     status = "更新失败：$reason"
                                 }
-                            busy = false
+                            busyIds = busyIds - sub.id
                         }
                     },
                     onActivate = {
@@ -517,7 +531,11 @@ private fun SubscriptionCard(
                 Text(
                     text = buildString {
                         append("已用 ${fmtBytes(sub.trafficUsed)} / 共 ${fmtBytes(sub.trafficTotal)}")
-                        if (sub.expireAt > 0) {
+                        // Only a plausible expiry (up to
+                        // 2100-01-01) is formatted; anything
+                        // larger would overflow expireAt * 1000
+                        // into a bogus date.
+                        if (sub.expireAt in 1L..4102444800L) {
                             append(" · 到期 ")
                             append(
                                 SimpleDateFormat(
@@ -557,7 +575,9 @@ private fun SubscriptionCard(
             Spacer(Modifier.height(8.dp))
 
             Row {
-                TextButton(enabled = !busy, onClick = onTogglePin) {
+                // Pinning is a pure local reorder: never locked,
+                // not even while this card is updating.
+                TextButton(onClick = onTogglePin) {
                     Text(if (pinned) "取消置顶" else "置顶")
                 }
                 TextButton(enabled = !busy, onClick = onUpdate) {
