@@ -13,6 +13,7 @@ import com.tuxundl.android.service.data.PendingDao
 import com.tuxundl.android.service.model.Profile
 import com.tuxundl.android.service.remote.IFetchObserver
 import com.tuxundl.android.service.store.ServiceStore
+import com.tuxundl.android.service.util.extractCnDirectAssets
 import com.tuxundl.android.service.util.importedDir
 import com.tuxundl.android.service.util.pendingDir
 import com.tuxundl.android.service.util.processingDir
@@ -200,6 +201,13 @@ object ProfileProcessor {
         // one-shot direct grant.
         val route = resolveFetchRoute(context, uuid, source)
         var privateDirect = route.privateDirect
+
+        // 1.7.25: the bundled CN direct rule sets must sit in the
+        // profile before the core parses it for validation — the
+        // Go side defines their file providers only when the files
+        // are there, and a config that already carries the injected
+        // RULE-SET lines needs them present to parse at all.
+        extractCnDirectAssets(context, context.processingDir)
 
         Clash.fetchAndValid(
             context.processingDir,

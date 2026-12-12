@@ -1,0 +1,203 @@
+package com.tuxundl.android.service.util
+
+import android.content.Context
+import com.tuxundl.android.common.log.Log
+import java.io.File
+
+/**
+ * Built-in mainland-China direct routing for rule mode (1.7.25).
+ *
+ * Before this, whether domestic traffic went direct depended entirely
+ * on the subscription: the app injected no CN rules and shipped no geo
+ * data, so a subscription without cn rules — or whose cn rule-set /
+ * geodata download failed, which direct GitHub access from the
+ * mainland often does — sent domestic apps (Douyin and friends) to
+ * the subscription's MATCH fallback, i.e. overseas. They then fail to
+ * load, which is exactly what the user reported.
+ *
+ * The fix ships the MetaCubeX/meta-rules-dat cn rule sets
+ * (GPL-3.0, same licence as this repo) as assets and splices a direct
+ * block into `config.yaml` after the user's custom rules and before
+ * the subscription's own rules, so user rules still win and domestic
+ * traffic no longer depends on the subscription. The matching
+ * rule-provider definitions are added on the Go side
+ * (patchCnDirectProviders in native/config/process.go); the .mrs
+ * files are extracted next to the profile's other providers by
+ * [extractCnDirectAssets] before the core parses anything.
+ *
+ * Everything here is fail-soft: extraction or splicing trouble skips
+ * the whole group and logs, it never blocks a profile load.
+ */
+
+private const val CN_DIRECT_BEGIN = "# TuxunDL-CN-DIRECT-BEGIN"
+private const val CN_DIRECT_END = "# TuxunDL-CN-DIRECT-END"
+private const val CUSTOM_RULES_END = "# TuxunDL-CUSTOM-RULES-END"
+
+private const val ASSET_DIR = "cn-direct"
+private const val PROVIDER_DIR = "providers/tuxundl-cn"
+private val ASSET_FILES = listOf("geosite-cn.mrs", "geoip-cn.mrs")
+
+/**
+ * Well-known mainland services, spelled out so a gap in the bundled
+ * domain set can never send one of these overseas. The rule set below
+ * covers the long tail; this list is the belt to its braces.
+ */
+private val CN_DIRECT_SUFFIXES = listOf(
+    // Douyin / ByteDance
+    "douyin.com", "amemv.com", "snssdk.com", "byteimg.com",
+    "bytedance.com", "toutiao.com", "ixigua.com", "pstatp.com",
+    // Tencent
+    "qq.com", "qpic.cn", "gtimg.com", "tenpay.com", "myqcloud.com",
+    // Alibaba
+    "taobao.com", "tmall.com", "alipay.com", "alicdn.com", "aliyuncs.com",
+    // Baidu / NetEase / Bilibili
+    "baidu.com", "bdstatic.com", "163.com", "126.net", "netease.com",
+    "bilibili.com", "bilivideo.com", "bilivideo.cn",
+    // Everyday mainland apps
+    "jd.com", "xiaohongshu.com", "xhscdn.com", "weibo.com",
+    "sina.com.cn", "zhihu.com", "meituan.com", "dianping.com",
+    "pinduoduo.com", "kuaishou.com", "gifshow.com", "iqiyi.com",
+    "youku.com", "douban.com", "amap.com", "ctrip.com", "12306.cn",
+    // Device makers / dev
+    "mi.com", "xiaomi.com", "huawei.com", "vivo.com.cn", "oppo.com",
+    "csdn.net", "gitee.com",
+)
+
+private val CN_DIRECT_RULES: List<String> =
+    CN_DIRECT_SUFFIXES.map { "DOMAIN-SUFFIX,$it,DIRECT" } + listOf(
+        "RULE-SET,tuxundl-cn-domain,DIRECT",
+        "RULE-SET,tuxundl-cn-ip,DIRECT,no-resolve",
+    )
+
+/**
+ * Copy the bundled .mrs files into [profileDir]/providers/tuxundl-cn/
+ * where the Go-side provider definitions point. Returns true when
+ * both files are in place; false (logged) means the caller must skip
+ * rule injection too, because the rules reference these providers.
+ */
+fun extractCnDirectAssets(context: Context, profileDir: File): Boolean {
+    return try {
+        val dir = profileDir.resolve(PROVIDER_DIR)
+        dir.mkdirs()
+
+        for (name in ASSET_FILES) {
+            val target = dir.resolve(name)
+            val bytes = context.assets.open("$ASSET_DIR/$name").use { it.readBytes() }
+
+            if (!target.exists() || target.length() != bytes.size.toLong()) {
+                target.writeBytes(bytes)
+            }
+        }
+
+        true
+    } catch (e: Exception) {
+        Log.w("Extract CN direct rule sets failed: $e", e)
+        false
+    }
+}
+
+/**
+ * Splice the CN direct block into `config.yaml` inside [profileDir],
+ * right after the custom-rules block when there is one, otherwise at
+ * the top of `rules:`. Any previously injected block is removed
+ * first, so repeated loads never stack duplicates. [assetsReady] is
+ * the result of [extractCnDirectAssets]: when the .mrs files are not
+ * in place the block is stripped and nothing is injected, so the
+ * config never references a provider the core cannot load.
+ *
+ * Fail-soft like the custom-rules soft skip: flow-style `rules:` or
+ * any IO trouble leaves the profile untouched and logs.
+ */
+fun injectCnDirectRules(profileDir: File, assetsReady: Boolean) {
+    try {
+        val configFile = profileDir.resolve("config.yaml")
+
+        if (!configFile.exists()) return
+
+        val original = configFile.readText()
+        val lines = original.split("\n")
+            .map { it.trimEnd('\r') }
+            .toMutableList()
+
+        if (lines.isNotEmpty() && lines.last().isEmpty()) {
+            lines.removeAt(lines.lastIndex)
+        }
+
+        stripCnDirectBlock(lines)
+
+        if (assetsReady) {
+            val block = mutableListOf(CN_DIRECT_BEGIN)
+            CN_DIRECT_RULES.mapTo(block) { "  - $it" }
+            block += CN_DIRECT_END
+
+            if (!insertCnDirectBlock(lines, block)) {
+                Log.w("CN direct rules skipped: profile uses a flow-style rules list")
+            }
+        }
+
+        val updated = lines.joinToString("\n") + "\n"
+
+        if (updated != original) {
+            configFile.writeText(updated)
+        }
+    } catch (e: Exception) {
+        Log.w("Inject CN direct rules failed: $e", e)
+    }
+}
+
+/** Remove a previously injected block (markers inclusive), if present. */
+private fun stripCnDirectBlock(lines: MutableList<String>) {
+    val begin = lines.indexOfFirst { it.trim() == CN_DIRECT_BEGIN }
+
+    if (begin < 0) return
+
+    var end = -1
+    for (i in begin until lines.size) {
+        if (lines[i].trim() == CN_DIRECT_END) {
+            end = i
+            break
+        }
+        if (i > begin && !lines[i].startsWith("  -")) break
+    }
+
+    val last = if (end >= 0) end else begin
+    lines.subList(begin, last + 1).clear()
+}
+
+private val CN_RULES_KEY = Regex("""^rules\s*:.*$""")
+private val CN_RULES_EMPTY_FLOW = Regex("""^rules\s*:\s*\[\s*]\s*$""")
+private val CN_RULES_FLOW = Regex("""^rules\s*:\s*\[.*$""")
+
+/**
+ * Insert [block] after the custom-rules block when present (user
+ * rules keep priority), else at the top of the top-level `rules:`
+ * section. Returns false for a non-empty flow-style list.
+ */
+private fun insertCnDirectBlock(lines: MutableList<String>, block: List<String>): Boolean {
+    val customEnd = lines.indexOfFirst { it.trim() == CUSTOM_RULES_END }
+
+    if (customEnd >= 0) {
+        lines.addAll(customEnd + 1, block)
+        return true
+    }
+
+    val index = lines.indexOfFirst { CN_RULES_KEY.matches(it) }
+
+    return when {
+        index < 0 -> {
+            lines += "rules:"
+            lines += block
+            true
+        }
+        CN_RULES_EMPTY_FLOW.matches(lines[index]) -> {
+            lines[index] = "rules:"
+            lines.addAll(index + 1, block)
+            true
+        }
+        CN_RULES_FLOW.matches(lines[index]) -> false
+        else -> {
+            lines.addAll(index + 1, block)
+            true
+        }
+    }
+}

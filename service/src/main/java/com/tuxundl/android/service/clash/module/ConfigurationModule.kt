@@ -10,7 +10,9 @@ import com.tuxundl.android.service.data.ImportedDao
 import com.tuxundl.android.service.data.SelectionDao
 import com.tuxundl.android.service.store.ServiceStore
 import com.tuxundl.android.service.util.InjectResult
+import com.tuxundl.android.service.util.extractCnDirectAssets
 import com.tuxundl.android.service.util.importedDir
+import com.tuxundl.android.service.util.injectCnDirectRules
 import com.tuxundl.android.service.util.injectCustomDns
 import com.tuxundl.android.service.util.injectCustomRules
 import com.tuxundl.android.service.util.scrubUrl
@@ -107,6 +109,14 @@ class ConfigurationModule(service: Service) : Module<ConfigurationModule.ConfigE
                 if (dnsResult is InjectResult.Failed) {
                     throw IllegalStateException(dnsResult.reason)
                 }
+
+                // Built-in CN direct routing (1.7.25): extract the
+                // bundled rule sets, then splice the direct block
+                // after the custom rules and before the
+                // subscription's own. Fail-soft by design — trouble
+                // here skips the group, it never blocks the load.
+                val cnAssetsReady = extractCnDirectAssets(service, profileDir)
+                injectCnDirectRules(profileDir, cnAssetsReady)
 
                 // No timeout before: a lost Go callback hung the load
                 // forever. 30 seconds, then this counts as a load
