@@ -27,6 +27,10 @@ object Intents {
     val ACTION_OVERRIDE_CHANGED = "$packageName.intent.action.OVERRIDE_CHANGED"
     val ACTION_PRIVACY_NOTIFICATION_CHANGED =
         "$packageName.intent.action.PRIVACY_NOTIFICATION_CHANGED"
+    val ACTION_KILL_SWITCH_RECOVER =
+        "$packageName.intent.action.KILL_SWITCH_RECOVER"
+    val ACTION_KILL_SWITCH_CHANGED =
+        "$packageName.intent.action.KILL_SWITCH_CHANGED"
 
     const val EXTRA_STOP_REASON = "stop_reason"
     const val EXTRA_UUID = "uuid"

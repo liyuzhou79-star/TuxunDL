@@ -2,26 +2,39 @@ package com.tuxundl.android.service
 
 import android.annotation.TargetApi
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.net.ProxyInfo
 import android.net.VpnService
 import android.os.Build
+import android.os.ParcelFileDescriptor
 import com.tuxundl.android.common.compat.pendingIntentFlags
+import com.tuxundl.android.common.compat.registerReceiverCompat
 import com.tuxundl.android.common.constants.Components
+import com.tuxundl.android.common.constants.Intents
+import com.tuxundl.android.common.constants.Permissions
 import com.tuxundl.android.common.log.Log
+import com.tuxundl.android.service.clash.ClashRuntime
 import com.tuxundl.android.service.clash.clashRuntime
 import com.tuxundl.android.service.clash.module.*
 import com.tuxundl.android.service.model.AccessControlMode
 import com.tuxundl.android.service.store.ServiceStore
 import com.tuxundl.android.service.util.cancelServiceJobs
 import com.tuxundl.android.service.util.parseCIDR
+import com.tuxundl.android.service.util.sendBroadcastSelf
 import com.tuxundl.android.service.util.sendClashStarted
 import com.tuxundl.android.service.util.sendClashStarting
 import com.tuxundl.android.service.util.sendClashStopped
+import com.tuxundl.android.service.util.sendOverrideChanged
+import com.tuxundl.android.service.util.sendPrivacyNotificationChanged
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.selects.select
+import java.net.InetSocketAddress
 
-class TunService : VpnService(), CoroutineScope by CoroutineScope(Dispatchers.Default) {
+class TunService : VpnService() {
     private val self: TunService
         get() = this
 
@@ -35,78 +48,473 @@ class TunService : VpnService(), CoroutineScope by CoroutineScope(Dispatchers.De
     // #8: "started" is sent once, on the first successful config load.
     private var startedBroadcastSent = false
 
-    private val runtime = clashRuntime {
+    // Kill switch (1.7.23): set by onRevoke so the state machine never
+    // re-establishes a TUN after the user/system took the VPN away.
+    @Volatile
+    private var revoked = false
+
+    // Kill switch blackhole interface (1.7.23): established with the
+    // same Builder as the normal TUN but never attached to the core,
+    // so packets entering it go nowhere. Held here (not in a local)
+    // so onRevoke/onDestroy can close it from the main thread.
+    @Volatile
+    private var blackholeFd: ParcelFileDescriptor? = null
+
+    private val serviceJob = SupervisorJob()
+    private val serviceScope = CoroutineScope(Dispatchers.Default + serviceJob)
+
+    @Volatile
+    private var currentRuntime: ClashRuntime? = null
+
+    /** How one connection round ended (1.7.23 state machine). */
+    private sealed interface RoundOutcome {
+        /** CloseModule fired: the user asked to stop. Never blackhole. */
+        data object UserStop : RoundOutcome
+
+        /**
+         * The round died without the user asking. [tunEstablished] is
+         * true only if tun.open() fully succeeded this round;
+         * [tunOpenFailed] is true if death happened inside tun.open()
+         * itself (establish rejected / startTun failed).
+         */
+        data class Death(
+            val message: String?,
+            val tunEstablished: Boolean,
+            val tunOpenFailed: Boolean
+        ) : RoundOutcome
+    }
+
+    private enum class BlackholeWait { Recover, Disconnect }
+
+    private fun broadcastKillSwitchChanged() {
+        sendBroadcastSelf(Intent(Intents.ACTION_KILL_SWITCH_CHANGED))
+    }
+
+    /** Clear persisted blackhole state and tell the UI, if it changed. */
+    private fun clearBlackholeState() {
+        val store = ServiceStore(self)
+        val changed = store.killSwitchBlackhole ||
+            store.killSwitchReason.isNotEmpty()
+
+        store.killSwitchBlackhole = false
+        store.killSwitchReason = ""
+
+        if (changed)
+            broadcastKillSwitchChanged()
+    }
+
+    private fun closeBlackholeFd() {
+        blackholeFd?.let { runCatching { it.close() } }
+        blackholeFd = null
+    }
+
+    /**
+     * One connection round on a fresh clash runtime. A fresh runtime
+     * per round is required: ConfigurationModule ends after a first
+     * LoadFailed, and a critical module failure cancels the whole
+     * runtime job, so neither can be reused for a recovery attempt.
+     *
+     * Normal round: tun.open() first, then wait for config (existing
+     * behaviour). Recovery round ([recovery] = a blackhole fd is being
+     * held): the blackhole keeps guarding while the config loads, and
+     * only a Loaded event triggers tun.open(), whose establish()
+     * atomically replaces the blackhole interface.
+     */
+    private suspend fun runRound(recovery: Boolean): RoundOutcome {
+        val outcome = CompletableDeferred<RoundOutcome>()
+
+        val runtime = serviceScope.clashRuntime {
+            val store = ServiceStore(self)
+
+            val close = install(CloseModule(self))
+            val tun = install(TunModule(self))
+            val config = install(ConfigurationModule(self))
+            val network = install(NetworkObserveModule(self))
+
+            if (store.dynamicNotification)
+                install(DynamicNotificationModule(self))
+            else
+                install(StaticNotificationModule(self))
+
+            install(AppListCacheModule(self))
+            install(TimeZoneModule(self))
+            install(SuspendModule(self))
+
+            var tunEstablished = false
+            var openingTun = false
+
+            fun complete(result: RoundOutcome) {
+                outcome.complete(result)
+            }
+
+            try {
+                if (!recovery) {
+                    openingTun = true
+                    tun.open()
+                    openingTun = false
+                    tunEstablished = true
+                }
+
+                while (isActive) {
+                    val quit = select<Boolean> {
+                        close.onEvent {
+                            complete(RoundOutcome.UserStop)
+
+                            true
+                        }
+                        config.onEvent { event ->
+                            when (event) {
+                                is ConfigurationModule.ConfigEvent.LoadFailed -> {
+                                    complete(
+                                        RoundOutcome.Death(
+                                            message = event.message,
+                                            tunEstablished = tunEstablished,
+                                            tunOpenFailed = false
+                                        )
+                                    )
+
+                                    true
+                                }
+                                ConfigurationModule.ConfigEvent.Loaded -> {
+                                    var quit = false
+
+                                    if (recovery && !tunEstablished) {
+                                        if (revoked) {
+                                            complete(RoundOutcome.UserStop)
+                                            quit = true
+                                        } else {
+                                            try {
+                                                openingTun = true
+                                                tun.open()
+                                                openingTun = false
+                                                tunEstablished = true
+                                            } catch (e: Exception) {
+                                                // The blackhole fd is
+                                                // still held, so the
+                                                // state machine stays in
+                                                // the blackhole instead
+                                                // of leaking direct.
+                                                complete(
+                                                    RoundOutcome.Death(
+                                                        message = e.message,
+                                                        tunEstablished = false,
+                                                        tunOpenFailed = true
+                                                    )
+                                                )
+                                                quit = true
+                                            }
+
+                                            if (!quit && revoked) {
+                                                TunModule.requestStop()
+                                                complete(RoundOutcome.UserStop)
+                                                quit = true
+                                            }
+
+                                            if (!quit) {
+                                                // Interface replaced
+                                                // atomically by the
+                                                // establish() inside
+                                                // tun.open(); now drop
+                                                // the blackhole.
+                                                clearBlackholeState()
+                                                closeBlackholeFd()
+
+                                                // The Loaded broadcast
+                                                // reached the
+                                                // notification module
+                                                // while the blackhole
+                                                // flag was still set, so
+                                                // its render was
+                                                // suppressed; trigger a
+                                                // fresh render now.
+                                                sendPrivacyNotificationChanged()
+                                            }
+                                        }
+                                    }
+
+                                    // #8: the service is only "started"
+                                    // once the config has loaded (and, on
+                                    // a recovery round, the TUN is back).
+                                    if (!quit && !startedBroadcastSent) {
+                                        startedBroadcastSent = true
+
+                                        self.sendClashStarted()
+                                    }
+
+                                    quit
+                                }
+                            }
+                        }
+                        network.onEvent { n ->
+                            if (Build.VERSION.SDK_INT in 22..28) @TargetApi(22) {
+                                setUnderlyingNetworks(n?.let { arrayOf(it) })
+                            }
+
+                            false
+                        }
+                    }
+
+                    if (quit) break
+                }
+
+                // Loop left because the runtime was cancelled without
+                // an outcome (no-op if one was already completed).
+                complete(
+                    RoundOutcome.Death(
+                        message = null,
+                        tunEstablished = tunEstablished,
+                        tunOpenFailed = openingTun
+                    )
+                )
+            } catch (e: CancellationException) {
+                // A critical module failure cancels this runtime job
+                // and carries its message as the cause; a genuine
+                // cancel (revoke/destroy) also lands here, but then
+                // the outer state machine is cancelled too and its
+                // await throws instead of acting on this outcome.
+                complete(
+                    RoundOutcome.Death(
+                        message = e.cause?.message ?: e.message,
+                        tunEstablished = tunEstablished,
+                        tunOpenFailed = openingTun
+                    )
+                )
+            } catch (e: Exception) {
+                Log.e("Create clash runtime: ${e.message}", e)
+
+                complete(
+                    RoundOutcome.Death(
+                        message = e.cause?.message ?: e.message,
+                        tunEstablished = tunEstablished,
+                        tunOpenFailed = openingTun
+                    )
+                )
+            } finally {
+                withContext(NonCancellable) {
+                    tun.close()
+                }
+
+                complete(
+                    RoundOutcome.Death(
+                        message = null,
+                        tunEstablished = tunEstablished,
+                        tunOpenFailed = openingTun
+                    )
+                )
+            }
+        }
+
+        currentRuntime = runtime
+        runtime.launch()
+
+        return outcome.await()
+    }
+
+    /**
+     * Enter (or stay in) the blackhole: persist flag + reason, stop
+     * the core, and hold a TUN that is never attached. Returns false
+     * only when no blackhole interface could be established and none
+     * was already held; the flag is retained and a regular (non-
+     * foreground) alert is posted so it survives the service stop.
+     */
+    private fun enterBlackhole(reasonText: String): Boolean {
+        if (revoked)
+            return false
+
         val store = ServiceStore(self)
 
-        val close = install(CloseModule(self))
-        val tun = install(TunModule(self))
-        val config = install(ConfigurationModule(self))
-        val network = install(NetworkObserveModule(self))
+        store.killSwitchBlackhole = true
+        store.killSwitchReason = reasonText
+        broadcastKillSwitchChanged()
 
-        if (store.dynamicNotification)
-            install(DynamicNotificationModule(self))
-        else
-            install(StaticNotificationModule(self))
+        // Core stops forwarding first, then the blackhole interface
+        // takes over the routes (design card order).
+        TunModule.requestStop()
 
-        install(AppListCacheModule(self))
-        install(TimeZoneModule(self))
-        install(SuspendModule(self))
+        if (blackholeFd != null) {
+            // Already guarding (failed recovery): keep the existing
+            // interface, just refresh the alert with the new reason.
+            KillSwitchNotification.showForeground(self, reasonText)
+
+            return true
+        }
+
+        val fd = try {
+            buildTunBuilder(store, httpProxy = null).establish()
+        } catch (e: Exception) {
+            Log.e("Kill switch blackhole establish failed: ${e.message}", e)
+
+            null
+        }
+
+        if (fd == null) {
+            // Detach the foreground notification first, or stopping
+            // the service would remove the alert with it.
+            runCatching {
+                if (Build.VERSION.SDK_INT >= 24)
+                    stopForeground(STOP_FOREGROUND_DETACH)
+                else
+                    @Suppress("DEPRECATION") stopForeground(false)
+            }
+            KillSwitchNotification.show(self, reasonText)
+
+            return false
+        }
+
+        if (revoked) {
+            runCatching { fd.close() }
+
+            return false
+        }
+
+        blackholeFd = fd
+        KillSwitchNotification.showForeground(self, reasonText)
+
+        return true
+    }
+
+    /**
+     * Wait in the blackhole for the user to recover or disconnect.
+     * Registers its own receiver for the duration of the wait only:
+     * CloseModule receives the stop broadcast once per round and is
+     * dead by now, so the two never compete for it.
+     */
+    private suspend fun waitInBlackhole(): BlackholeWait {
+        val channel = Channel<BlackholeWait>(Channel.UNLIMITED)
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                when (intent?.action) {
+                    Intents.ACTION_KILL_SWITCH_RECOVER ->
+                        channel.trySend(BlackholeWait.Recover)
+                    Intents.ACTION_CLASH_REQUEST_STOP ->
+                        channel.trySend(BlackholeWait.Disconnect)
+                }
+            }
+        }
+
+        registerReceiverCompat(
+            receiver,
+            IntentFilter().apply {
+                addAction(Intents.ACTION_KILL_SWITCH_RECOVER)
+                addAction(Intents.ACTION_CLASH_REQUEST_STOP)
+            },
+            Permissions.RECEIVE_SELF_BROADCASTS,
+            null
+        )
 
         try {
-            tun.open()
+            return channel.receive()
+        } finally {
+            runCatching { unregisterReceiver(receiver) }
+        }
+    }
 
-            while (isActive) {
-                val quit = select<Boolean> {
-                    close.onEvent {
-                        true
+    /**
+     * Kill switch state machine (1.7.23). User stop and revoke always
+     * stop normally and clear the blackhole; only an unexpected death
+     * after the TUN was up (and with the switch on) enters it.
+     */
+    private suspend fun runStateMachine() {
+        var firstRound = true
+
+        try {
+            while (serviceScope.isActive && !revoked) {
+                val store = ServiceStore(self)
+
+                if (firstRound && store.killSwitchBlackhole) {
+                    // Service (re)started with the blackhole persisted
+                    // (process kill / reboot): rebuild it and wait,
+                    // never auto-connect past the user.
+                    firstRound = false
+
+                    if (!enterBlackhole(store.killSwitchReason)) {
+                        reason = store.killSwitchReason.ifBlank { null }
+                        break
                     }
-                    config.onEvent { event ->
-                        when (event) {
-                            is ConfigurationModule.ConfigEvent.LoadFailed -> {
-                                reason = event.message
 
-                                true
-                            }
-                            ConfigurationModule.ConfigEvent.Loaded -> {
-                                // #8: the service is only "started" once
-                                // the config has loaded. This loop is only
-                                // entered after tun.open() succeeded, so
-                                // at this point the TUN is established too.
-                                if (!startedBroadcastSent) {
-                                    startedBroadcastSent = true
-
-                                    self.sendClashStarted()
-                                }
-
-                                false
-                            }
+                    when (waitInBlackhole()) {
+                        BlackholeWait.Recover -> {
+                            sendOverrideChanged()
+                            continue
                         }
-                    }
-                    network.onEvent { n ->
-                        if (Build.VERSION.SDK_INT in 22..28) @TargetApi(22) {
-                            setUnderlyingNetworks(n?.let { arrayOf(it) })
+                        BlackholeWait.Disconnect -> {
+                            clearBlackholeState()
+                            closeBlackholeFd()
+                            break
                         }
-
-                        false
                     }
                 }
 
-                if (quit) break
-            }
-        } catch (e: Exception) {
-            Log.e("Create clash runtime: ${e.message}", e)
+                firstRound = false
 
-            // A cancellation carrying a cause (e.g. a critical module
-            // failing, or TUN start failing) reports the cause, not
-            // the generic message.
-            reason = e.cause?.message ?: e.message
+                when (val outcome = runRound(recovery = blackholeFd != null)) {
+                    is RoundOutcome.UserStop -> {
+                        clearBlackholeState()
+                        closeBlackholeFd()
+                        break
+                    }
+                    is RoundOutcome.Death -> {
+                        val message = outcome.message ?: "Unknown"
+                        val switchOn = ServiceStore(self).privacyKillSwitch
+
+                        // Blackhole only for a death the user did not
+                        // ask for, with the switch on, after this
+                        // round's TUN was up — or while already
+                        // holding a blackhole from a failed recovery.
+                        // tun.open() itself failing on a fresh round
+                        // never blackholes: there is no interface to
+                        // guard and another VPN may own it.
+                        val canBlackhole = switchOn && !revoked &&
+                            (blackholeFd != null ||
+                                (outcome.tunEstablished && !outcome.tunOpenFailed))
+
+                        if (canBlackhole) {
+                            if (!enterBlackhole(message)) {
+                                reason = message
+                                break
+                            }
+
+                            when (waitInBlackhole()) {
+                                BlackholeWait.Recover -> {
+                                    // Trigger a config reload; the
+                                    // fresh round's ConfigurationModule
+                                    // also loads on start, and the
+                                    // blackhole keeps guarding until
+                                    // Loaded (see runRound).
+                                    sendOverrideChanged()
+                                    continue
+                                }
+                                BlackholeWait.Disconnect -> {
+                                    clearBlackholeState()
+                                    closeBlackholeFd()
+                                    break
+                                }
+                            }
+                        } else {
+                            if (blackholeFd != null ||
+                                ServiceStore(self).killSwitchBlackhole
+                            ) {
+                                clearBlackholeState()
+                                closeBlackholeFd()
+                            }
+
+                            reason = outcome.message
+                            break
+                        }
+                    }
+                }
+            }
+        } catch (e: CancellationException) {
+            // Revoke or destroy cancelled the scope; cleanup below and
+            // in onDestroy. The persisted flag is deliberately left
+            // as-is here: onRevoke/user-stop already cleared it, and
+            // a plain process death must keep it for the restart.
+            Log.d("TunService state machine cancelled")
         } finally {
-            withContext(NonCancellable) {
-                tun.close()
-
-                stopSelf()
-            }
+            closeBlackholeFd()
         }
+
+        stopSelf()
     }
 
     override fun onCreate() {
@@ -118,32 +526,69 @@ class TunService : VpnService(), CoroutineScope by CoroutineScope(Dispatchers.De
         ownsService = true
         StatusProvider.serviceRunning = true
 
-        StaticNotificationModule.createNotificationChannel(this)
-        StaticNotificationModule.notifyLoadingNotification(this)
+        val store = ServiceStore(this)
 
-        runtime.launch()
+        // Record system lockdown for the settings UI (1.7.23).
+        if (Build.VERSION.SDK_INT >= 29) {
+            store.killSwitchSystemLockdown = isLockdownEnabled
+        }
+
+        StaticNotificationModule.createNotificationChannel(this)
+        KillSwitchNotification.createNotificationChannel(this)
+
+        if (store.killSwitchBlackhole)
+            KillSwitchNotification.showForeground(this, store.killSwitchReason)
+        else
+            StaticNotificationModule.notifyLoadingNotification(this)
+
+        serviceScope.launch { runStateMachine() }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // #8: only "starting" here — "started" waits for the first
-        // config load (see the runtime loop). A second startService
-        // call after startup must not drag the UI back to "starting".
-        if (ownsService && !startedBroadcastSent)
+        // config load (see runRound). A second startService call after
+        // startup must not drag the UI back to "starting", and a
+        // restart straight into the blackhole is not "starting".
+        if (ownsService && !startedBroadcastSent &&
+            !ServiceStore(this).killSwitchBlackhole
+        )
             sendClashStarting()
 
-        return super.onStartCommand(intent, flags, startId)
+        // Sticky (1.7.23, same as ClashService): if the system kills
+        // the process, restart and either reconnect or re-enter the
+        // blackhole instead of leaving a direct-traffic window. A
+        // user stop goes through stopSelf and does not resurrect.
+        return START_STICKY
+    }
+
+    override fun onRevoke() {
+        if (ownsService) {
+            // User/system took the VPN away: clear the blackhole and
+            // stop normally, never re-establish to fight for it.
+            // Cancelling the scope interrupts both a connection round
+            // and a blackhole wait.
+            revoked = true
+            clearBlackholeState()
+            closeBlackholeFd()
+            TunModule.requestStop()
+            serviceJob.cancel()
+            stopSelf()
+        }
+
+        super.onRevoke()
     }
 
     override fun onDestroy() {
         if (ownsService) {
             TunModule.requestStop()
+            closeBlackholeFd()
 
             StatusProvider.serviceRunning = false
 
             sendClashStopped(reason)
 
             // #4: cancel only, never join on the main thread.
-            cancelServiceJobs()
+            serviceScope.cancelServiceJobs()
 
             Log.i("TunService destroyed: ${reason ?: "successfully"}")
         } else {
@@ -156,104 +601,121 @@ class TunService : VpnService(), CoroutineScope by CoroutineScope(Dispatchers.De
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
 
-        runtime.requestGc()
+        currentRuntime?.requestGc()
+    }
+
+    /**
+     * Shared TUN Builder construction for the normal interface and
+     * the kill switch blackhole (1.7.23): same addresses, routes,
+     * access control, DNS, MTU and session name. The only difference
+     * is [httpProxy]: the blackhole passes null because the core's
+     * HTTP listener is stopped while blackholed.
+     */
+    private fun buildTunBuilder(
+        store: ServiceStore,
+        httpProxy: InetSocketAddress?
+    ): Builder = Builder().apply {
+        // Interface address
+        addAddress(TUN_GATEWAY, TUN_SUBNET_PREFIX)
+        if (store.allowIpv6) {
+            addAddress(TUN_GATEWAY6, TUN_SUBNET_PREFIX6)
+        }
+
+        // Route
+        if (store.bypassPrivateNetwork) {
+            resources.getStringArray(R.array.bypass_private_route).map(::parseCIDR).forEach {
+                addRoute(it.ip, it.prefix)
+            }
+            if (store.allowIpv6) {
+                resources.getStringArray(R.array.bypass_private_route6).map(::parseCIDR).forEach {
+                    addRoute(it.ip, it.prefix)
+                }
+            }
+
+            // Route of virtual DNS
+            addRoute(TUN_DNS, 32)
+            if (store.allowIpv6) {
+                addRoute(TUN_DNS6, 128)
+            }
+        } else {
+            addRoute(NET_ANY, 0)
+            if (store.allowIpv6) {
+                addRoute(NET_ANY6, 0)
+            }
+        }
+
+        // Access Control
+        when (store.accessControlMode) {
+            AccessControlMode.AcceptAll -> Unit
+            AccessControlMode.AcceptSelected -> {
+                (store.accessControlPackages + packageName).forEach {
+                    runCatching { addAllowedApplication(it) }
+                }
+            }
+            AccessControlMode.DenySelected -> {
+                (store.accessControlPackages - packageName).forEach {
+                    runCatching { addDisallowedApplication(it) }
+                }
+            }
+        }
+
+        // Blocking
+        setBlocking(false)
+
+        // Mtu
+        setMtu(TUN_MTU)
+
+        // Session Name
+        setSession("Clash")
+
+        // Virtual Dns Server
+        addDnsServer(TUN_DNS)
+        if (store.allowIpv6) {
+            addDnsServer(TUN_DNS6)
+        }
+
+        // Open MainActivity
+        setConfigureIntent(
+            PendingIntent.getActivity(
+                self,
+                R.id.nf_vpn_status,
+                Intent().setComponent(Components.MAIN_ACTIVITY),
+                pendingIntentFlags(PendingIntent.FLAG_UPDATE_CURRENT)
+            )
+        )
+
+        // Metered
+        if (Build.VERSION.SDK_INT >= 29) {
+            setMetered(false)
+        }
+
+        // System Proxy
+        if (Build.VERSION.SDK_INT >= 29 && httpProxy != null) {
+            setHttpProxy(
+                ProxyInfo.buildDirectProxy(
+                    httpProxy.address.hostAddress,
+                    httpProxy.port,
+                    HTTP_PROXY_BLACK_LIST + if (store.bypassPrivateNetwork) HTTP_PROXY_LOCAL_LIST else emptyList()
+                )
+            )
+        }
+
+        // Kill switch (1.7.23): never let other apps bypass the VPN
+        // while it is on, even if the bypass switch was left on.
+        if (store.allowBypass && !store.privacyKillSwitch) {
+            allowBypass()
+        }
     }
 
     private fun TunModule.open() {
         val store = ServiceStore(self)
 
-        val device = with(Builder()) {
-            // Interface address
-            addAddress(TUN_GATEWAY, TUN_SUBNET_PREFIX)
-            if (store.allowIpv6) {
-                addAddress(TUN_GATEWAY6, TUN_SUBNET_PREFIX6)
-            }
+        val httpProxy = if (Build.VERSION.SDK_INT >= 29 && store.systemProxy)
+            listenHttp()
+        else
+            null
 
-            // Route
-            if (store.bypassPrivateNetwork) {
-                resources.getStringArray(R.array.bypass_private_route).map(::parseCIDR).forEach {
-                    addRoute(it.ip, it.prefix)
-                }
-                if (store.allowIpv6) {
-                    resources.getStringArray(R.array.bypass_private_route6).map(::parseCIDR).forEach {
-                        addRoute(it.ip, it.prefix)
-                    }
-                }
-
-                // Route of virtual DNS
-                addRoute(TUN_DNS, 32)
-                if (store.allowIpv6) {
-                    addRoute(TUN_DNS6, 128)
-                }
-            } else {
-                addRoute(NET_ANY, 0)
-                if (store.allowIpv6) {
-                    addRoute(NET_ANY6, 0)
-                }
-            }
-
-            // Access Control
-            when (store.accessControlMode) {
-                AccessControlMode.AcceptAll -> Unit
-                AccessControlMode.AcceptSelected -> {
-                    (store.accessControlPackages + packageName).forEach {
-                        runCatching { addAllowedApplication(it) }
-                    }
-                }
-                AccessControlMode.DenySelected -> {
-                    (store.accessControlPackages - packageName).forEach {
-                        runCatching { addDisallowedApplication(it) }
-                    }
-                }
-            }
-
-            // Blocking
-            setBlocking(false)
-
-            // Mtu
-            setMtu(TUN_MTU)
-
-            // Session Name
-            setSession("Clash")
-
-            // Virtual Dns Server
-            addDnsServer(TUN_DNS)
-            if (store.allowIpv6) {
-                addDnsServer(TUN_DNS6)
-            }
-
-            // Open MainActivity
-            setConfigureIntent(
-                PendingIntent.getActivity(
-                    self,
-                    R.id.nf_vpn_status,
-                    Intent().setComponent(Components.MAIN_ACTIVITY),
-                    pendingIntentFlags(PendingIntent.FLAG_UPDATE_CURRENT)
-                )
-            )
-
-            // Metered
-            if (Build.VERSION.SDK_INT >= 29) {
-                setMetered(false)
-            }
-
-            // System Proxy
-            if (Build.VERSION.SDK_INT >= 29 && store.systemProxy) {
-                listenHttp()?.let {
-                    setHttpProxy(
-                        ProxyInfo.buildDirectProxy(
-                            it.address.hostAddress,
-                            it.port,
-                            HTTP_PROXY_BLACK_LIST + if (store.bypassPrivateNetwork) HTTP_PROXY_LOCAL_LIST else emptyList()
-                        )
-                    )
-                }
-            }
-
-            if (store.allowBypass) {
-                allowBypass()
-            }
-
+        val device = with(buildTunBuilder(store, httpProxy)) {
             TunModule.TunDevice(
                 fd = establish()?.detachFd()
                     ?: throw NullPointerException("Establish VPN rejected by system"),

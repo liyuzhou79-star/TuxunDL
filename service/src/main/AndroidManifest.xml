@@ -74,6 +74,15 @@
             android:exported="false"
             android:process=":background" />
 
+        <!-- Kill switch alert actions (1.7.23): explicit-component
+             PendingIntents only, never exported. Forwards recover /
+             disconnect as self broadcasts to TunService. -->
+        <receiver
+            android:name=".KillSwitchReceiver"
+            android:enabled="true"
+            android:exported="false"
+            android:process=":background" />
+
         <receiver
             android:name=".ProfileReceiver"
             android:enabled="true"
