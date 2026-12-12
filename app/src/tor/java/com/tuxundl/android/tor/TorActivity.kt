@@ -352,6 +352,28 @@ private fun TorPage(ensureTunnel: suspend () -> Boolean) {
                 onModeChange = { mode = it; modeTouched = true }
             )
 
+            // #119: built-in bridges age out as they get blocked.
+            // Past the reminder age, one quiet line under the
+            // picker says when this set dates from — no dialog,
+            // and only for the modes that actually use the
+            // built-ins (not Direct, not the user's own bridges).
+            if (mode != TorManager.Mode.CUSTOM &&
+                mode != TorManager.Mode.DIRECT &&
+                TorManager.builtinBridgesStale
+            ) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = stringResource(
+                        R.string.tor_builtin_bridges_old,
+                        TorManager.BUILTIN_BRIDGES_DATE
+                    ),
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth(),
+                    textAlign = TextAlign.Center
+                )
+            }
+
             if (showCustom) {
                 Spacer(Modifier.height(10.dp))
                 CustomBridgeInput(text = customText, onChange = { customText = it })
@@ -587,6 +609,46 @@ private fun TorPage(ensureTunnel: suspend () -> Boolean) {
                     textAlign = TextAlign.Center
                 )
             }
+            // #119: smart mode has no WebTunnel attempt (there is
+            // no published built-in line), so when the whole chain
+            // fails and the user already has a WebTunnel bridge
+            // saved on this device, offer it as a one-tap retry
+            // instead of making them switch modes and re-paste.
+            // The lines come from the same saved-bridge store the
+            // custom field prefills from.
+            val savedWebTunnel = remember(savedBridges, egress.phase) {
+                TorLocalStore.loadBridges(context).filter { line ->
+                    line.trimStart().startsWith("webtunnel ")
+                }
+            }
+            if (mode == TorManager.Mode.AUTO &&
+                egress.phase == TorEgress.Phase.FAILED &&
+                !state.running && !busy &&
+                savedWebTunnel.isNotEmpty()
+            ) {
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            val retryText = savedWebTunnel.joinToString("\n")
+                            mode = TorManager.Mode.CUSTOM
+                            modeTouched = true
+                            customText = retryText
+                            TorEgress.connect(
+                                context = context,
+                                mode = TorManager.Mode.CUSTOM,
+                                customText = retryText,
+                                ensureTunnel = ensureTunnel
+                            )
+                        }
+                    ) {
+                        Text(stringResource(R.string.tor_retry_saved_webtunnel))
+                    }
+                }
+            }
             if (connecting || egressBusy) {
                 Spacer(Modifier.height(8.dp))
                 LinearProgressIndicator(
@@ -626,8 +688,30 @@ private fun TorPage(ensureTunnel: suspend () -> Boolean) {
                             if (mode == TorManager.Mode.CUSTOM &&
                                 customText.isNotBlank()
                             ) {
-                                savedBridges = TorLocalStore
-                                    .addBridges(context, customText)
+                                // #120: validate first, save second —
+                                // the same check the launch path runs
+                                // (TorManager.checkCustomBridges), so
+                                // a mistyped or truncated line is
+                                // never stored. Only the usable lines
+                                // are saved. On failure nothing is
+                                // saved and the connect below still
+                                // runs, so the launch path reports
+                                // the reason on the status line
+                                // exactly as before.
+                                val usable = try {
+                                    TorManager.checkCustomBridges(
+                                        context,
+                                        customText
+                                    )
+                                } catch (_: IllegalArgumentException) {
+                                    null
+                                }
+                                if (usable != null) {
+                                    savedBridges = TorLocalStore.addBridges(
+                                        context,
+                                        usable.joinToString("\n")
+                                    )
+                                }
                             }
                             TorEgress.connect(
                                 context = context,
@@ -670,6 +754,12 @@ private fun TorPage(ensureTunnel: suspend () -> Boolean) {
                     onOpenRegionPicker = { showRegionPicker = true },
                     onDeleteBridge = { line ->
                         savedBridges = TorLocalStore.removeBridge(context, line)
+                        // #120: also drop the line from the input
+                        // box, or the next connect would save it
+                        // straight back and the delete did nothing.
+                        customText = customText.lines()
+                            .filter { it.trim() != line.trim() }
+                            .joinToString("\n")
                     },
                     modifier = Modifier
                         .fillMaxWidth()
@@ -924,7 +1014,14 @@ private fun DetailsPanel(
     val plainLines = remember(state.logs) {
         TorLogTranslate.translate(context, state.logs)
     }
-    val shownLogs = if (viewIndex == 0) state.logs else plainLines
+    // #117: display and copy share this list, and every line in
+    // it is redacted — state.logs already is (masked at
+    // ingestion), this pass keeps the guarantee local to the
+    // panel whatever the source.
+    val shownLogs = remember(state.logs, plainLines, viewIndex) {
+        (if (viewIndex == 0) state.logs else plainLines)
+            .map { TorLogTranslate.redact(it) }
+    }
 
     // Keep the newest log line visible.
     LaunchedEffect(shownLogs.size, viewIndex) {

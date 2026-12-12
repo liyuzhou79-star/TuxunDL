@@ -199,6 +199,25 @@ object TorManager {
     // they live in TorLocalStore on the device only.
     // There is no published built-in WebTunnel line, so WebTunnel is
     // reachable through the custom-bridge input only.
+    //
+    // #119: the fetch date above is also a constant the page can
+    // check, so a build whose built-in bridges have aged past the
+    // reminder window can say so quietly (one small line, no
+    // dialog) instead of smart mode failing with no explanation.
+    // Updating the bridge lists means updating both the comment
+    // date and these constants together.
+    const val BUILTIN_BRIDGES_DATE = "2026-11-19"
+
+    /** [BUILTIN_BRIDGES_DATE] at 00:00 UTC, epoch millis. */
+    private const val BUILTIN_BRIDGES_EPOCH_MS = 1_795_046_400_000L
+
+    private const val BUILTIN_BRIDGES_STALE_DAYS = 90L
+
+    /** True when the built-in bridge set is past its reminder age. */
+    val builtinBridgesStale: Boolean
+        get() = System.currentTimeMillis() - BUILTIN_BRIDGES_EPOCH_MS >
+            BUILTIN_BRIDGES_STALE_DAYS * 24 * 60 * 60 * 1000
+
     private val snowflakeBridges = listOf(
         "snowflake 192.0.2.4:80 8838024498816A039FCBBAB14E6F40A0843051FA fingerprint=8838024498816A039FCBBAB14E6F40A0843051FA url=https://1098762253.rsc.cdn77.org/ fronts=app.datapacket.com,www.datapacket.com ice=stun:stun.epygi.com:3478,stun:stun.uls.co.za:3478,stun:stun.voipgate.com:3478,stun:stun.mixvoip.com:3478,stun:stun.telnyx.com:3478,stun:stun.hot-chilli.net:3478,stun:stun.fitauto.ru:3478,stun:stun.m-online.net:3478 utls-imitate=hellorandomizedalpn",
         "snowflake 192.0.2.3:80 2B280B23E1107BB62ABFC40DDCC8824814F80A72 fingerprint=2B280B23E1107BB62ABFC40DDCC8824814F80A72 url=https://1098762253.rsc.cdn77.org/ fronts=app.datapacket.com,www.datapacket.com ice=stun:stun.epygi.com:3478,stun:stun.uls.co.za:3478,stun:stun.voipgate.com:3478,stun:stun.mixvoip.com:3478,stun:stun.telnyx.com:3478,stun:stun.hot-chilli.net:3478,stun:stun.fitauto.ru:3478,stun:stun.m-online.net:3478 utls-imitate=hellorandomizedalpn"
@@ -235,8 +254,13 @@ object TorManager {
     }
 
     private fun appendLog(line: String) {
+        // #117: mask at ingestion, so the stored log is already
+        // safe to show and to copy in either view — bridge
+        // endpoints, fingerprints, cert= values and the exit IP
+        // never sit in state waiting for a share sheet.
+        val safeLine = TorLogTranslate.redact(line)
         _state.update { current ->
-            val logs = (current.logs + line).takeLast(400)
+            val logs = (current.logs + safeLine).takeLast(400)
             current.copy(logs = logs)
         }
     }
@@ -313,22 +337,42 @@ object TorManager {
     @Volatile
     private var heartbeatOwner = 0
 
+    /** Poll-based liveness that works below API 26 too (#122). */
+    private fun isProcessAlive(proc: Process): Boolean = try {
+        proc.exitValue()
+        false
+    } catch (_: IllegalThreadStateException) {
+        true
+    }
+
     private fun startHeartbeat(context: Context, sid: Int) {
         heartbeatOwner = sid
         val file = File(context.filesDir, "tor/heartbeat")
         thread(name = "tor-heartbeat") {
             try {
-                while (heartbeatOwner == sid &&
-                    (process != null || _state.value.running)
-                ) {
-                    try {
-                        file.parentFile?.mkdirs()
-                        // Plain epoch millis: the service-process
-                        // watchdog parses exactly this format.
-                        file.writeText(System.currentTimeMillis().toString())
-                    } catch (_: Exception) {
-                        // Best effort: a missed beat only matters if
-                        // every beat is missed.
+                // #122: the beat follows the process, not just the
+                // session flags. The loop lives while this session
+                // is running (so a smart-mode retry that replaces
+                // the process keeps its heartbeat thread), but a
+                // beat is only written while there is no process
+                // yet (starting / between attempts) or the process
+                // is actually alive. A dead process left in place
+                // therefore lets the file go stale and the service
+                // watchdog disarms egress — fail-closed — instead
+                // of the old condition (process != null || running)
+                // renewing a corpse forever.
+                while (heartbeatOwner == sid && _state.value.running) {
+                    val proc = process
+                    if (proc == null || isProcessAlive(proc)) {
+                        try {
+                            file.parentFile?.mkdirs()
+                            // Plain epoch millis: the service-process
+                            // watchdog parses exactly this format.
+                            file.writeText(System.currentTimeMillis().toString())
+                        } catch (_: Exception) {
+                            // Best effort: a missed beat only matters if
+                            // every beat is missed.
+                        }
                     }
                     // Sleep in short slices so a superseded thread
                     // notices the ownership move promptly instead
@@ -615,10 +659,11 @@ object TorManager {
 
     // ---- custom bridge validation (1.7.11 #14/#15) ----------------
     //
-    // launchAttempt's CUSTOM branch is the only choke point: the save
-    // step (TorLocalStore.addBridges) never validates, so every paste /
-    // edit / reorder reaches this check before any transport starts or
-    // torrc is written. A bad line is never echoed back — errors name
+    // launchAttempt's CUSTOM branch is the choke point before any
+    // transport starts or torrc is written; the page also runs the
+    // same check through [checkCustomBridges] before saving (#120),
+    // so a line that fails here is never stored either. A bad line
+    // is never echoed back — errors name
     // only the line number and the missing field, never the line
     // itself, a cert= value, a fingerprint or a pubkey.
 
@@ -631,40 +676,81 @@ object TorManager {
         return value in 1..65535
     }
 
+    /**
+     * A bare host: an IPv4 address (four octets, each 0–255) or a
+     * hostname of DNS labels. #121: the charset used to be
+     * unchecked, so `!!!:443` passed and only failed minutes later
+     * inside the transport, blaming the connection.
+     */
+    private fun isValidHost(host: String): Boolean {
+        if (host.isEmpty() || host.length > 253) return false
+        if (host.all { it.isDigit() || it == '.' }) {
+            val octets = host.split(".")
+            return octets.size == 4 && octets.all {
+                it.isNotEmpty() && it.length <= 3 &&
+                    (it.toIntOrNull() ?: -1) in 0..255
+            }
+        }
+        return host.split(".").all { label ->
+            label.isNotEmpty() && label.length <= 63 &&
+                label.all { it.isLetterOrDigit() || it == '-' } &&
+                !label.startsWith("-") && !label.endsWith("-")
+        }
+    }
+
+    /** Inside of a `[IPv6]` literal: hex groups and colons only. */
+    private fun isValidIpv6Literal(host: String): Boolean =
+        host.contains(":") && host.all {
+            it.isDigit() || it in 'a'..'f' || it in 'A'..'F' ||
+                it == ':' || it == '.'
+        }
+
     /** `host:port` — IPv4, `[IPv6]` or hostname, port 1–65535. */
     private fun isValidHostPort(token: String): Boolean {
         if (token.startsWith("[")) {
             val close = token.indexOf(']')
             if (close <= 1) return false
+            if (!isValidIpv6Literal(token.substring(1, close))) return false
             val rest = token.substring(close + 1)
             if (!rest.startsWith(":")) return false
             return isValidPort(rest.substring(1))
         }
         val parts = token.split(":")
-        if (parts.size != 2 || parts[0].isEmpty()) return false
-        return isValidPort(parts[1])
+        if (parts.size != 2) return false
+        return isValidHost(parts[0]) && isValidPort(parts[1])
     }
 
     /** Null when the token is a valid host:port; otherwise the short problem name. */
     private fun plainAddressProblem(token: String): String? {
-        if (token.startsWith("[")) {
+        // Keep the port-range diagnosis distinct, but let
+        // isValidHostPort judge everything else (host charset
+        // included, #121) so the two checks cannot drift apart.
+        val portText = if (token.startsWith("[")) {
             val close = token.indexOf(']')
-            if (close <= 1) return str(R.string.tor_bridge_not_host_port)
-            val rest = token.substring(close + 1)
-            if (!rest.startsWith(":")) return str(R.string.tor_bridge_not_host_port)
-            val port = rest.substring(1)
-            if (port.isEmpty() || port.any { !it.isDigit() }) return str(R.string.tor_bridge_not_host_port)
-            val value = port.toIntOrNull() ?: return str(R.string.tor_bridge_not_host_port)
-            return if (value in 1..65535) null else str(R.string.tor_bridge_port_range)
+            if (close < 0) null else token.substring(close + 1)
+                .takeIf { it.startsWith(":") }?.substring(1)
+        } else {
+            token.substringAfterLast(':', "")
         }
-        val lastColon = token.lastIndexOf(':')
-        if (lastColon < 0) return str(R.string.tor_bridge_not_host_port)
-        val host = token.substring(0, lastColon)
-        val port = token.substring(lastColon + 1)
-        if (host.isEmpty() || host.contains(":")) return str(R.string.tor_bridge_not_host_port)
-        if (port.isEmpty() || port.any { !it.isDigit() }) return str(R.string.tor_bridge_not_host_port)
-        val value = port.toIntOrNull() ?: return str(R.string.tor_bridge_not_host_port)
-        return if (value in 1..65535) null else str(R.string.tor_bridge_port_range)
+        val portValue = portText?.takeIf {
+            it.isNotEmpty() && it.all { c -> c.isDigit() }
+        }?.toIntOrNull()
+        if (portValue != null && portValue !in 1..65535) {
+            // Only call it a range problem when the rest parses.
+            val hostPart = token.substringBeforeLast(':')
+            val hostOk = if (hostPart.startsWith("[")) {
+                hostPart.endsWith("]") &&
+                    isValidIpv6Literal(hostPart.substring(1, hostPart.length - 1))
+            } else {
+                isValidHost(hostPart)
+            }
+            if (hostOk) return str(R.string.tor_bridge_port_range)
+        }
+        return if (isValidHostPort(token)) {
+            null
+        } else {
+            str(R.string.tor_bridge_not_host_port)
+        }
     }
 
     private fun isHex(value: String, length: Int): Boolean =
@@ -673,8 +759,36 @@ object TorManager {
     private fun kvValue(tokens: List<String>, key: String): String? =
         tokens.firstOrNull { it.startsWith("$key=") }?.substringAfter("=")
 
-    private fun isHttps(value: String?): Boolean =
-        value != null && value.startsWith("https://") && value.length > "https://".length
+    /**
+     * #121: an obfs4 cert is a base64 blob (the built-ins run
+     * 69–70 characters). A truncated or garbled paste used to pass
+     * on non-emptiness alone and then burn the full manual
+     * timeout. The window stays a little wider than the built-ins
+     * so a legitimately issued cert is never rejected on length.
+     */
+    private fun isValidCert(value: String): Boolean =
+        value.length in 64..76 && value.all {
+            it.isLetterOrDigit() || it == '+' || it == '/' ||
+                it == '=' || it == '-' || it == '_'
+        }
+
+    /**
+     * #121: https with a real host, not just the prefix. The
+     * authority must be a valid host (or `[IPv6]`) with an
+     * optional valid port and no userinfo — `https://` followed
+     * by junk used to pass and fail inside the transport.
+     */
+    private fun isHttps(value: String?): Boolean {
+        if (value == null || !value.startsWith("https://")) return false
+        val authority = value.substring("https://".length)
+            .substringBefore('/').substringBefore('?').substringBefore('#')
+        if (authority.isEmpty() || authority.contains("@")) return false
+        return if (authority.contains(":")) {
+            isValidHostPort(authority)
+        } else {
+            isValidHost(authority)
+        }
+    }
 
     /** Address check shared by the known transports: null when fine, else the problem name. */
     private fun addressProblem(tokens: List<String>): String? {
@@ -685,7 +799,29 @@ object TorManager {
     /** url= check shared by the known transports: null when fine, else the problem name. */
     private fun urlProblem(tokens: List<String>): String? {
         val url = kvValue(tokens, "url") ?: return str(R.string.tor_bridge_missing_url)
-        return if (isHttps(url)) null else str(R.string.tor_bridge_url_not_https)
+        return when {
+            isHttps(url) -> null
+            // Right scheme, unusable host (#121) — say which.
+            url.startsWith("https://") ->
+                str(R.string.tor_bridge_url_host_invalid)
+
+            else -> str(R.string.tor_bridge_url_not_https)
+        }
+    }
+
+    /** front=/fronts= hosts: null when fine, else the problem name (#121). */
+    private fun frontProblem(tokens: List<String>): String? {
+        val hosts = listOfNotNull(
+            kvValue(tokens, "front"),
+            kvValue(tokens, "fronts")
+        ).flatMap { it.split(",") }.map { it.trim() }
+            .filter { it.isNotEmpty() }
+        if (hosts.isEmpty()) return null
+        return if (hosts.all { isValidHost(it) }) {
+            null
+        } else {
+            str(R.string.tor_bridge_front_invalid)
+        }
     }
 
     /**
@@ -696,6 +832,19 @@ object TorManager {
     private fun validateBridgeLine(tokens: List<String>): List<String> {
         val problems = mutableListOf<String>()
         val head = tokens[0]
+        // #121: a repeated key=value parameter is ambiguous — this
+        // check would read the first value while tor / the PT may
+        // honour the last — so the line is rejected outright. The
+        // key name is a field name, not part of the secret value.
+        val kvKeys = tokens.mapNotNull { token ->
+            token.substringBefore('=', "").takeIf {
+                it.isNotEmpty() && token.contains('=')
+            }
+        }
+        kvKeys.groupingBy { it }.eachCount()
+            .filterValues { it > 1 }.keys.sorted().forEach { key ->
+                problems += str(R.string.tor_bridge_duplicate_param, key)
+            }
         when (head) {
             "obfs4" -> {
                 addressProblem(tokens)?.let { problems += it }
@@ -704,7 +853,14 @@ object TorManager {
                     fingerprint == null -> problems += str(R.string.tor_bridge_missing_fingerprint)
                     !isHex(fingerprint, 40) -> problems += str(R.string.tor_bridge_fingerprint_not_hex40)
                 }
-                if (kvValue(tokens, "cert").isNullOrEmpty()) problems += str(R.string.tor_bridge_missing_cert)
+                val cert = kvValue(tokens, "cert")
+                when {
+                    cert.isNullOrEmpty() ->
+                        problems += str(R.string.tor_bridge_missing_cert)
+
+                    !isValidCert(cert) ->
+                        problems += str(R.string.tor_bridge_cert_invalid)
+                }
                 val iatMode = kvValue(tokens, "iat-mode")
                 if (iatMode != null && iatMode !in setOf("0", "1", "2")) problems += str(R.string.tor_bridge_iat_invalid)
             }
@@ -732,6 +888,7 @@ object TorManager {
                 val front = kvValue(tokens, "front")
                 val fronts = kvValue(tokens, "fronts")
                 if (front.isNullOrEmpty() && fronts.isNullOrEmpty()) problems += str(R.string.tor_bridge_missing_fronts)
+                frontProblem(tokens)?.let { problems += it }
                 if (kvValue(tokens, "ice").isNullOrEmpty()) problems += str(R.string.tor_bridge_missing_ice)
             }
 
@@ -740,6 +897,7 @@ object TorManager {
                 urlProblem(tokens)?.let { problems += it }
                 val front = kvValue(tokens, "front")
                 if (front != null && front.isEmpty()) problems += str(R.string.tor_bridge_front_empty)
+                frontProblem(tokens)?.let { problems += it }
                 val utls = kvValue(tokens, "utls")
                 if (utls != null && utls.isEmpty()) problems += str(R.string.tor_bridge_utls_empty)
             }
@@ -791,7 +949,24 @@ object TorManager {
      * or when nothing usable is left. The message names only line
      * numbers and missing fields — never any part of a bridge line.
      */
-    private fun validateCustomBridges(customText: String): List<String> {
+    /**
+     * The same validation launchAttempt runs, exposed for the page
+     * so bridges are only saved after they pass (#120) — one
+     * implementation, no copy to drift. Throws exactly like the
+     * launch path; the caller decides whether to surface it (the
+     * launch path will, with the same message). Warnings are not
+     * logged here, so checking first and launching second does
+     * not double-log them.
+     */
+    fun checkCustomBridges(context: Context, customText: String): List<String> {
+        appContextRef = context.applicationContext
+        return validateCustomBridges(customText, logWarnings = false)
+    }
+
+    private fun validateCustomBridges(
+        customText: String,
+        logWarnings: Boolean = true
+    ): List<String> {
         val usable = mutableListOf<String>()
         val errors = mutableListOf<String>()
         val warnings = mutableListOf<String>()
@@ -821,8 +996,10 @@ object TorManager {
                 }
             }
         }
-        for (warning in warnings) {
-            appendLog(str(R.string.tor_log_bridge_warning, warning))
+        if (logWarnings) {
+            for (warning in warnings) {
+                appendLog(str(R.string.tor_log_bridge_warning, warning))
+            }
         }
         if (errors.isNotEmpty()) {
             val shown = errors.take(5)
@@ -885,12 +1062,36 @@ object TorManager {
                 // nothing usable is left (the supervisor's catch
                 // reports it and nothing starts).
                 val usable = validateCustomBridges(customText)
+                // #116: the snowflake controller holds exactly one
+                // broker/front/ice configuration. Configuring it
+                // per line meant the last snowflake line silently
+                // won while every line still landed in torrc, so
+                // earlier bridges ran with the wrong parameters
+                // and no hint why they failed. Configure from the
+                // first snowflake line only, and say so in the log
+                // when there are more.
+                var snowflakeConfigured = false
+                var snowflakeLines = 0
                 for (line in usable) {
                     val token = bridgeTokens(line)[0]
                     val constant = transportConstant(token)
                     if (constant == null) continue // Plain relay bridge.
-                    if (constant == IPtProxy.Snowflake) configureSnowflake(controller, line)
+                    if (constant == IPtProxy.Snowflake) {
+                        snowflakeLines++
+                        if (!snowflakeConfigured) {
+                            configureSnowflake(controller, line)
+                            snowflakeConfigured = true
+                        }
+                    }
                     if (constant !in transports) transports += constant
+                }
+                if (snowflakeLines > 1) {
+                    appendLog(
+                        str(
+                            R.string.tor_log_snowflake_first_only,
+                            snowflakeLines
+                        )
+                    )
                 }
                 bridgeLines = usable
             }
@@ -989,60 +1190,94 @@ object TorManager {
 
         thread(name = "tor-log") {
             val bootstrapRegex = Regex("Bootstrapped (\\d+)%")
-            proc.inputStream.bufferedReader().forEachLine { line ->
-                appendLog(line)
-                bootstrapRegex.find(line)?.let { match ->
-                    val percent = match.groupValues[1].toInt()
-                    _state.update {
-                        it.copy(
-                            bootstrap = percent,
-                            status = if (percent >= 100) {
-                                // #52: not "connected" yet — egress
-                                // verification/switching is still
-                                // ahead; ACTIVE owns that word.
-                                str(R.string.tor_bootstrapped_verifying)
-                            } else {
-                                str(
-                                    R.string.tor_status_connecting_via,
-                                    str(mode.viaRes),
-                                    percent
-                                )
-                            }
-                        )
-                    }
-                    if (percent >= 100 && !autoExitChecked) {
-                        autoExitChecked = true
-                        testExit()
+            // #122: the reader used to be able to die silently —
+            // an IOException out of forEachLine killed the thread,
+            // processExited was never set, the supervisor (if it
+            // had already returned after connect) never noticed,
+            // and the heartbeat kept renewing a dead Tor. Now the
+            // death bookkeeping runs in finally, however the
+            // reader ends.
+            var exitCode: Int? = null
+            try {
+                proc.inputStream.bufferedReader().forEachLine { line ->
+                    appendLog(line)
+                    bootstrapRegex.find(line)?.let { match ->
+                        val percent = match.groupValues[1].toInt()
+                        _state.update {
+                            it.copy(
+                                bootstrap = percent,
+                                status = if (percent >= 100) {
+                                    // #52: not "connected" yet — egress
+                                    // verification/switching is still
+                                    // ahead; ACTIVE owns that word.
+                                    str(R.string.tor_bootstrapped_verifying)
+                                } else {
+                                    str(
+                                        R.string.tor_status_connecting_via,
+                                        str(mode.viaRes),
+                                        percent
+                                    )
+                                }
+                            )
+                        }
+                        if (percent >= 100 && !autoExitChecked) {
+                            autoExitChecked = true
+                            testExit()
+                        }
                     }
                 }
-            }
-            val exitCode = proc.waitFor()
-            appendLog(str(R.string.tor_log_process_exit_code, exitCode))
-            // State transitions on process death belong to the
-            // supervisor (it decides between retry, diagnosis and
-            // giving up); the reader only raises the flag. Exception:
-            // death AFTER a successful connect has no supervisor
-            // watching anymore, so it is finalized right here — and
-            // the egress layer is told at once, so a tunnel that
-            // exits through Tor is cut back without waiting for
-            // anyone to notice.
-            if (process === proc) {
-                processExited = true
-                val snapshot = _state.value
-                if (snapshot.running && snapshot.bootstrap >= 100) {
-                    _state.update {
-                        it.copy(
-                            running = false,
-                            status = str(R.string.tor_status_process_exited),
-                            connectedVia = null
-                        )
-                    }
-                    stopTransports()
-                    deleteTorrc()
-                    if (!expectedExit) {
-                        try {
-                            onUnexpectedExit?.invoke()
-                        } catch (_: Exception) {
+                exitCode = proc.waitFor()
+            } catch (e: Exception) {
+                appendLog(
+                    str(
+                        R.string.tor_log_reader_died,
+                        e.message ?: e.javaClass.simpleName
+                    )
+                )
+                exitCode = try {
+                    proc.exitValue()
+                } catch (_: IllegalThreadStateException) {
+                    null
+                }
+            } finally {
+                exitCode?.let {
+                    appendLog(str(R.string.tor_log_process_exit_code, it))
+                }
+                // State transitions on process death belong to the
+                // supervisor (it decides between retry, diagnosis and
+                // giving up); the reader only raises the flag. Exception:
+                // death AFTER a successful connect has no supervisor
+                // watching anymore, so it is finalized right here — and
+                // the egress layer is told at once, so a tunnel that
+                // exits through Tor is cut back without waiting for
+                // anyone to notice. The same finalization covers a
+                // reader that died while the process lived on: the
+                // process is destroyed rather than left holding the
+                // ports under a page that says Tor is gone.
+                if (process === proc) {
+                    processExited = true
+                    val snapshot = _state.value
+                    if (snapshot.running && snapshot.bootstrap >= 100) {
+                        _state.update {
+                            it.copy(
+                                running = false,
+                                status = str(R.string.tor_status_process_exited),
+                                connectedVia = null
+                            )
+                        }
+                        if (isProcessAlive(proc)) {
+                            try {
+                                proc.destroy()
+                            } catch (_: Exception) {
+                            }
+                        }
+                        stopTransports()
+                        deleteTorrc()
+                        if (!expectedExit) {
+                            try {
+                                onUnexpectedExit?.invoke()
+                            } catch (_: Exception) {
+                            }
                         }
                     }
                 }
@@ -1261,6 +1496,34 @@ object TorManager {
         }
     }
 
+    /**
+     * Read a small JSON body with a hard size cap (#118): the
+     * declared length is checked up front and the stream is cut
+     * off past the cap, so a hijacked or broken response cannot
+     * grow without bound in memory. The caller disconnects.
+     */
+    private fun readCappedBody(connection: HttpURLConnection): String {
+        val cap = 64 * 1024
+        val declared = connection.contentLength
+        if (declared > cap) {
+            throw IOException("response too large: $declared")
+        }
+        val bytes = connection.inputStream.use { input ->
+            val buffer = ByteArray(cap + 1)
+            var total = 0
+            while (total <= cap) {
+                val read = input.read(buffer, total, buffer.size - total)
+                if (read < 0) break
+                total += read
+            }
+            if (total > cap) {
+                throw IOException("response too large")
+            }
+            buffer.copyOf(total)
+        }
+        return String(bytes, Charsets.UTF_8)
+    }
+
     /** GET https://check.torproject.org/api/ip through the Tor SOCKS port. */
     private fun queryExitIp(): Pair<Boolean, String?>? {
         val proxy = Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", socksPort))
@@ -1268,7 +1531,12 @@ object TorManager {
             URL("https://check.torproject.org/api/ip").openConnection(proxy) as HttpURLConnection
         connection.connectTimeout = 20_000
         connection.readTimeout = 20_000
-        val body = connection.inputStream.bufferedReader().use { it.readText() }
+        // #118: explicit disconnect, capped body.
+        val body = try {
+            readCappedBody(connection)
+        } finally {
+            connection.disconnect()
+        }
         val json = JSONObject(body)
         val isTor = json.optBoolean("IsTor")
         val ip = json.optString("IP").ifBlank { null }
@@ -1407,7 +1675,12 @@ object TorManager {
         val connection = URL(url).openConnection(proxy) as HttpURLConnection
         connection.connectTimeout = 10_000
         connection.readTimeout = 10_000
-        return connection.inputStream.bufferedReader().use { it.readText() }
+        // #118: explicit disconnect, capped body (readCappedBody).
+        return try {
+            readCappedBody(connection)
+        } finally {
+            connection.disconnect()
+        }
     }
 
     private fun lookupViaIpApiCo(ip: String): GeoInfo? = try {

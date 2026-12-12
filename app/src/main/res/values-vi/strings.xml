@@ -684,6 +684,14 @@
     <string name="tor_bridge_more_invalid">và %1$d dòng nữa cũng có vấn đề</string>
     <string name="tor_bridge_warning_suffix">%1$s (cảnh báo)</string>
     <string name="tor_bridge_none_usable">Không có dòng cầu nối dùng được: cầu nối tùy chỉnh đang trống. Dán ít nhất một dòng cầu nối đầy đủ (obfs4 / webtunnel / snowflake) rồi nhấn Kết nối.</string>
+    <string name="tor_bridge_cert_invalid">cert= bị hỏng (bị cắt ngắn hoặc gõ sai)</string>
+    <string name="tor_bridge_url_host_invalid">máy chủ trong url= không hợp lệ</string>
+    <string name="tor_bridge_front_invalid">máy chủ trong front= không hợp lệ</string>
+    <string name="tor_bridge_duplicate_param">tham số %1$s= bị trùng</string>
+    <string name="tor_log_snowflake_first_only">[cầu nối] Có %1$d dòng snowflake: chỉ dòng đầu tiên cấu hình snowflake, các dòng còn lại chạy theo cài đặt của nó</string>
+    <string name="tor_log_reader_died">[Tor] Việc đọc nhật ký đã dừng (%1$s); coi như Tor đã thoát</string>
+    <string name="tor_builtin_bridges_old">Cầu nối tích hợp có từ %1$s và có thể đã bị chặn; dán cầu nối của riêng bạn ở mục Cầu nối tùy chỉnh thường hiệu quả hơn</string>
+    <string name="tor_retry_saved_webtunnel">Thử lại bằng cầu nối WebTunnel đã lưu</string>
     <string name="tor_log_pt_connected">[PT] %1$s đã kết nối</string>
     <string name="tor_log_pt_error">[PT] %1$s lỗi: %2$s</string>
     <string name="tor_log_pt_stopped">[PT] %1$s đã dừng %2$s</string>
