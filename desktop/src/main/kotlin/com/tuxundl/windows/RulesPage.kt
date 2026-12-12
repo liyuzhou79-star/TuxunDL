@@ -35,13 +35,32 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import java.awt.Toolkit
+import java.awt.datatransfer.StringSelection
 
 private val Indigo get() = ThemeState.accent
 private val PanelDark = Color(0xFF1E1E2A)
 private val TextDim = Color(0xFF9A9AB0)
+private val CopyOk = Color(0xFF4ADE80)
+private val CopyBad = Color(0xFFFF6B6B)
+
+/**
+ * #86: copy [text] via the AWT system clipboard. Returns false
+ * instead of throwing when the clipboard is unavailable
+ * (headless, owned by another app, ...), so the caller can say
+ * so honestly. Kept file-local on purpose: the node and
+ * subscription pages carry their own copies (file-set
+ * isolation over sharing).
+ */
+private fun copyToClipboard(text: String): Boolean = runCatching {
+    Toolkit.getDefaultToolkit().systemClipboard
+        .setContents(StringSelection(text), null)
+    true
+}.getOrDefault(false)
 
 private data class RuleRow(
     val type: String,
@@ -66,6 +85,27 @@ internal fun RulesPage(
     var coreError by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var typeFilter by remember { mutableStateOf<String?>(null) }
+    // #86: short-lived copy feedback, cleared after a couple of
+    // seconds; the sequence restarts the timer on every copy.
+    var copyNotice by remember { mutableStateOf<String?>(null) }
+    var copyNoticeOk by remember { mutableStateOf(true) }
+    var copyNoticeSeq by remember { mutableStateOf(0) }
+
+    fun copyRule(rule: RuleRow) {
+        // Clash-style single-line form; blank parts (a MATCH rule
+        // has no payload) drop out instead of leaving ",,".
+        val text = listOf(rule.type, rule.payload, rule.proxy)
+            .filter { it.isNotBlank() }
+            .joinToString(",")
+        if (copyToClipboard(text)) {
+            copyNotice = "已复制规则：$text"
+            copyNoticeOk = true
+        } else {
+            copyNotice = "复制失败，剪贴板不可用"
+            copyNoticeOk = false
+        }
+        copyNoticeSeq++
+    }
 
     // Filter chips are generated from the types actually present.
     val ruleTypes = remember(rules) { rules.map { it.type }.distinct() }
@@ -115,6 +155,13 @@ internal fun RulesPage(
 
     LaunchedEffect(Unit) { refresh() }
 
+    LaunchedEffect(copyNoticeSeq) {
+        if (copyNoticeSeq > 0) {
+            delay(2000)
+            copyNotice = null
+        }
+    }
+
     if (CoreBridge.api == null) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Text(
@@ -153,6 +200,15 @@ internal fun RulesPage(
             )
         }
 
+        // #85: say plainly that this page cannot edit rules;
+        // full rule management is not built (awaiting the user).
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = "规则由订阅提供，本页只读查看",
+            color = TextDim,
+            fontSize = 13.sp,
+        )
+
         Spacer(Modifier.height(12.dp))
 
         OutlinedTextField(
@@ -180,6 +236,15 @@ internal fun RulesPage(
         }
 
         Spacer(Modifier.height(16.dp))
+
+        if (copyNotice != null) {
+            Text(
+                text = copyNotice!!,
+                color = if (copyNoticeOk) CopyOk else CopyBad,
+                fontSize = 14.sp,
+            )
+            Spacer(Modifier.height(8.dp))
+        }
 
         if (loaded && rules.isEmpty()) {
             if (coreError) {
@@ -220,16 +285,29 @@ internal fun RulesPage(
 
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(shownRules) { rule ->
-                Column {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "${rule.type}  ${rule.payload}".trim(),
+                            color = Color.White,
+                            fontSize = 14.sp,
+                        )
+                        Text(
+                            text = "→ ${rule.proxy}",
+                            color = TextDim,
+                            fontSize = 13.sp,
+                        )
+                    }
+                    // #86: copy this rule as one line; feedback
+                    // shows above the list.
                     Text(
-                        text = "${rule.type}  ${rule.payload}".trim(),
-                        color = Color.White,
-                        fontSize = 14.sp,
-                    )
-                    Text(
-                        text = "→ ${rule.proxy}",
-                        color = TextDim,
+                        text = "复制",
+                        color = Indigo,
                         fontSize = 13.sp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { copyRule(rule) }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
                     )
                 }
             }

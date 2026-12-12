@@ -35,10 +35,13 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import java.awt.Toolkit
+import java.awt.datatransfer.StringSelection
 
 // Palette duplicated from Main.kt for now; the pages consolidate into
 // a shared theme file as they grow.
@@ -59,7 +62,10 @@ private data class ProxyGroup(
     val members: List<String>,
 )
 
-private val GROUP_TYPES = setOf("Selector", "Fallback", "URLTest", "LoadBalance")
+// #87: Relay groups are real selectable groups too; without it
+// they never showed on this page.
+private val GROUP_TYPES =
+    setOf("Selector", "Fallback", "URLTest", "LoadBalance", "Relay")
 
 /**
  * One delay-test result with when it was measured (#48). Entries
@@ -71,6 +77,19 @@ private val GROUP_TYPES = setOf("Selector", "Fallback", "URLTest", "LoadBalance"
 private data class DelayEntry(val valueMs: Long?, val atMs: Long)
 
 private const val DELAY_TTL_MS = 10 * 60 * 1000L
+
+/**
+ * #86: copy [text] via the AWT system clipboard. Returns false
+ * instead of throwing when the clipboard is unavailable
+ * (headless, owned by another app, ...), so the caller can say
+ * so honestly. Kept file-local on purpose: the subscription
+ * page carries its own copy (file-set isolation over sharing).
+ */
+private fun copyToClipboard(text: String): Boolean = runCatching {
+    Toolkit.getDefaultToolkit().systemClipboard
+        .setContents(StringSelection(text), null)
+    true
+}.getOrDefault(false)
 
 /** Collapse-state key for the starred-nodes section (not a real group). */
 private const val FAVORITES_SECTION = "\u0000favorites"
@@ -104,6 +123,27 @@ internal fun NodesPage(
         mutableStateOf<Map<String, String>>(emptyMap())
     }
     var switchError by remember { mutableStateOf<String?>(null) }
+    // #86/#89: short-lived page notice (copy result, pick-fastest
+    // finding nothing), shown in the same spot/style as
+    // switchError and cleared after a couple of seconds. The
+    // sequence restarts the timer on every new notice.
+    var pageNotice by remember { mutableStateOf<String?>(null) }
+    var pageNoticeOk by remember { mutableStateOf(true) }
+    var pageNoticeSeq by remember { mutableStateOf(0) }
+
+    fun showNotice(text: String, ok: Boolean) {
+        pageNotice = text
+        pageNoticeOk = ok
+        pageNoticeSeq++
+    }
+
+    fun copyNodeName(node: String) {
+        if (copyToClipboard(node)) {
+            showNotice("已复制节点名：$node", ok = true)
+        } else {
+            showNotice("复制失败，剪贴板不可用", ok = false)
+        }
+    }
     // #49: nodes with a single test in flight, and a per-node
     // sequence so only the latest test's result is adopted.
     var testingNodes by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -296,6 +336,13 @@ internal fun NodesPage(
 
     LaunchedEffect(Unit) { refresh() }
 
+    LaunchedEffect(pageNoticeSeq) {
+        if (pageNoticeSeq > 0) {
+            delay(2000)
+            pageNotice = null
+        }
+    }
+
     if (CoreBridge.api == null) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Text(
@@ -426,6 +473,15 @@ internal fun NodesPage(
             Spacer(Modifier.height(8.dp))
         }
 
+        if (pageNotice != null) {
+            Text(
+                text = pageNotice!!,
+                color = if (pageNoticeOk) DelayGood else DelayBad,
+                fontSize = 14.sp,
+            )
+            Spacer(Modifier.height(8.dp))
+        }
+
         if (loaded && groups.isEmpty()) {
             if (coreError) {
                 // #51: the core did not answer; do not blame the
@@ -531,6 +587,7 @@ internal fun NodesPage(
                                 testEnabled = !testingAll &&
                                     node !in testingNodes,
                                 onToggleFavorite = { toggleFavorite(node) },
+                                onCopy = { copyNodeName(node) },
                                 onSelect = { selectNode(home.name, node) },
                                 onTest = { testNode(node) },
                             )
@@ -625,6 +682,18 @@ internal fun NodesPage(
                                                     group.name,
                                                     best.first,
                                                 )
+                                            } else {
+                                                // #89: nothing in
+                                                // this group answered;
+                                                // say so instead of
+                                                // silently keeping
+                                                // the old node.
+                                                showNotice(
+                                                    "「${group.name}」里" +
+                                                        "没有测通的节点，" +
+                                                        "未切换",
+                                                    ok = false,
+                                                )
                                             }
                                             markTested()
                                         } catch (e: CancellationException) {
@@ -680,6 +749,7 @@ internal fun NodesPage(
                             testEnabled = !testingAll &&
                                 node !in testingNodes,
                             onToggleFavorite = { toggleFavorite(node) },
+                            onCopy = { copyNodeName(node) },
                             onSelect = { selectNode(group.name, node) },
                             onTest = { testNode(node) },
                         )
@@ -702,6 +772,7 @@ private fun NodeRow(
     selectEnabled: Boolean,
     testEnabled: Boolean,
     onToggleFavorite: () -> Unit,
+    onCopy: () -> Unit,
     onSelect: () -> Unit,
     onTest: () -> Unit,
 ) {
@@ -728,6 +799,17 @@ private fun NodeRow(
                 .clip(RoundedCornerShape(6.dp))
                 .clickable { onToggleFavorite() }
                 .padding(horizontal = 6.dp, vertical = 4.dp),
+        )
+        // #86: copy the node name; feedback shows as the page
+        // notice above the list.
+        Text(
+            text = "复制",
+            color = if (selected) Color.White else TextDim,
+            fontSize = 13.sp,
+            modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .clickable { onCopy() }
+                .padding(horizontal = 8.dp, vertical = 4.dp),
         )
         Text(
             text = when {
