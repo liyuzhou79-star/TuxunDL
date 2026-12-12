@@ -32,6 +32,19 @@ import (
 // resolver list becomes DoH and respect-rules routes the dial
 // through GLOBAL, which at that moment contains TUXUN-TOR alone.
 //
+// Background traffic is rewritten too (1.7.39 #169): the profile's
+// proxy groups and providers stay in the config while armed, and
+// mihomo would otherwise keep health-checking subscription nodes
+// and re-downloading HTTP providers on their intervals — dials the
+// core makes itself, outside the tunnel, exposing the real IP to
+// the node/provider operator. While armed, group health checks are
+// parked (interval pushed to a year, lazy on: deleting the
+// interval would let mihomo's 300s auto-check default back in),
+// provider health checks are switched off, and HTTP provider
+// downloads are routed through the Tor proxy itself, so the
+// initial fetch on load and every periodic refresh exit via Tor
+// instead of direct.
+//
 // The profile on disk is never touched: the rewrite happens on the
 // in-memory RawConfig of each load, so disarming the marker and
 // reloading restores the previous behaviour exactly.
@@ -112,6 +125,7 @@ func patchTorEgress(cfg *config.RawConfig, _ string) error {
 
 	cfg.Mode = T.Global
 
+	patchTorBackgroundTraffic(cfg)
 	patchTorDns(cfg)
 
 	log.Infoln("Tor egress armed: tunnel exits via %s (socks5 127.0.0.1:%d)", torProxyName, port)
@@ -201,6 +215,48 @@ func patchTorDns(cfg *config.RawConfig) {
 		}
 		if len(cfg.DNS.FakeIPFilter) == 0 {
 			cfg.DNS.FakeIPFilter = defaultFakeIPFilter
+		}
+	}
+}
+
+// patchTorBackgroundTraffic parks every core-initiated background
+// dial that would otherwise bypass Tor while egress is armed
+// (audit #169). In-memory only, like the rest of patchTorEgress:
+// disarming and reloading restores the profile's own intervals.
+func patchTorBackgroundTraffic(cfg *config.RawConfig) {
+	// A year in seconds: effectively never within a Tor session,
+	// without deleting the key (mihomo defaults auto-check groups
+	// back to 300s when interval is absent/zero).
+	const parkedInterval = 365 * 24 * 60 * 60
+
+	for _, group := range cfg.ProxyGroup {
+		if name, _ := group["name"].(string); name == "GLOBAL" {
+			continue // already reduced to TUXUN-TOR alone above
+		}
+		group["interval"] = parkedInterval
+		// Lazy: an untouched group runs no check at all. While
+		// armed, global mode means these groups are never touched.
+		group["lazy"] = true
+	}
+
+	for _, providers := range []map[string]map[string]any{cfg.ProxyProvider, cfg.RuleProvider} {
+		for _, provider := range providers {
+			// Provider health checks dial every node in the
+			// provider directly; there is no way to route a
+			// node test through Tor, so switch them off.
+			if _, ok := provider["health-check"]; ok {
+				// Replace rather than mutate: the nested value's
+				// concrete map type depends on the YAML decoder,
+				// and while armed nothing of it is needed.
+				provider["health-check"] = map[string]any{"enable": false}
+			}
+			// HTTP provider downloads (initial fetch on load and
+			// interval refreshes) go through the Tor proxy
+			// instead of direct. File/inline providers read
+			// local data and need no routing.
+			if providerType, _ := provider["type"].(string); providerType == "http" {
+				provider["proxy"] = torProxyName
+			}
 		}
 	}
 }
