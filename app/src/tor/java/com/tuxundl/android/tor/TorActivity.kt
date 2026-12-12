@@ -109,7 +109,7 @@ import kotlinx.coroutines.withContext
  * middle (country outlines only, no text on it; connected hops
  * light up green with glowing flow lines), a lock + reassurance
  * card under it, and the connect control as a small button at the
- * bottom. Logs live behind 详细信息 in two views — the raw log and
+ * bottom. Logs live behind Details in two views — the raw log and
  * a plain-language reading of it — with one-tap copy.
  */
 private val TorPurpleSeed = Color(0xFF7C4DFF)
@@ -169,9 +169,13 @@ class TorActivity : ComponentActivity() {
     }
 }
 
-private fun transportShortLabel(mode: TorManager.Mode): String = mode.via
+@Composable
+private fun transportShortLabel(mode: TorManager.Mode): String =
+    stringResource(mode.viaRes)
 
-private fun transportLongLabel(mode: TorManager.Mode): String = mode.label
+@Composable
+private fun transportLongLabel(mode: TorManager.Mode): String =
+    stringResource(mode.labelRes)
 
 /** Duck bar input: full URL → as-is; bare host → https://; else a DuckDuckGo search. */
 private fun resolveDuckInput(raw: String): String {
@@ -195,7 +199,7 @@ private fun applyTorProxy(
     onDone: (ok: Boolean, error: String?) -> Unit
 ) {
     if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
-        onDone(false, "此设备的 WebView 不支持代理设置")
+        onDone(false, context.getString(R.string.tor_webview_no_proxy))
         return
     }
     val config = ProxyConfig.Builder()
@@ -321,8 +325,10 @@ private fun TorPage(ensureTunnel: suspend () -> Boolean) {
                             browserUrl = target
                         } else {
                             // Never fall back to a direct open.
-                            duckNote = "内置浏览已取消：代理设置失败" +
-                                "（${error ?: "未知"}），没有直连打开"
+                            duckNote = context.getString(
+                                R.string.tor_duck_cancelled,
+                                error ?: context.getString(R.string.tor_unknown)
+                            )
                         }
                     }
                 }
@@ -355,7 +361,11 @@ private fun TorPage(ensureTunnel: suspend () -> Boolean) {
                 ) {
                     TextButton(onClick = { showGuide = !showGuide }) {
                         Text(
-                            text = if (showGuide) "收起网桥说明" else "如何获取我自己的网桥？",
+                            text = if (showGuide) {
+                                stringResource(R.string.tor_bridge_guide_hide)
+                            } else {
+                                stringResource(R.string.tor_bridge_guide_show)
+                            },
                             fontSize = 12.sp
                         )
                     }
@@ -426,9 +436,9 @@ private fun TorPage(ensureTunnel: suspend () -> Boolean) {
                 // #52: the exit is only claimed once ACTIVE; a
                 // bootstrapped-but-unverified Tor says so instead.
                 egressActive && state.exitLocation != null ->
-                    "出口在 ${state.exitLocation}"
+                    stringResource(R.string.tor_exit_in, state.exitLocation ?: "")
                 egressActive && state.exitIp != null ->
-                    "出口 ${state.exitIp}"
+                    stringResource(R.string.tor_exit_value, state.exitIp ?: "")
                 egressActive ->
                     stringResource(R.string.tor_exit_location_unknown)
                 egress.phase == TorEgress.Phase.FAILED ||
@@ -436,8 +446,8 @@ private fun TorPage(ensureTunnel: suspend () -> Boolean) {
                     stringResource(R.string.tor_not_connected_failed)
                 connected ->
                     stringResource(R.string.tor_bootstrapped_verifying)
-                connecting -> "正在建立匿名线路…"
-                else -> "还没有连接"
+                connecting -> stringResource(R.string.tor_building_circuit)
+                else -> stringResource(R.string.tor_not_connected_yet)
             }
             Column(
                 modifier = Modifier.fillMaxWidth(),
@@ -456,7 +466,7 @@ private fun TorPage(ensureTunnel: suspend () -> Boolean) {
                         // 1.7.26 #13: guard/middle are deliberately
                         // never geolocated; only the exit gets a
                         // point on the globe.
-                        text = "守卫与中间节点不做定位，只显示出口位置",
+                        text = stringResource(R.string.tor_guard_middle_no_location),
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center
@@ -471,7 +481,7 @@ private fun TorPage(ensureTunnel: suspend () -> Boolean) {
                             Column(modifier = Modifier.weight(1f)) {
                                 val lockText = when {
                                     egressActive ->
-                                        "全机流量正经 Tor 出口，层层加密"
+                                        stringResource(R.string.tor_all_traffic_encrypted)
                                     egress.phase == TorEgress.Phase.FAILED ||
                                         egress.phase ==
                                         TorEgress.Phase.INTERRUPTED ->
@@ -484,7 +494,7 @@ private fun TorPage(ensureTunnel: suspend () -> Boolean) {
                                             R.string.tor_bootstrapped_verifying
                                         )
                                     else ->
-                                        "连接后，全机流量经三重跳转，层层加密"
+                                        stringResource(R.string.tor_after_connect_encrypted)
                                 }
                                 Text(
                                     text = lockText,
@@ -493,7 +503,10 @@ private fun TorPage(ensureTunnel: suspend () -> Boolean) {
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
-                                    text = "当前传输：${state.connectedVia ?: transportLongLabel(mode)}",
+                                    text = stringResource(
+                                        R.string.tor_current_transport,
+                                        state.connectedVia ?: transportLongLabel(mode)
+                                    ),
                                     fontSize = 11.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -501,7 +514,7 @@ private fun TorPage(ensureTunnel: suspend () -> Boolean) {
                                     val path = state.hops
                                         .joinToString(" → ") { it.place }
                                     Text(
-                                        text = "路径：$path",
+                                        text = stringResource(R.string.tor_path, path),
                                         fontSize = 11.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 2,
@@ -513,7 +526,7 @@ private fun TorPage(ensureTunnel: suspend () -> Boolean) {
                         if (egressActive || connected) {
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                text = "Tor 只转发 TCP：语音通话、游戏等 UDP 流量会被拦下，不会直连泄露。",
+                                text = stringResource(R.string.tor_tcp_only_note),
                                 fontSize = 11.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -525,16 +538,18 @@ private fun TorPage(ensureTunnel: suspend () -> Boolean) {
             Spacer(Modifier.height(14.dp))
 
             // ── Bottom: status + connect ──────────────────────
+            val notStartedText = stringResource(R.string.tor_status_not_started)
+            val managerStatus = state.status.ifEmpty { notStartedText }
             val statusText = when (egress.phase) {
                 // A stopping message rides along while disconnect
                 // waits for the process to exit (#54).
                 TorEgress.Phase.ACTIVE -> egress.message
-                    ?: "已连接 · 全机流量正经 Tor 出口"
+                    ?: stringResource(R.string.tor_connected_all_traffic)
                 TorEgress.Phase.FAILED,
-                TorEgress.Phase.INTERRUPTED -> egress.message ?: state.status
+                TorEgress.Phase.INTERRUPTED -> egress.message ?: managerStatus
                 TorEgress.Phase.STARTING,
                 TorEgress.Phase.VERIFYING,
-                TorEgress.Phase.ARMING -> egress.message ?: state.status
+                TorEgress.Phase.ARMING -> egress.message ?: managerStatus
                 // #52: Tor up but egress not switched must not
                 // read as connected.
                 TorEgress.Phase.OFF -> if (state.stopping) {
@@ -542,7 +557,7 @@ private fun TorPage(ensureTunnel: suspend () -> Boolean) {
                 } else if (connected) {
                     stringResource(R.string.tor_bootstrapped_not_active)
                 } else {
-                    state.status
+                    managerStatus
                 }
             }
             Text(
@@ -601,7 +616,7 @@ private fun TorPage(ensureTunnel: suspend () -> Boolean) {
                             if (state.stopping) {
                                 stringResource(R.string.tor_stopping)
                             } else {
-                                "断开"
+                                stringResource(R.string.tor_disconnect)
                             }
                         )
                     }
@@ -622,7 +637,7 @@ private fun TorPage(ensureTunnel: suspend () -> Boolean) {
                             )
                         }
                     ) {
-                        Text("连接")
+                        Text(stringResource(R.string.tor_connect))
                     }
                 }
                 Spacer(Modifier.width(12.dp))
@@ -631,11 +646,17 @@ private fun TorPage(ensureTunnel: suspend () -> Boolean) {
                     // #52: same ACTIVE gate as Duck.
                     enabled = egressActive && !state.testing
                 ) {
-                    Text("测试出口")
+                    Text(stringResource(R.string.tor_test_exit))
                 }
                 Spacer(Modifier.width(12.dp))
                 TextButton(onClick = { showDetails = !showDetails }) {
-                    Text(if (showDetails) "收起详情" else "详细信息")
+                    Text(
+                        if (showDetails) {
+                            stringResource(R.string.tor_details_hide)
+                        } else {
+                            stringResource(R.string.tor_details)
+                        }
+                    )
                 }
             }
 
@@ -764,7 +785,11 @@ private fun DuckBar(
             decorationBox = { inner ->
                 if (text.isEmpty()) {
                     Text(
-                        text = if (connected) "搜索或输入网址（经 Tor 打开）" else "连接后可经 Tor 搜索",
+                        text = if (connected) {
+                            stringResource(R.string.tor_duck_hint_connected)
+                        } else {
+                            stringResource(R.string.tor_duck_hint_disconnected)
+                        },
                         fontSize = 14.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -840,7 +865,7 @@ private fun CustomBridgeInput(text: String, onChange: (String) -> Unit) {
             decorationBox = { inner ->
                 if (text.isEmpty()) {
                     Text(
-                        text = "粘贴网桥行，一行一个，例如：\nwebtunnel … / obfs4 … / snowflake …",
+                        text = stringResource(R.string.tor_bridge_input_hint),
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -860,21 +885,19 @@ private fun BridgeGuide() {
     TuxunCard(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
             Text(
-                text = "网桥是每人单独领取的，领到后粘贴到上面的输入框再点连接即可。",
+                text = stringResource(R.string.tor_bridge_guide_intro),
                 fontSize = 12.sp,
                 color = MaterialTheme.colorScheme.onSurface
             )
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "· 官网领取：bridges.torproject.org（选 WebTunnel）\n" +
-                    "· 发邮件给 bridges@torproject.org 索取\n" +
-                    "· Telegram 机器人 @GetBridgesBot",
+                text = stringResource(R.string.tor_bridge_guide_sources),
                 fontSize = 12.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "网桥只保存在本机，不会上传，也不会写进备份；换了新桥直接粘贴即可。",
+                text = stringResource(R.string.tor_bridge_guide_storage),
                 fontSize = 12.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -898,7 +921,9 @@ private fun DetailsPanel(
     var copied by remember { mutableStateOf(false) }
     var copiedClears by remember { mutableStateOf(false) }
 
-    val plainLines = remember(state.logs) { TorLogTranslate.translate(state.logs) }
+    val plainLines = remember(state.logs) {
+        TorLogTranslate.translate(context, state.logs)
+    }
     val shownLogs = if (viewIndex == 0) state.logs else plainLines
 
     // Keep the newest log line visible.
@@ -922,19 +947,22 @@ private fun DetailsPanel(
         ) {
             item {
                 Text(
-                    text = "详细信息",
+                    text = stringResource(R.string.tor_details),
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "地区：${region?.label ?: "未选择"}" +
-                        if (region?.severeNetwork == true) {
-                            "（网络限制较严，智能连接已关闭）"
-                        } else {
-                            ""
-                        },
+                    text = stringResource(
+                        R.string.tor_region_line,
+                        region?.let { stringResource(it.labelRes) }
+                            ?: stringResource(R.string.tor_region_not_selected)
+                    ) + if (region?.severeNetwork == true) {
+                        stringResource(R.string.tor_region_severe_suffix)
+                    } else {
+                        ""
+                    },
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -942,37 +970,57 @@ private fun DetailsPanel(
                     onClick = onOpenRegionPicker,
                     modifier = Modifier.alpha(0.9f)
                 ) {
-                    Text("更改地区", fontSize = 12.sp)
+                    Text(stringResource(R.string.tor_change_region), fontSize = 12.sp)
                 }
                 Text(
-                    text = "状态：${state.status}",
+                    text = stringResource(
+                        R.string.tor_status_line,
+                        state.status.ifEmpty {
+                            stringResource(R.string.tor_status_not_started)
+                        }
+                    ),
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
-                    text = "进程：${if (state.running) "运行中" else "未运行"} · " +
-                        "SOCKS 127.0.0.1:${TorManager.socksPort} · " +
-                        "HTTP 127.0.0.1:${TorManager.httpTunnelPort}",
+                    text = stringResource(
+                        R.string.tor_process_line,
+                        if (state.running) {
+                            stringResource(R.string.tor_running)
+                        } else {
+                            stringResource(R.string.tor_not_running)
+                        },
+                        TorManager.socksPort,
+                        TorManager.httpTunnelPort
+                    ),
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
-                    text = "传输：${transportLongLabel(mode)} · " +
-                        "引导进度：${state.bootstrap}%",
+                    text = stringResource(
+                        R.string.tor_transport_bootstrap_line,
+                        transportLongLabel(mode),
+                        state.bootstrap
+                    ),
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 state.exitIp?.let { ip ->
                     Text(
-                        text = "出口 IP：$ip" +
-                            (state.exitLocation?.let { "（$it）" } ?: ""),
+                        text = stringResource(R.string.tor_exit_ip_line, ip) +
+                            (state.exitLocation?.let {
+                                stringResource(R.string.tor_exit_location_suffix, it)
+                            } ?: ""),
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 if (state.hops.isNotEmpty()) {
                     Text(
-                        text = "线路：" + state.hops.joinToString(" → ") { it.place },
+                        text = stringResource(
+                            R.string.tor_circuit_line,
+                            state.hops.joinToString(" → ") { it.place }
+                        ),
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -984,7 +1032,10 @@ private fun DetailsPanel(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     TuxunSegmentedRow(
-                        options = listOf("原始日志", "人话版"),
+                        options = listOf(
+                            stringResource(R.string.tor_log_raw),
+                            stringResource(R.string.tor_log_plain)
+                        ),
                         selectedIndex = viewIndex,
                         onSelect = { viewIndex = it },
                         modifier = Modifier.weight(1f)
@@ -1002,9 +1053,10 @@ private fun DetailsPanel(
                     ) {
                         Text(
                             when {
-                                copied && copiedClears -> "已复制，60秒后清除"
-                                copied -> "已复制"
-                                else -> "复制"
+                                copied && copiedClears ->
+                                    stringResource(R.string.tor_copied_clears)
+                                copied -> stringResource(R.string.tor_copied)
+                                else -> stringResource(R.string.tor_copy)
                             },
                             fontSize = 12.sp,
                         )
@@ -1015,7 +1067,7 @@ private fun DetailsPanel(
             if (shownLogs.isEmpty()) {
                 item {
                     Text(
-                        text = "暂无日志",
+                        text = stringResource(R.string.tor_no_logs),
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1036,7 +1088,7 @@ private fun DetailsPanel(
                 item {
                     Spacer(Modifier.height(10.dp))
                     Text(
-                        text = "保存在本机的网桥",
+                        text = stringResource(R.string.tor_saved_bridges),
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                         color = MaterialTheme.colorScheme.onSurface
@@ -1061,7 +1113,7 @@ private fun DetailsPanel(
                         )
                         Spacer(Modifier.width(8.dp))
                         TextButton(onClick = { onDeleteBridge(line) }) {
-                            Text("删除", fontSize = 12.sp)
+                            Text(stringResource(R.string.tor_delete), fontSize = 12.sp)
                         }
                     }
                 }
@@ -1093,14 +1145,14 @@ private fun RegionPicker(
                 .padding(horizontal = 24.dp)
         ) {
             Text(
-                text = "你在哪个地区？",
+                text = stringResource(R.string.tor_region_question),
                 fontSize = 20.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onBackground
             )
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "不同地区的网络环境不一样，选对了连接更容易成功。这个选择只保存在本机。",
+                text = stringResource(R.string.tor_region_explain),
                 fontSize = 13.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -1128,14 +1180,14 @@ private fun RegionPicker(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = entry.label,
+                                text = stringResource(entry.labelRes),
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             if (entry.severeNetwork) {
                                 Text(
-                                    text = "网络限制较严：智能连接关闭，默认用 Snowflake",
+                                    text = stringResource(R.string.tor_region_severe_note),
                                     fontSize = 11.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -1158,7 +1210,7 @@ private fun RegionPicker(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.End
                 ) {
-                    TextButton(onClick = onDismiss) { Text("取消") }
+                    TextButton(onClick = onDismiss) { Text(stringResource(R.string.tor_cancel)) }
                 }
             }
         }
@@ -1184,7 +1236,7 @@ private fun TorBrowser(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "经 Tor 打开",
+                text = stringResource(R.string.tor_open_via_tor),
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onBackground,
@@ -1194,13 +1246,13 @@ private fun TorBrowser(
             )
             if (loading) {
                 Text(
-                    text = "加载中…",
+                    text = stringResource(R.string.tor_loading),
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(Modifier.width(8.dp))
             }
-            TextButton(onClick = onClose) { Text("关闭") }
+            TextButton(onClick = onClose) { Text(stringResource(R.string.tor_close)) }
         }
         AndroidView(
             factory = { ctx ->

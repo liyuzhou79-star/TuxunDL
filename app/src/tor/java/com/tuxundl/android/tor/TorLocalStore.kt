@@ -4,29 +4,30 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.os.Build
 import android.util.Log
+import com.tuxundl.android.R
 import org.json.JSONArray
 
 /**
  * Region choices for the Tor page. [severeNetwork] marks the
  * built-in list of places where the network is heavily filtered;
- * there the 智能 chain is not offered (it would burn its attempts
+ * there the smart chain is not offered (it would burn its attempts
  * in a fixed order the filter can fingerprint) and the page
  * defaults to a manual transport instead. Data-driven: add or
  * remove entries here and the picker follows.
  */
-enum class TorRegion(val label: String, val severeNetwork: Boolean) {
-    MAINLAND("中国大陆", true),
-    HONG_KONG("香港", false),
-    TAIWAN("台湾", false),
-    JAPAN("日本", false),
-    USA("美国", false),
-    EUROPE("欧洲", false),
-    IRAN("伊朗", true),
-    RUSSIA("俄罗斯", true),
-    BELARUS("白俄罗斯", true),
-    TURKMENISTAN("土库曼斯坦", true),
-    NORTH_KOREA("朝鲜", true),
-    OTHER("其他", false);
+enum class TorRegion(val labelRes: Int, val severeNetwork: Boolean) {
+    MAINLAND(R.string.tor_region_mainland, true),
+    HONG_KONG(R.string.tor_region_hong_kong, false),
+    TAIWAN(R.string.tor_region_taiwan, false),
+    JAPAN(R.string.tor_region_japan, false),
+    USA(R.string.tor_region_usa, false),
+    EUROPE(R.string.tor_region_europe, false),
+    IRAN(R.string.tor_region_iran, true),
+    RUSSIA(R.string.tor_region_russia, true),
+    BELARUS(R.string.tor_region_belarus, true),
+    TURKMENISTAN(R.string.tor_region_turkmenistan, true),
+    NORTH_KOREA(R.string.tor_region_north_korea, true),
+    OTHER(R.string.tor_region_other, false);
 
     companion object {
         /** Picker order: common choices first. */

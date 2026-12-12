@@ -1,5 +1,8 @@
 package com.tuxundl.android.tor
 
+import android.content.Context
+import com.tuxundl.android.R
+
 /**
  * Plain-language view of the Tor log: a small local rule table
  * that rewrites the lines we know how to explain (bootstrap
@@ -8,8 +11,10 @@ package com.tuxundl.android.tor
  * anywhere, and nothing is invented: a line no rule recognises
  * is dropped from this view (warnings/errors collapse to one
  * generic note), never paraphrased into a guess. The app's own
- * log lines are already written in plain language and pass
- * through untouched.
+ * log lines are already written in plain language (in the app
+ * language, via string resources) and pass through untouched;
+ * they are recognised by their leading bracket tag, which the
+ * tor daemon's own timestamped lines never start with.
  */
 object TorLogTranslate {
 
@@ -20,28 +25,31 @@ object TorLogTranslate {
     private val listenerPort = Regex("""127\.0\.0\.1:(\d+)""")
     private val torVersion = Regex("""Tor (\S+) running on""")
 
-    /** Bootstrap stage tag → what it means in everyday words. */
-    private fun stageText(tag: String): String? = when (tag) {
-        "starting" -> "Tor 正在启动"
-        "conn" -> "正在连接第一个中继节点"
-        "conn_done" -> "已连上第一个中继节点"
-        "handshake", "handshaking" -> "正在和中继节点握手、协商加密"
-        "handshaking_done" -> "和第一个节点的加密握手完成了"
-        "onehop_create" -> "正在建立一条加密通道，去取节点名单"
-        "requesting_status" -> "正在向目录服务器要全网节点名单"
-        "loading_status" -> "正在下载全网节点名单"
-        "loading_keys" -> "正在加载校验节点名单用的证书"
-        "requesting_descriptors" -> "正在查询中继节点的详细信息"
-        "loading_descriptors" -> "正在下载中继节点信息"
-        "enough_dirinfo" -> "节点名单已经够用了，可以开始组装线路"
-        "ap_conn" -> "正在组装三跳线路"
-        "ap_handshake" -> "正在和线路的第一个节点完成握手"
-        "ap_handshake_done" -> "线路握手完成，马上就通"
-        "done" -> "已连通！流量现在经过 Tor 网络"
+    /** Bootstrap stage tag → string resource for what it means. */
+    private fun stageRes(tag: String): Int? = when (tag) {
+        "starting" -> R.string.tor_log_stage_starting
+        "conn" -> R.string.tor_log_stage_conn
+        "conn_done" -> R.string.tor_log_stage_conn_done
+        "handshake", "handshaking" -> R.string.tor_log_stage_handshake
+        "handshaking_done" -> R.string.tor_log_stage_handshaking_done
+        "onehop_create" -> R.string.tor_log_stage_onehop_create
+        "requesting_status" -> R.string.tor_log_stage_requesting_status
+        "loading_status" -> R.string.tor_log_stage_loading_status
+        "loading_keys" -> R.string.tor_log_stage_loading_keys
+        "requesting_descriptors" -> R.string.tor_log_stage_requesting_descriptors
+        "loading_descriptors" -> R.string.tor_log_stage_loading_descriptors
+        "enough_dirinfo" -> R.string.tor_log_stage_enough_dirinfo
+        "ap_conn" -> R.string.tor_log_stage_ap_conn
+        "ap_handshake" -> R.string.tor_log_stage_ap_handshake
+        "ap_handshake_done" -> R.string.tor_log_stage_ap_handshake_done
+        "done" -> R.string.tor_log_stage_done
         else -> null
     }
 
-    fun translate(lines: List<String>): List<String> {
+    fun translate(context: Context, lines: List<String>): List<String> {
+        fun str(resId: Int, vararg args: Any): String =
+            context.getString(resId, *args)
+
         // Bootstrap stages repeat a lot while the percent climbs;
         // keep one entry per stage run, at its latest percent.
         var pendingStage: Pair<String, String>? = null // tag -> text
@@ -61,7 +69,11 @@ object TorLogTranslate {
             val line = raw.trim()
             if (line.isEmpty()) continue
             // The app's own lines are already plain language.
-            if (line.any { it.code in 0x4E00..0x9FFF }) {
+            // They start with a bracket tag ([PT], [Tor], the
+            // localised [error]/[circuit]/… tags); the daemon's
+            // lines start with a timestamp, and a bare daemon
+            // severity line is the only other bracket-led form.
+            if (line.startsWith("[") && severity.find(line) == null) {
                 emit(line)
                 continue
             }
@@ -74,11 +86,12 @@ object TorLogTranslate {
             if (boot != null) {
                 val percent = boot.groupValues[1].toInt()
                 val tag = boot.groupValues[2]
-                val stage = stageText(tag)
+                val stage = stageRes(tag)
                 val text = when {
-                    tag == "done" -> stage!!
-                    stage != null -> "$stage（$percent%）"
-                    else -> "连接进度 $percent%"
+                    tag == "done" -> str(stage!!)
+                    stage != null ->
+                        str(R.string.tor_log_stage_progress, str(stage), percent)
+                    else -> str(R.string.tor_log_progress, percent)
                 }
                 val previous = pendingStage
                 if (previous != null && previous.first == tag) {
@@ -90,85 +103,96 @@ object TorLogTranslate {
                 continue
             }
 
-            translateLine(level, message)?.let { emit(it) }
+            translateLine(context, level, message)?.let { emit(it) }
         }
         flushStage()
         return out
     }
 
     /** One non-bootstrap line → its plain version, or null to skip. */
-    private fun translateLine(level: String?, message: String): String? {
+    private fun translateLine(
+        context: Context,
+        level: String?,
+        message: String
+    ): String? {
+        fun str(resId: Int, vararg args: Any): String =
+            context.getString(resId, *args)
+
         stuckAt.find(message)?.let { stuck ->
-            val percent = stuck.groupValues[1]
-            val reason = when {
+            val percent = stuck.groupValues[1].toInt()
+            val reasonRes = when {
                 message.contains("Connection refused") ->
-                    "对方拒绝了连接，这座桥可能已被封锁或下线了"
+                    R.string.tor_log_stuck_refused
 
                 message.contains("timed out", true) || message.contains("Timeout") ->
-                    "连接超时，对方一直没有回应"
+                    R.string.tor_log_stuck_timeout
 
                 message.contains("Network unreachable") || message.contains("No route") ->
-                    "当前网络到不了对方那里"
+                    R.string.tor_log_stuck_unreachable
 
                 message.contains("handshake", true) ->
-                    "握手没谈成，可能是桥不对，或者连接被干扰了"
+                    R.string.tor_log_stuck_handshake
 
-                else -> "卡住的原因看不出来，Tor 还在重试"
+                else -> R.string.tor_log_stuck_unknown
             }
-            return "连接卡在 $percent% 没有进展：$reason"
+            return str(R.string.tor_log_stuck, percent, str(reasonRes))
         }
 
         torVersion.find(message)?.let {
-            return "Tor 程序已启动（版本 ${it.groupValues[1]}）"
+            return str(R.string.tor_log_started_version, it.groupValues[1])
         }
 
         return when {
             message.contains("Opened Socks listener") -> {
                 val port = listenerPort.find(message)?.groupValues?.get(1)
-                if (port != null) "本地代理口（$port）已打开" else "本地代理口已打开"
+                if (port != null) {
+                    str(R.string.tor_log_socks_open_port, port)
+                } else {
+                    str(R.string.tor_log_socks_open)
+                }
             }
 
             message.contains("Opened HTTP tunnel listener") ->
-                "浏览器用的 Tor 通道口已打开"
+                str(R.string.tor_log_http_open)
 
             message.contains("Opened Control listener") ->
-                "控制口已打开，App 靠它指挥 Tor"
+                str(R.string.tor_log_control_open)
 
             message.contains("successfully opened a circuit") ->
-                "第一条三跳线路已经建好，可以用了"
+                str(R.string.tor_log_circuit_ready)
 
             message.contains("Delaying directory fetches") ->
-                "网桥还在准备中，先等一下再获取节点名单"
+                str(R.string.tor_log_delaying_dir)
 
             message.contains("directory information is no longer up-to-date") ->
-                "节点名单过期了，正在重新获取"
+                str(R.string.tor_log_dir_outdated)
 
             message.contains("I learned some more directory information") ->
-                "又拿到了一些节点信息，还不够组装线路，继续获取中"
+                str(R.string.tor_log_dir_more)
 
             message.contains("Your Guard") && message.contains("down") ->
-                "入口节点暂时失联，正在换一个"
+                str(R.string.tor_log_guard_down)
 
             message.contains("Catching signal TERM") ->
-                "收到关闭指令，Tor 正常退出"
+                str(R.string.tor_log_sigterm)
 
             level == "warn" -> when {
                 message.contains("connections have failed") ->
-                    "已经有好几次连接失败了，Tor 还在重试"
+                    str(R.string.tor_log_many_failures)
 
                 message.contains("unable to connect", true) ->
-                    "连不上对方：对方没回应，或者拒绝了连接"
+                    str(R.string.tor_log_unable_connect)
 
                 message.contains("SOCKS") ->
-                    "通过网桥的这条连接失败了"
+                    str(R.string.tor_log_bridge_conn_failed)
 
                 message.contains("handshake", true) ->
-                    "加密握手没谈成，可能是桥不对，或者连接被干扰了"
+                    str(R.string.tor_log_handshake_failed)
 
-                else -> "⚠ 有一条警告，Tor 还在继续尝试（细节看原始日志）"
+                else -> str(R.string.tor_log_warning_generic)
             }
 
-            level == "err" -> "⛔ 出了一条错误（细节看原始日志）"
+            level == "err" -> str(R.string.tor_log_error_generic)
 
             else -> null
         }

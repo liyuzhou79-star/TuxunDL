@@ -79,16 +79,16 @@ object TorManager {
             it.localPort
         }
 
-    enum class Mode(val label: String, val via: String) {
-        AUTO("智能（自动尝试）", "智能"),
-        DIRECT("直连（无网桥）", "直连"),
-        SNOWFLAKE("Snowflake（内置桥，无需地址）", "Snowflake"),
-        OBFS4("obfs4（内置桥）", "obfs4"),
-        MEEK("meek（内置桥）", "meek"),
-        CUSTOM("自定义网桥（可粘贴多行，支持 obfs4 / webtunnel / snowflake 等）", "自定义网桥")
+    enum class Mode(val labelRes: Int, val viaRes: Int) {
+        AUTO(R.string.tor_mode_auto_label, R.string.tor_mode_auto_via),
+        DIRECT(R.string.tor_mode_direct_label, R.string.tor_mode_direct_via),
+        SNOWFLAKE(R.string.tor_mode_snowflake_label, R.string.tor_mode_snowflake_via),
+        OBFS4(R.string.tor_mode_obfs4_label, R.string.tor_mode_obfs4_via),
+        MEEK(R.string.tor_mode_meek_label, R.string.tor_mode_meek_via),
+        CUSTOM(R.string.tor_mode_custom_label, R.string.tor_mode_custom_via)
     }
 
-    /** Attempts of the 智能 chain, in order, and the stall budget. */
+    /** Attempts of the smart chain, in order, and the stall budget. */
     private val autoChain = listOf(Mode.SNOWFLAKE, Mode.OBFS4, Mode.MEEK)
     private const val STALL_TIMEOUT_MS = 45_000L
 
@@ -96,7 +96,7 @@ object TorManager {
      * Total budget for one manual-mode attempt, counted from the
      * attempt's start (1.7.9 #16): a manual attempt that has not
      * connected after this long is stopped instead of hanging
-     * forever. 智能 mode is untouched — it already swaps attempts
+     * forever. Smart mode is untouched — it already swaps attempts
      * on every stall, so its total time is bounded on its own.
      */
     private const val TOTAL_TIMEOUT_MS = 120_000L
@@ -117,13 +117,13 @@ object TorManager {
     data class UiState(
         val running: Boolean = false,
         val bootstrap: Int = -1,
-        val status: String = "未启动",
+        val status: String = "",
         val exitResult: String? = null,
         val exitIp: String? = null,
         val exitLocation: String? = null,
         val exitLat: Double? = null,
         val exitLon: Double? = null,
-        /** Which transport actually connected (matters for 智能）. */
+        /** Which transport actually connected (matters for smart mode). */
         val connectedVia: String? = null,
         /** True while a stop is tearing the process down (#54). */
         val stopping: Boolean = false,
@@ -222,15 +222,15 @@ object TorManager {
 
     private val transportEvents = object : OnTransportEvents {
         override fun connected(name: String?) {
-            appendLog("[PT] $name 已连接")
+            appendLog(str(R.string.tor_log_pt_connected, name ?: ""))
         }
 
         override fun error(name: String?, error: Exception?) {
-            appendLog("[PT] $name 错误: ${error?.message}")
+            appendLog(str(R.string.tor_log_pt_error, name ?: "", error?.message ?: ""))
         }
 
         override fun stopped(name: String?, error: Exception?) {
-            appendLog("[PT] $name 已停止 ${error?.message ?: ""}".trim())
+            appendLog(str(R.string.tor_log_pt_stopped, name ?: "", error?.message ?: "").trim())
         }
     }
 
@@ -367,7 +367,7 @@ object TorManager {
             it.copy(
                 running = true,
                 bootstrap = 0,
-                status = "启动中…",
+                status = str(R.string.tor_status_starting),
                 exitResult = null,
                 exitIp = null,
                 exitLocation = null,
@@ -390,10 +390,10 @@ object TorManager {
     }
 
     /**
-     * Runs one attempt (or the whole 智能 chain) and watches it:
+     * Runs one attempt (or the whole smart chain) and watches it:
      * bootstrap reaching 100% is success; the tor process dying or
      * [STALL_TIMEOUT_MS] without any bootstrap progress is a failed
-     * attempt. In 智能 mode a failed attempt is torn down and the
+     * attempt. In smart mode a failed attempt is torn down and the
      * next transport is tried; in manual mode a stall only produces
      * a plain-language diagnosis and the attempt keeps running.
      */
@@ -412,7 +412,12 @@ object TorManager {
                 it.copy(
                     bootstrap = 0,
                     status = if (auto) {
-                        "智能尝试 ${index + 1}/${attempts.size}：正在试 ${attemptMode.via}…"
+                        str(
+                            R.string.tor_auto_attempt,
+                            index + 1,
+                            attempts.size,
+                            str(attemptMode.viaRes)
+                        )
                     } else {
                         it.status
                     }
@@ -421,24 +426,39 @@ object TorManager {
             try {
                 launchAttempt(context, attemptMode, customText)
             } catch (e: Exception) {
-                appendLog("[错误] ${attemptMode.via} 启动失败: ${e.message}")
+                appendLog(
+                    str(
+                        R.string.tor_log_attempt_start_failed,
+                        str(attemptMode.viaRes),
+                        e.message ?: ""
+                    )
+                )
                 if (!auto) {
-                    // 1.7.11 #14/#15: the first "第 N 行 …" reason goes
-                    // on the status line (the full list stays on the log
-                    // page); a one-line message (e.g. the empty-bridges
-                    // refusal) is shown whole. bootstrap = -1 so
-                    // TorEgress.awaitTorConnected notices the failure at
-                    // once instead of waiting out its 240 s budget.
-                    val firstReason = e.message
+                    // 1.7.11 #14/#15: the first per-line bridge
+                    // reason goes on the status line (the full list
+                    // stays on the log page). The validation summary
+                    // is a count line followed by one line per bad
+                    // bridge line, so the first reason is its second
+                    // line — matched by position, not by a localised
+                    // prefix. A one-line message (e.g. the
+                    // empty-bridges refusal) is shown whole.
+                    // bootstrap = -1 so TorEgress.awaitTorConnected
+                    // notices the failure at once instead of waiting
+                    // out its 240 s budget.
+                    val messageLines = e.message
                         ?.lines()
-                        ?.firstOrNull { it.startsWith("第 ") }
-                        ?: e.message?.lines()?.firstOrNull { it.isNotBlank() }
-                        ?: "未知原因"
+                        ?.filter { it.isNotBlank() }
+                        .orEmpty()
+                    val firstReason = when {
+                        messageLines.size > 1 -> messageLines[1]
+                        messageLines.isNotEmpty() -> messageLines[0]
+                        else -> str(R.string.tor_unknown_reason)
+                    }
                     _state.update {
                         it.copy(
                             running = false,
                             bootstrap = -1,
-                            status = "启动失败：$firstReason"
+                            status = str(R.string.tor_status_start_failed, firstReason)
                         )
                     }
                     stopTransports()
@@ -462,21 +482,21 @@ object TorManager {
                 if (snapshot.bootstrap >= 100) {
                     _state.update {
                         it.copy(
-                            connectedVia = attemptMode.via,
+                            connectedVia = str(attemptMode.viaRes),
                             status = if (auto) {
                                 // #52: bootstrap 100% is not
                                 // "connected" until egress is
                                 // ACTIVE; say what is happening.
                                 str(
                                     R.string.tor_connected_via_verifying,
-                                    attemptMode.via
+                                    str(attemptMode.viaRes)
                                 )
                             } else {
                                 it.status
                             }
                         )
                     }
-                    appendLog("[连接] 经 ${attemptMode.via} 连通")
+                    appendLog(str(R.string.tor_log_connected_via, str(attemptMode.viaRes)))
                     // The circuit exists from this moment; read it
                     // for the globe right away, independently of
                     // the exit test.
@@ -503,8 +523,12 @@ object TorManager {
                 if (stalledFor > STALL_TIMEOUT_MS && snapshot.bootstrap < 100) {
                     if (auto) {
                         appendLog(
-                            "[诊断] ${attemptMode.via} 卡在 ${snapshot.bootstrap}% " +
-                                "超过 ${STALL_TIMEOUT_MS / 1000} 秒没有进展，自动换下一个"
+                            str(
+                                R.string.tor_log_stall_auto,
+                                str(attemptMode.viaRes),
+                                snapshot.bootstrap,
+                                (STALL_TIMEOUT_MS / 1000).toInt()
+                            )
                         )
                         attemptDead = true
                         break
@@ -512,8 +536,12 @@ object TorManager {
                     if (!stallDiagnosed) {
                         stallDiagnosed = true
                         appendLog(
-                            "[诊断] ${attemptMode.via} 卡在 ${snapshot.bootstrap}% " +
-                                "超过 ${STALL_TIMEOUT_MS / 1000} 秒没有进展"
+                            str(
+                                R.string.tor_log_stall,
+                                str(attemptMode.viaRes),
+                                snapshot.bootstrap,
+                                (STALL_TIMEOUT_MS / 1000).toInt()
+                            )
                         )
                         _state.update { it.copy(status = stallHint(attemptMode, snapshot.bootstrap)) }
                     }
@@ -526,7 +554,11 @@ object TorManager {
                 _state.update {
                     it.copy(
                         bootstrap = 0,
-                        status = "${attemptMode.via} 没能连通，自动换 ${attempts[index + 1].via} 试试…"
+                        status = str(
+                            R.string.tor_status_auto_next,
+                            str(attemptMode.viaRes),
+                            str(attempts[index + 1].viaRes)
+                        )
                     )
                 }
                 Thread.sleep(800)
@@ -535,8 +567,7 @@ object TorManager {
                     it.copy(
                         running = false,
                         bootstrap = -1,
-                        status = "智能模式：Snowflake、obfs4、meek 都没能连通。" +
-                            "当前网络封锁较严时，可以试试「自定义网桥」贴一条 WebTunnel 桥，往往更有效"
+                        status = str(R.string.tor_status_auto_all_failed)
                     )
                 }
                 stopTransports()
@@ -547,20 +578,23 @@ object TorManager {
                 // the tor process down; here only the final state
                 // is written — no second shutdown.
                 if (timedOut) {
-                    // 1.7.9 #16: 120 秒都没连通，自己停掉这次尝试。
-                    appendLog("[超时] 手动模式 120 秒未连通，已停止尝试")
+                    // 1.7.9 #16: no connection in 120 s; stop this attempt.
+                    appendLog(str(R.string.tor_log_manual_timeout))
                     _state.update {
                         it.copy(
                             running = false,
                             bootstrap = -1,
-                            status = "Tor 没连上：120 秒都没连通，已停下。换个模式或网桥再试试"
+                            status = str(R.string.tor_status_manual_timeout)
                         )
                     }
                     stopTransports()
                 } else if (attemptDead) {
                     // The tor process died on its own.
                     _state.update {
-                        it.copy(running = false, status = "Tor 进程已退出，连接中断")
+                        it.copy(
+                            running = false,
+                            status = str(R.string.tor_status_process_exited)
+                        )
                     }
                     stopTransports()
                 }
@@ -571,25 +605,12 @@ object TorManager {
 
     /** Plain-language explanation when a manual attempt stalls. */
     private fun stallHint(mode: Mode, bootstrap: Int): String = when (mode) {
-        Mode.SNOWFLAKE ->
-            "卡在 $bootstrap% 一阵了：Snowflake 在当前网络可能被拦住。" +
-                "可以停下换 obfs4，或选「智能」让它自动轮着试"
-
-        Mode.OBFS4 ->
-            "卡在 $bootstrap% 一阵了：这批 obfs4 内置桥可能已被封锁。" +
-                "可以换 meek，或选「智能」自动尝试；有 WebTunnel 桥地址时，自定义网桥往往更有效"
-
-        Mode.MEEK ->
-            "卡在 $bootstrap% 一阵了：meek 的通道可能暂时不可用。" +
-                "可以换 Snowflake，或选「智能」自动尝试"
-
-        Mode.DIRECT ->
-            "卡在 $bootstrap% 一阵了：直连 Tor 在当前网络基本行不通，请改用网桥（推荐「智能」）"
-
-        Mode.CUSTOM ->
-            "卡在 $bootstrap% 一阵了：自定义网桥暂时没有响应，检查桥行是否完整，或换一条试试"
-
-        Mode.AUTO -> "连接中… bootstrap $bootstrap%"
+        Mode.SNOWFLAKE -> str(R.string.tor_stall_snowflake, bootstrap)
+        Mode.OBFS4 -> str(R.string.tor_stall_obfs4, bootstrap)
+        Mode.MEEK -> str(R.string.tor_stall_meek, bootstrap)
+        Mode.DIRECT -> str(R.string.tor_stall_direct, bootstrap)
+        Mode.CUSTOM -> str(R.string.tor_stall_custom, bootstrap)
+        Mode.AUTO -> str(R.string.tor_stall_auto, bootstrap)
     }
 
     // ---- custom bridge validation (1.7.11 #14/#15) ----------------
@@ -628,22 +649,22 @@ object TorManager {
     private fun plainAddressProblem(token: String): String? {
         if (token.startsWith("[")) {
             val close = token.indexOf(']')
-            if (close <= 1) return "网桥不是 host:端口"
+            if (close <= 1) return str(R.string.tor_bridge_not_host_port)
             val rest = token.substring(close + 1)
-            if (!rest.startsWith(":")) return "网桥不是 host:端口"
+            if (!rest.startsWith(":")) return str(R.string.tor_bridge_not_host_port)
             val port = rest.substring(1)
-            if (port.isEmpty() || port.any { !it.isDigit() }) return "网桥不是 host:端口"
-            val value = port.toIntOrNull() ?: return "网桥不是 host:端口"
-            return if (value in 1..65535) null else "网桥端口越界"
+            if (port.isEmpty() || port.any { !it.isDigit() }) return str(R.string.tor_bridge_not_host_port)
+            val value = port.toIntOrNull() ?: return str(R.string.tor_bridge_not_host_port)
+            return if (value in 1..65535) null else str(R.string.tor_bridge_port_range)
         }
         val lastColon = token.lastIndexOf(':')
-        if (lastColon < 0) return "网桥不是 host:端口"
+        if (lastColon < 0) return str(R.string.tor_bridge_not_host_port)
         val host = token.substring(0, lastColon)
         val port = token.substring(lastColon + 1)
-        if (host.isEmpty() || host.contains(":")) return "网桥不是 host:端口"
-        if (port.isEmpty() || port.any { !it.isDigit() }) return "网桥不是 host:端口"
-        val value = port.toIntOrNull() ?: return "网桥不是 host:端口"
-        return if (value in 1..65535) null else "网桥端口越界"
+        if (host.isEmpty() || host.contains(":")) return str(R.string.tor_bridge_not_host_port)
+        if (port.isEmpty() || port.any { !it.isDigit() }) return str(R.string.tor_bridge_not_host_port)
+        val value = port.toIntOrNull() ?: return str(R.string.tor_bridge_not_host_port)
+        return if (value in 1..65535) null else str(R.string.tor_bridge_port_range)
     }
 
     private fun isHex(value: String, length: Int): Boolean =
@@ -657,19 +678,19 @@ object TorManager {
 
     /** Address check shared by the known transports: null when fine, else the problem name. */
     private fun addressProblem(tokens: List<String>): String? {
-        val address = tokens.getOrNull(1) ?: return "缺地址"
-        return if (isValidHostPort(address)) null else "地址不是 host:端口"
+        val address = tokens.getOrNull(1) ?: return str(R.string.tor_bridge_missing_address)
+        return if (isValidHostPort(address)) null else str(R.string.tor_bridge_address_not_host_port)
     }
 
     /** url= check shared by the known transports: null when fine, else the problem name. */
     private fun urlProblem(tokens: List<String>): String? {
-        val url = kvValue(tokens, "url") ?: return "缺 url="
-        return if (isHttps(url)) null else "url= 不是 https"
+        val url = kvValue(tokens, "url") ?: return str(R.string.tor_bridge_missing_url)
+        return if (isHttps(url)) null else str(R.string.tor_bridge_url_not_https)
     }
 
     /**
-     * Problems with one pasted bridge line, as short field names
-     * ("缺 cert=", "指纹不是 40 位 hex"); empty when the line is fine.
+     * Problems with one pasted bridge line, as short localised
+     * field names; empty when the line is fine.
      * Never includes any part of the line itself.
      */
     private fun validateBridgeLine(tokens: List<String>): List<String> {
@@ -680,19 +701,19 @@ object TorManager {
                 addressProblem(tokens)?.let { problems += it }
                 val fingerprint = tokens.getOrNull(2)?.takeIf { !it.contains("=") }
                 when {
-                    fingerprint == null -> problems += "缺指纹"
-                    !isHex(fingerprint, 40) -> problems += "指纹不是 40 位 hex"
+                    fingerprint == null -> problems += str(R.string.tor_bridge_missing_fingerprint)
+                    !isHex(fingerprint, 40) -> problems += str(R.string.tor_bridge_fingerprint_not_hex40)
                 }
-                if (kvValue(tokens, "cert").isNullOrEmpty()) problems += "缺 cert="
+                if (kvValue(tokens, "cert").isNullOrEmpty()) problems += str(R.string.tor_bridge_missing_cert)
                 val iatMode = kvValue(tokens, "iat-mode")
-                if (iatMode != null && iatMode !in setOf("0", "1", "2")) problems += "iat-mode 非法"
+                if (iatMode != null && iatMode !in setOf("0", "1", "2")) problems += str(R.string.tor_bridge_iat_invalid)
             }
 
             "webtunnel" -> {
                 addressProblem(tokens)?.let { problems += it }
                 val fingerprint = tokens.getOrNull(2)?.takeIf { !it.contains("=") }
                 if (fingerprint != null && !isHex(fingerprint, 40)) {
-                    problems += "指纹不是 40 位 hex"
+                    problems += str(R.string.tor_bridge_fingerprint_not_hex40)
                 }
                 urlProblem(tokens)?.let { problems += it }
             }
@@ -701,46 +722,46 @@ object TorManager {
                 addressProblem(tokens)?.let { problems += it }
                 val fingerprint = tokens.getOrNull(2)?.takeIf { !it.contains("=") }
                 if (fingerprint != null && !isHex(fingerprint, 40)) {
-                    problems += "指纹不是 40 位 hex"
+                    problems += str(R.string.tor_bridge_fingerprint_not_hex40)
                 }
                 val fingerprintKv = kvValue(tokens, "fingerprint")
                 if (fingerprintKv != null && !isHex(fingerprintKv, 40)) {
-                    problems += "指纹不是 40 位 hex"
+                    problems += str(R.string.tor_bridge_fingerprint_not_hex40)
                 }
                 urlProblem(tokens)?.let { problems += it }
                 val front = kvValue(tokens, "front")
                 val fronts = kvValue(tokens, "fronts")
-                if (front.isNullOrEmpty() && fronts.isNullOrEmpty()) problems += "缺 front(s)="
-                if (kvValue(tokens, "ice").isNullOrEmpty()) problems += "缺 ice="
+                if (front.isNullOrEmpty() && fronts.isNullOrEmpty()) problems += str(R.string.tor_bridge_missing_fronts)
+                if (kvValue(tokens, "ice").isNullOrEmpty()) problems += str(R.string.tor_bridge_missing_ice)
             }
 
             "meek_lite", "meek" -> {
                 addressProblem(tokens)?.let { problems += it }
                 urlProblem(tokens)?.let { problems += it }
                 val front = kvValue(tokens, "front")
-                if (front != null && front.isEmpty()) problems += "front= 为空"
+                if (front != null && front.isEmpty()) problems += str(R.string.tor_bridge_front_empty)
                 val utls = kvValue(tokens, "utls")
-                if (utls != null && utls.isEmpty()) problems += "utls= 为空"
+                if (utls != null && utls.isEmpty()) problems += str(R.string.tor_bridge_utls_empty)
             }
 
             "dnstt" -> {
                 addressProblem(tokens)?.let { problems += it }
                 val fingerprint = tokens.getOrNull(2)?.takeIf { !it.contains("=") }
                 when {
-                    fingerprint == null -> problems += "缺指纹"
-                    !isHex(fingerprint, 40) -> problems += "指纹不是 40 位 hex"
+                    fingerprint == null -> problems += str(R.string.tor_bridge_missing_fingerprint)
+                    !isHex(fingerprint, 40) -> problems += str(R.string.tor_bridge_fingerprint_not_hex40)
                 }
                 val doh = kvValue(tokens, "doh")
                 val dot = kvValue(tokens, "dot")
                 val dohOk = isHttps(doh)
                 val dotOk = dot != null && isValidHostPort(dot)
-                if (!dohOk && !dotOk) problems += "缺 doh=/dot="
+                if (!dohOk && !dotOk) problems += str(R.string.tor_bridge_missing_doh_dot)
                 val pubkey = kvValue(tokens, "pubkey")
                 when {
-                    pubkey == null -> problems += "缺 pubkey="
-                    !isHex(pubkey, 64) -> problems += "pubkey 不是 64 位 hex"
+                    pubkey == null -> problems += str(R.string.tor_bridge_missing_pubkey)
+                    !isHex(pubkey, 64) -> problems += str(R.string.tor_bridge_pubkey_not_hex64)
                 }
-                if (kvValue(tokens, "domain").isNullOrEmpty()) problems += "缺 domain="
+                if (kvValue(tokens, "domain").isNullOrEmpty()) problems += str(R.string.tor_bridge_missing_domain)
             }
 
             else -> {
@@ -749,12 +770,12 @@ object TorManager {
                 // all — and not a transport we know, so it is rejected
                 // instead of being silently skipped as before.
                 if (!head.contains(".") && !head.contains(":")) {
-                    problems += "不认得的传输方式"
+                    problems += str(R.string.tor_bridge_unknown_transport)
                 } else {
                     plainAddressProblem(head)?.let { problems += it }
                     val fingerprint = tokens.getOrNull(1)?.takeIf { !it.contains("=") }
                     if (fingerprint != null && !isHex(fingerprint, 40)) {
-                        problems += "指纹不是 40 位 hex"
+                        problems += str(R.string.tor_bridge_fingerprint_not_hex40)
                     }
                 }
             }
@@ -765,7 +786,8 @@ object TorManager {
     /**
      * Validate pasted custom bridge lines (#14/#15) and return the
      * usable ones. Throws [IllegalArgumentException] when any line is
-     * bad (all errors at once: first 5 lines, then "等 N 行也有问题")
+     * bad (all errors at once: first 5 lines, then a count of
+     * the rest)
      * or when nothing usable is left. The message names only line
      * numbers and missing fields — never any part of a bridge line.
      */
@@ -788,33 +810,38 @@ object TorManager {
                 if ((head == "meek_lite" || head == "meek") &&
                     kvValue(tokens, "front") == null
                 ) {
-                    warnings += "第 $lineNo 行 $head 缺 front="
+                    warnings += str(R.string.tor_bridge_line_missing_front, lineNo, head)
                 }
             } else {
-                val prefix = if (head in known) "第 $lineNo 行 $head " else "第 $lineNo 行 "
-                errors += prefix + problems.joinToString("、")
+                val joined = problems.joinToString(str(R.string.tor_list_separator))
+                errors += if (head in known) {
+                    str(R.string.tor_bridge_line_problems_known, lineNo, head, joined)
+                } else {
+                    str(R.string.tor_bridge_line_problems, lineNo, joined)
+                }
             }
         }
         for (warning in warnings) {
-            appendLog("[PT] 警告：$warning（只警告，不阻止启动）")
+            appendLog(str(R.string.tor_log_bridge_warning, warning))
         }
         if (errors.isNotEmpty()) {
             val shown = errors.take(5)
             val rest = errors.size - shown.size
             val summary = buildString {
-                append("${errors.size} 行都不合格：")
+                append(str(R.string.tor_bridge_all_invalid, errors.size))
                 for (error in shown) append("\n").append(error)
-                if (rest > 0) append("\n等 $rest 行也有问题")
+                if (rest > 0) append("\n").append(str(R.string.tor_bridge_more_invalid, rest))
                 // Warnings ride along when there is already a
                 // rejection; they never block a start on their own.
-                for (warning in warnings) append("\n").append(warning).append("（警告）")
+                for (warning in warnings) {
+                    append("\n")
+                        .append(str(R.string.tor_bridge_warning_suffix, warning))
+                }
             }
             throw IllegalArgumentException(summary)
         }
         if (usable.isEmpty()) {
-            throw IllegalArgumentException(
-                "没有可用的网桥行：自定义网桥是空的。请粘贴至少一行完整的网桥（obfs4／webtunnel／snowflake），再点连接。"
-            )
+            throw IllegalArgumentException(str(R.string.tor_bridge_none_usable))
         }
         return usable
     }
@@ -832,7 +859,7 @@ object TorManager {
         val transports = mutableListOf<String>()
         var bridgeLines: List<String> = emptyList()
         when (mode) {
-            // The supervisor resolves 智能 into concrete attempts;
+            // The supervisor resolves smart mode into concrete attempts;
             // launchAttempt never receives it.
             Mode.AUTO -> Unit
             Mode.DIRECT -> Unit
@@ -879,7 +906,7 @@ object TorManager {
             try {
                 controller.start(transport, null)
             } catch (e: Exception) {
-                appendLog("[PT] $transport 启动失败: ${e.message}")
+                appendLog(str(R.string.tor_log_pt_start_failed, transport, e.message ?: ""))
                 stopTransports()
                 throw IllegalStateException(
                     str(R.string.tor_transport_failed, transport)
@@ -888,13 +915,13 @@ object TorManager {
             startedTransports += transport
             val port = controller.port(transport)
             if (port !in 1..65535) {
-                appendLog("[PT] $transport 端口无效 ($port)，中止本次尝试")
+                appendLog(str(R.string.tor_log_pt_port_invalid, transport, port))
                 stopTransports()
                 throw IllegalStateException(
                     str(R.string.tor_transport_failed, transport)
                 )
             }
-            appendLog("[PT] 已启动 $transport，本地端口 $port")
+            appendLog(str(R.string.tor_log_pt_started, transport, port))
         }
 
         // Fresh random ports + cookie for this attempt (#12).
@@ -944,21 +971,21 @@ object TorManager {
         val torrcFile = File(baseDir, "torrc")
         torrcFile.writeText(torrc)
         this.torrcFile = torrcFile
-        appendLog("[Tor] torrc 已生成（模式: ${mode.name}）")
+        appendLog(str(R.string.tor_log_torrc_generated, mode.name))
 
         val torBinary = File(context.applicationInfo.nativeLibraryDir, "libtor.so")
         if (!torBinary.exists()) {
             deleteTorrc()
-            throw IllegalStateException("找不到 libtor.so (${torBinary.path})")
+            throw IllegalStateException(str(R.string.tor_libtor_missing, torBinary.path))
         }
 
-        appendLog("[Tor] 启动 tor daemon…")
+        appendLog(str(R.string.tor_log_starting_daemon))
         val proc = ProcessBuilder(torBinary.absolutePath, "-f", torrcFile.absolutePath)
             .directory(baseDir)
             .redirectErrorStream(true)
             .start()
         process = proc
-        _state.update { it.copy(status = "连接中…（等待 bootstrap）") }
+        _state.update { it.copy(status = str(R.string.tor_status_connecting_bootstrap_wait)) }
 
         thread(name = "tor-log") {
             val bootstrapRegex = Regex("Bootstrapped (\\d+)%")
@@ -970,12 +997,16 @@ object TorManager {
                         it.copy(
                             bootstrap = percent,
                             status = if (percent >= 100) {
-                                // #52: not "已连接" yet — egress
+                                // #52: not "connected" yet — egress
                                 // verification/switching is still
                                 // ahead; ACTIVE owns that word.
                                 str(R.string.tor_bootstrapped_verifying)
                             } else {
-                                "连接中（${mode.via}）… bootstrap $percent%"
+                                str(
+                                    R.string.tor_status_connecting_via,
+                                    str(mode.viaRes),
+                                    percent
+                                )
                             }
                         )
                     }
@@ -986,7 +1017,7 @@ object TorManager {
                 }
             }
             val exitCode = proc.waitFor()
-            appendLog("[Tor] 进程退出，code=$exitCode")
+            appendLog(str(R.string.tor_log_process_exit_code, exitCode))
             // State transitions on process death belong to the
             // supervisor (it decides between retry, diagnosis and
             // giving up); the reader only raises the flag. Exception:
@@ -1002,7 +1033,7 @@ object TorManager {
                     _state.update {
                         it.copy(
                             running = false,
-                            status = "Tor 进程已退出，连接中断",
+                            status = str(R.string.tor_status_process_exited),
                             connectedVia = null
                         )
                     }
@@ -1025,7 +1056,7 @@ object TorManager {
             try {
                 controller.stop(transport)
             } catch (e: Exception) {
-                appendLog("[PT] 停止 $transport 失败: ${e.message}")
+                appendLog(str(R.string.tor_log_pt_stop_failed, transport, e.message ?: ""))
             }
         }
         startedTransports.clear()
@@ -1080,15 +1111,15 @@ object TorManager {
                 val writer = socket.getOutputStream().bufferedWriter()
                 val reader = socket.getInputStream().bufferedReader()
                 if (!authenticateControl(writer, reader)) {
-                    throw IOException("控制口 cookie 认证失败")
+                    throw IOException(str(R.string.tor_control_cookie_auth_failed))
                 }
                 writer.write("SIGNAL SHUTDOWN\r\n")
                 writer.flush()
                 reader.readLine()
             }
-            appendLog("[Tor] 已发送 SHUTDOWN 信号")
+            appendLog(str(R.string.tor_log_shutdown_sent))
         } catch (e: Exception) {
-            appendLog("[Tor] 控制口关停失败（${e.message}），直接结束进程")
+            appendLog(str(R.string.tor_log_control_shutdown_failed, e.message ?: ""))
         }
         // #53: destroy() alone used to be fire-and-forget — a tor
         // that ignored SHUTDOWN and SIGTERM kept the ports and the
@@ -1097,30 +1128,30 @@ object TorManager {
         val proc = process
         if (proc != null) {
             if (waitProcessExit(proc, 3_000)) {
-                appendLog("[Tor] 进程已退出")
+                appendLog(str(R.string.tor_log_process_exited))
             } else {
-                appendLog("[Tor] SHUTDOWN 后 3 秒未退出，发送 destroy")
+                appendLog(str(R.string.tor_log_shutdown_timeout_destroy))
                 try {
                     proc.destroy()
                 } catch (_: Exception) {
                 }
                 if (waitProcessExit(proc, 2_000)) {
-                    appendLog("[Tor] destroy 后进程已退出")
+                    appendLog(str(R.string.tor_log_destroy_exited))
                 } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    appendLog("[Tor] destroy 后仍未退出，强制结束进程")
+                    appendLog(str(R.string.tor_log_destroy_timeout_force))
                     try {
                         proc.destroyForcibly()
                     } catch (_: Exception) {
                     }
                     if (waitProcessExit(proc, 2_000)) {
-                        appendLog("[Tor] 强杀后进程已退出")
+                        appendLog(str(R.string.tor_log_force_kill_exited))
                     } else {
-                        appendLog("[Tor] 警告：强杀后进程仍残留，可能占着端口")
+                        appendLog(str(R.string.tor_log_force_kill_residual))
                     }
                 } else {
                     // destroyForcibly needs API 26; on older devices
                     // there is no stronger signal to send.
-                    appendLog("[Tor] 警告：destroy 后进程仍残留（本机系统无强杀接口），可能占着端口")
+                    appendLog(str(R.string.tor_log_destroy_residual))
                 }
             }
         }
@@ -1187,7 +1218,7 @@ object TorManager {
                     it.copy(
                         running = false,
                         bootstrap = -1,
-                        status = "已停止",
+                        status = str(R.string.tor_status_stopped),
                         testing = false,
                         stopping = false,
                         exitResult = null,
@@ -1259,7 +1290,7 @@ object TorManager {
                 // geolocation, and the result line says so plainly.
                 exitIp = if (isTor) answer?.second else null
                 if (isTor) {
-                    str(R.string.tor_exit_confirmed, exitIp ?: "未知")
+                    str(R.string.tor_exit_confirmed, exitIp ?: str(R.string.tor_unknown))
                 } else {
                     str(R.string.tor_exit_not_confirmed)
                 }
@@ -1270,7 +1301,7 @@ object TorManager {
                     "${e.javaClass.simpleName}: ${e.message}"
                 )
             }
-            appendLog("[出口测试] $result")
+            appendLog(str(R.string.tor_log_exit_test, result))
             _state.update {
                 it.copy(
                     testing = false,
@@ -1289,7 +1320,7 @@ object TorManager {
             if (isTor && ip != null) {
                 val geo = lookupLocation(ip)
                 if (geo != null) {
-                    appendLog("[出口位置] ${geo.display}")
+                    appendLog(str(R.string.tor_log_exit_location, geo.display))
                     _state.update {
                         it.copy(
                             exitLocation = geo.display,
@@ -1325,7 +1356,7 @@ object TorManager {
                         exitResult = if (isTor) {
                             str(
                                 R.string.tor_exit_confirmed,
-                                answer?.second ?: "未知"
+                                answer?.second ?: str(R.string.tor_unknown)
                             )
                         } else {
                             str(R.string.tor_exit_not_confirmed)
@@ -1334,16 +1365,22 @@ object TorManager {
                 }
                 isTor
             } catch (e: Exception) {
-                appendLog("[出口验证] 第 ${attempt + 1} 次失败: ${e.message}")
+                appendLog(
+                    str(
+                        R.string.tor_log_exit_verify_attempt_failed,
+                        attempt + 1,
+                        e.message ?: ""
+                    )
+                )
                 false
             }
             if (ok) {
-                appendLog("[出口验证] 已确认出口在 Tor 网络上")
+                appendLog(str(R.string.tor_log_exit_verify_confirmed))
                 return@withContext true
             }
             if (attempt < 2) delay(1_500)
         }
-        appendLog("[出口验证] 未能确认出口是 Tor，取消切换")
+        appendLog(str(R.string.tor_log_exit_verify_failed))
         false
     }
 
@@ -1360,7 +1397,7 @@ object TorManager {
     private fun lookupLocation(ip: String): GeoInfo? {
         val geo = lookupViaIpApiCo(ip)
         if (geo == null) {
-            appendLog("[位置] 出口地理定位没查到")
+            appendLog(str(R.string.tor_log_location_not_found))
         }
         return geo
     }
@@ -1394,7 +1431,7 @@ object TorManager {
             )
         }
     } catch (e: Exception) {
-        appendLog("[位置] ipapi.co 查询失败: ${e.message}")
+        appendLog(str(R.string.tor_log_location_lookup_failed, e.message ?: ""))
         null
     }
 
@@ -1428,7 +1465,7 @@ object TorManager {
         var inBlock = false
         while (true) {
             val line = reader.readLine()
-                ?: throw IOException("控制口连接被关闭")
+                ?: throw IOException(str(R.string.tor_control_closed))
             when {
                 line.startsWith("250+") -> inBlock = true
                 inBlock && line == "." -> inBlock = false
@@ -1468,17 +1505,17 @@ object TorManager {
                     }
 
                     if (!authenticateControl(writer, reader)) {
-                        appendLog("[线路] 控制口认证失败")
+                        appendLog(str(R.string.tor_log_circuit_auth_failed))
                         return@thread
                     }
                     val circuits = send("GETINFO circuit-status")
                     if (!circuits.ok) {
-                        appendLog("[线路] 读不到线路状态")
+                        appendLog(str(R.string.tor_log_circuit_unreadable))
                         return@thread
                     }
                     val relays = parseCircuitPath(circuits.data)
                     if (relays == null) {
-                        appendLog("[线路] 还没有已建成的线路")
+                        appendLog(str(R.string.tor_log_circuit_none))
                         return@thread
                     }
 
@@ -1487,7 +1524,7 @@ object TorManager {
                     _state.update {
                         it.copy(
                             hops = relays.map { relay ->
-                                Hop(relay.nickname ?: "中继节点", null, null)
+                                Hop(relay.nickname ?: str(R.string.tor_relay_node), null, null)
                             }
                         )
                     }
@@ -1501,7 +1538,7 @@ object TorManager {
                     val exitIp = try {
                         relayIp(::send, relays[exitIndex])
                     } catch (e: Exception) {
-                        appendLog("[线路] 出口中继的地址没查到: ${e.message}")
+                        appendLog(str(R.string.tor_log_circuit_exit_ip_failed, e.message ?: ""))
                         null
                     }
                     try {
@@ -1528,11 +1565,16 @@ object TorManager {
                         }
                     }
                     appendLog(
-                        "[线路] ${relays.joinToString(" → ") { it.nickname ?: "中继" }}"
+                        str(
+                            R.string.tor_log_circuit_path,
+                            relays.joinToString(" → ") {
+                                it.nickname ?: str(R.string.tor_relay_short)
+                            }
+                        )
                     )
                 }
             } catch (e: Exception) {
-                appendLog("[线路] 获取失败: ${e.message}")
+                appendLog(str(R.string.tor_log_circuit_failed, e.message ?: ""))
             }
         }
     }

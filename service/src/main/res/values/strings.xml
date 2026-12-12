@@ -44,4 +44,9 @@
     <string name="cn_direct_streaming_skip">This subscription uses streaming rules syntax, China direct routing cannot be inserted</string>
     <string name="cn_direct_assets_missing">China direct routing is not in effect: the bundled rule sets could not be prepared</string>
     <string name="cn_direct_inject_failed">China direct routing injection failed: the config file could not be read or written</string>
+    <!-- Profile fetch route (1.7.29 #98) -->
+    <string name="profile_update_cancelled_changed">The profile was changed or deleted during the update; this update was cancelled (old content will not overwrite it)</string>
+    <string name="profile_fetch_proxy_not_connected">Fetch-via-proxy is on for profile updates, but the proxy is not connected; the update was cancelled (it will not go direct)</string>
+    <string name="profile_fetch_no_mixed_port">Fetch-via-proxy is on for profile updates, but no mixed port was found: set a mixed port in Override settings and retry (it will not go direct)</string>
+    <string name="format_update_complete_private_direct">Update %1$s completed (LAN address, connected directly)</string>
 </resources>

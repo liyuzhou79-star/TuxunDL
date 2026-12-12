@@ -41,4 +41,9 @@
     <string name="cn_direct_streaming_skip">이 구독은 스트리밍 방식의 rules를 사용해 중국 국내 직접 연결을 삽입할 수 없습니다</string>
     <string name="cn_direct_assets_missing">중국 국내 직접 연결이 적용되지 않았습니다: 내장 규칙 세트를 준비하지 못했습니다</string>
     <string name="cn_direct_inject_failed">중국 국내 직접 연결 주입 실패: 설정 파일을 읽거나 쓸 수 없습니다</string>
+    <!-- Profile fetch route (1.7.29 #98) -->
+    <string name="profile_update_cancelled_changed">업데이트 중 프로필이 수정되거나 삭제되어 이번 업데이트가 취소되었습니다(이전 내용으로 덮어쓰지 않음)</string>
+    <string name="profile_fetch_proxy_not_connected">프로필 업데이트 프록시 경유 가져오기가 켜져 있지만 프록시가 연결되지 않아 업데이트를 취소했습니다(직접 연결하지 않음)</string>
+    <string name="profile_fetch_no_mixed_port">프로필 업데이트 프록시 경유 가져오기가 켜져 있지만 mixed 포트를 찾을 수 없습니다. 오버라이드 설정에서 mixed 포트를 입력하고 다시 시도하세요(직접 연결하지 않음)</string>
+    <string name="format_update_complete_private_direct">%1$s 업데이트 완료(LAN 주소라 직접 연결됨)</string>
 </resources>

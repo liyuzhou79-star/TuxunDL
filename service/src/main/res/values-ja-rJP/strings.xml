@@ -41,4 +41,9 @@
     <string name="cn_direct_streaming_skip">このサブスクリプションはストリーミング形式の rules のため、中国国内の直接接続を挿入できません</string>
     <string name="cn_direct_assets_missing">中国国内の直接接続が有効になっていません: 内蔵ルールセットを準備できませんでした</string>
     <string name="cn_direct_inject_failed">中国国内の直接接続の注入に失敗しました: 設定ファイルを読み書きできません</string>
+    <!-- Profile fetch route (1.7.29 #98) -->
+    <string name="profile_update_cancelled_changed">更新中にプロファイルが変更または削除されたため、この更新は中止されました（古い内容で上書きしません）</string>
+    <string name="profile_fetch_proxy_not_connected">プロファイル更新のプロキシ経由取得がオンですが、プロキシが接続されていないため更新を中止しました（直接接続はしません）</string>
+    <string name="profile_fetch_no_mixed_port">プロファイル更新のプロキシ経由取得がオンですが、mixed ポートが見つかりません。オーバーライド設定で mixed ポートを入力して再試行してください（直接接続はしません）</string>
+    <string name="format_update_complete_private_direct">%1$s の更新が完了しました（LAN アドレスのため直接接続）</string>
 </resources>
