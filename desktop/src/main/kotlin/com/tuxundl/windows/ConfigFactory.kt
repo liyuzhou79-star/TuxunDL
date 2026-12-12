@@ -14,11 +14,13 @@ package com.tuxundl.windows
  *   the config — a value containing newlines must never smuggle an
  *   extra top-level key (dns:, tun:, ...) into the core config.
  * - Any secret the subscription ships (secret / external-controller-
- *   secret) is deleted here, so the loopback API needs no
- *   Authorization header at all (option 1 of audit #19: strip the
- *   secret in build(), rather than threading it into MihomoApi —
- *   MihomoApi is built in CoreBridge, and the API only ever talks to
- *   127.0.0.1, so running the core without a secret is safe).
+ *   secret) is deleted here (#19). Since #107 the app then writes
+ *   its own per-start random secret when the caller supplies one
+ *   ([build]'s controllerSecret), so the loopback controller
+ *   answers only this app's client — another local process (or a
+ *   leftover core from an earlier session, whose secret has since
+ *   rotated) can no longer drive it unauthenticated. With no
+ *   secret supplied the old no-auth behaviour is kept.
  * - The TUN switch always wins over whatever tun: block the
  *   subscription ships: on forces enable=true / stack=system, off
  *   forces enable=false.
@@ -52,6 +54,12 @@ object ConfigFactory {
         tunMode: Boolean = false,
         logLevel: String = "info",
         mode: String = "rule",
+        // #107: this start's random controller secret, generated
+        // and held in memory by CoreBridge. Empty keeps the old
+        // behaviour (subscription secret stripped, none written).
+        // The caller passes a hex token; it is written verbatim as
+        // the top-level secret value.
+        controllerSecret: String = "",
     ): String {
         // Whitelist first: an illegal value falls back to the default
         // and can never carry an injected top-level key into the config.
@@ -65,9 +73,15 @@ object ConfigFactory {
         // keys are inserted above the first line it would sit in the
         // middle of the document, so drop it up front.
         var out = profileYaml.removePrefix("\uFEFF")
-        // #19 (option 1): strip the subscription's own secrets.
+        // #19: strip the subscription's own secrets, then (#107)
+        // write this start's own secret in their place. The strip
+        // runs first and overrideTopLevel removes every remaining
+        // occurrence, so exactly one secret line — ours — survives.
         out = removeTopLevel(out, "secret")
         out = removeTopLevel(out, "external-controller-secret")
+        if (controllerSecret.isNotEmpty()) {
+            out = overrideTopLevel(out, "secret", controllerSecret)
+        }
         out = overrideTopLevel(out, "mixed-port", safeMixedPort.toString())
         out = overrideTopLevel(out, "external-controller", "127.0.0.1:$controllerPort")
         out = overrideTopLevel(out, "allow-lan", "false")
