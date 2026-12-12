@@ -12,10 +12,10 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/liyuzhou79-star/TuxunDL/releases/tag/v1.7.4"><img src="https://img.shields.io/badge/Android-1.7.4-3DDC84" alt="Android 1.6.3"></a>
-  <a href="https://github.com/liyuzhou79-star/TuxunDL/releases/tag/win-v1.6.11"><img src="https://img.shields.io/badge/Windows-1.6.11-0078D6" alt="Windows 1.6.11"></a>
-  <a href="https://github.com/liyuzhou79-star/TuxunDL/releases/tag/linux-v1.1.1"><img src="https://img.shields.io/badge/Linux-1.1.1-FCC624" alt="Linux 1.1.1"></a>
-  <a href="https://github.com/liyuzhou79-star/TuxunDL/releases/tag/mac-v1.0.1"><img src="https://img.shields.io/badge/macOS-1.0.1-555555" alt="Mac 1.0.1"></a>
+  <a href="https://github.com/liyuzhou79-star/TuxunDL/releases/tag/v1.7.31"><img src="https://img.shields.io/badge/Android-1.7.31-3DDC84" alt="Android 1.7.31"></a>
+  <a href="https://github.com/liyuzhou79-star/TuxunDL/releases/tag/win-v1.6.23"><img src="https://img.shields.io/badge/Windows-1.6.23-0078D6" alt="Windows 1.6.23"></a>
+  <a href="https://github.com/liyuzhou79-star/TuxunDL/releases/tag/linux-v1.1.2"><img src="https://img.shields.io/badge/Linux-1.1.2-FCC624" alt="Linux 1.1.2"></a>
+  <a href="https://github.com/liyuzhou79-star/TuxunDL/releases/tag/mac-v1.0.2"><img src="https://img.shields.io/badge/macOS-1.0.2-555555" alt="Mac 1.0.2"></a>
   <a href="https://github.com/liyuzhou79-star/TuxunDL/releases"><img src="https://img.shields.io/github/downloads/liyuzhou79-star/TuxunDL/total" alt="Downloads"></a>
   <a href="https://github.com/liyuzhou79-star/TuxunDL/actions/workflows/build-debug.yaml"><img src="https://img.shields.io/github/actions/workflow/status/liyuzhou79-star/TuxunDL/build-debug.yaml?branch=main&label=build" alt="Build status"></a>
   <img src="https://img.shields.io/badge/Android-5.0%2B-3DDC84" alt="Android 5.0+">
@@ -49,7 +49,7 @@ TuxunDL 是一个完全开源（GPL-3.0）的代理客户端，核心采用 [mih
 - **一个仓库，四个平台**：**Android、Windows、Linux、Mac** 四个版本在同一个仓库里同步开发、每次发布四个平台的安装包一起到位，另外还有一个 Android TV 测试版。换设备不用换习惯，数据和订阅都能带走。
 - **自定义拉满**：主题色、首页排版、卡片开关、节点收藏与排序、规则编辑、DNS 覆写、分应用代理——能开放的全都开放，就是要让你把客户端调成自己最顺手的样子。
 
-功能上也不含糊：实时流量监控与长期统计、定时开关与夜间模式、应用锁与隐私保护、自动备份、订阅到期提醒，各平台该有的都有。所有安装包都由 GitHub Actions 公开构建，代码全开源——用得放心，改得自由。
+功能上也不含糊：实时流量监控与长期统计、订阅流量走势、定时开关与夜间模式、整套隐私保护（DNS 防泄漏、断网保护、备份加密、应用锁……）、自动备份、订阅到期提醒，各平台该有的都有。所有安装包都由 GitHub Actions 公开构建，代码全开源——用得放心，改得自由。
 
 Android 版界面以 Kotlin + Jetpack Compose + Material 3 打造，吉祥物是天线连着节点的小机器人；桌面版（Windows / Linux / Mac）是全新编写的程序（代码在 `desktop/` 目录，全部原创），吉祥物换成窗户造型，内核同样是 mihomo，安装包已内置核心，装完即用。
 
@@ -69,18 +69,20 @@ Android 版界面以 Kotlin + Jetpack Compose + Material 3 打造，吉祥物是
 
 **各平台当前最新版本（直达发布页）：**
 
-- Android：[1.7.4](https://github.com/liyuzhou79-star/TuxunDL/releases/tag/v1.7.4)
-- Windows：[1.6.11](https://github.com/liyuzhou79-star/TuxunDL/releases/tag/win-v1.6.11)
-- Linux：[1.1.1](https://github.com/liyuzhou79-star/TuxunDL/releases/tag/linux-v1.1.1)
-- Mac：[1.0.1](https://github.com/liyuzhou79-star/TuxunDL/releases/tag/mac-v1.0.1)
+- Android：[1.7.31](https://github.com/liyuzhou79-star/TuxunDL/releases/tag/v1.7.31)
+- Windows：[1.6.23](https://github.com/liyuzhou79-star/TuxunDL/releases/tag/win-v1.6.23)
+- Linux：[1.1.2](https://github.com/liyuzhou79-star/TuxunDL/releases/tag/linux-v1.1.2)
+- Mac：[1.0.2](https://github.com/liyuzhou79-star/TuxunDL/releases/tag/mac-v1.0.2)
 - Android TV：[0.1.0 Beta](https://github.com/liyuzhou79-star/TuxunDL/releases/tag/tv-v0.1.0-beta)（预发布）
 
 ### Android
 
 | 版本 | 文件 | 包名 | 适合 |
 | --- | --- | --- | --- |
-| 标准版 | `tuxundl-<版本>-arm64.apk` | `com.tuxundl.android` | 64 位新机型（最低 Android 5.0） |
-| 老机型版 | `tuxundl-<版本>-legacy-armeabi-v7a.apk` | `com.tuxundl.android.legacy` | 32 位旧机型，可与标准版共存安装 |
+| 标准版 | `tuxundl-<版本>-free-arm64-v8a.apk` | `com.tuxundl.android` | 64 位新机型（最低 Android 5.0），绝大多数手机选这个 |
+| 老机型版 | `tuxundl-<版本>-free-armeabi-v7a.apk` | `com.tuxundl.android` | 32 位旧机型 |
+
+两个包功能完全相同、包名相同，只是处理器架构不同，按你的手机选一个装即可。
 
 App 内置检查更新（设置页手动检查，或有新版时打开 App 全屏提醒），会按你的版本自动挑选对应的安装包。所有版本都用同一把固定签名钥匙签署，可直接覆盖安装。
 
@@ -99,7 +101,7 @@ App 内置检查更新（设置页手动检查，或有新版时打开 App 全�
 
 | 文件 | 适合 |
 | --- | --- |
-| `TuxunDL-<版本>.deb` | Debian / Ubuntu 系，64 位（deb 安装包，装到 `/opt/com.tuxundl.linux`） |
+| `com.tuxundl.linux_<版本>-1_amd64.deb` | Debian / Ubuntu 系，64 位（deb 安装包，装到 `/opt/com.tuxundl.linux`） |
 | `TuxunDL-<版本>.AppImage` | 各主流发行版，64 位（免安装，下载后加可执行权限直接运行） |
 
 与 Windows 版同一套桌面代码（版本号独立，从 1.0.0 起），程序内置 mihomo 核心。系统代理自动设置支持 GNOME 桌面（其他桌面请手动填 127.0.0.1:7890）；TUN 模式通过 pkexec 只把核心以 root 启动，程序本身不提权。Linux 版内置检查更新，只认 `linux-v` 开头的 Linux 发布。
@@ -120,7 +122,8 @@ App 内置检查更新（设置页手动检查，或有新版时打开 App 全�
 - 订阅链接 / 配置文件导入，相册扫码加订阅
 - 节点搜索、收藏置顶、延迟排序（未测沉底）
 - 测速体验：全部测速时每个节点显示「测速中…」，超时红字标示，点延迟数字可单独重测
-- 分流模式：规则 / 全局 / 直连一键切换
+- 分流模式：规则 / 全局 / 直连一键切换；规则模式内置国内直连数据（域名 + IP 规则集随包附带、不用联网下载），国内应用和网站自动直连，不用再担心订阅规则没下下来把国内流量送去海外
+- 订阅更新可走代理拉取：连着的时候更新订阅走当前节点，未连接时会先问你，绝不偷偷直连
 - 分应用代理：搜索 + 只看第三方应用
 
 #### 流量统计
@@ -128,6 +131,7 @@ App 内置检查更新（设置页手动检查，或有新版时打开 App 全�
 - 进阶模式（点统计卡开启）：近 24 小时每小时流量、连接时长、连接质量评级（平均延迟 / 抖动 / 失败率 / 卡顿次数）
 - 每日与每周统计、本次连接收藏（把这次连接的节点、时长、流量、质量存成纪录卡）
 - 订阅流量与到期提醒（用量 80% 警示、到期前 3 天提醒）
+- 订阅流量走势：订阅卡片左上角点折线图标，打开专属走势页——上行、下行双线随日期变化，图表可拖动平移、双指缩放，点任意一天看当天的上下行数值；从装上带此功能的版本起开始记录
 
 #### 个性化
 - 吉祥物小机器人 + 连点彩蛋（累计流量 / 连接时长 / 使用天数）
@@ -136,11 +140,20 @@ App 内置检查更新（设置页手动检查，或有新版时打开 App 全�
 - 首页长按拖拽排版：砖块与卡片位置自己排
 - 自定义主题色：16 个精选色 + HSL 三滑杆任意调色；深色模式；首页卡片开关
 
+#### 隐私保护
+- 「更多隐私」页集中管理，常用项在设置页直显：隐藏图标（恢复码可自己定，拨号输码弹通知恢复）、从最近任务隐藏、应用锁与指纹解锁（可设超时）、防截屏录屏、通知隐藏细节
+- DNS 防泄漏：查询走加密 DNS，不让运营商和局域网看光你查了什么；订阅更新走代理同理
+- 断网保护：核心意外挂掉时直接断网不裸奔，手动断开绝不误触发；恢复或断开都在通知和首页横幅上一键完成
+- 备份加密：导出的备份可设密码加密，导入时输密码还原；旧的明文备份照常导入
+- 清痕迹：一键清记录（日志 / 崩溃 / 流量 / 收藏等分类勾选）、日志自动清理、复制内容 60 秒自动清剪贴板、不记流量历史
+- IPv6 开关在设置页直显，不用翻子菜单
+- 所有数据只存在你手机本地：项目完全开源，不收集任何信息，诊断与崩溃记录也不会上传到任何服务器
+
 #### 进阶玩法
 - 可视化分流规则编辑器（不用改订阅文件）
 - 自定义 DNS 覆写（Nameserver / Fallback，可完整还原）
 - 桌面小组件：一键启停、看当前节点与速率
-- 设置备份还原：配置文件、规则、DNS、收藏、外观一键导出 / 还原
+- 设置备份还原：配置文件、规则、DNS、收藏、外观、隐私设置一键导出 / 还原，导入前先预览再确认
 - 日志搜索与等级筛选
 
 ### Windows 版

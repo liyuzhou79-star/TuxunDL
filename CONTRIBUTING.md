@@ -22,7 +22,7 @@
    - 不改 `core/` 與 `service/clash/` 的核心邏輯
    - 不改 Binder 介面簽名（`IClashManager` / `IProfileManager`）
    - UI 狀態從既有 `queryTunnelState()` / `queryTrafficTotal()` 等介面讀取
-3. 新增文案請同時補上 `values`、`values-zh-rTW`、`values-zh` 三份字串；英文文案裡的撇號記得轉義（`\'`）
+3. 新增文案请同时补上全部语言的字符串（`values`、`values-zh`、`values-zh-rTW`、`values-ja-rJP`、`values-ko-rKR`、`values-ru`、`values-vi`）；英文文案里的撇号记得转义（`\'`）
 4. 版本號在根目錄 `build.gradle.kts`，由維護者統一調整，PR 裡請不要改
 5. 提交前請確認 GitHub Actions 的 Build Debug 能通過
 

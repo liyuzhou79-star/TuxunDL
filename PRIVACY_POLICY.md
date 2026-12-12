@@ -1,50 +1,49 @@
-## Privacy Policy
+# 隐私政策 / Privacy Policy
 
-The Clash for Android is built as an Open Source software. This app is provided by personal at no cost and is intended for use as is.
+TuxunDL 是一个完全开源（GPL-3.0）的代理客户端。这份政策用大白话说清一件事：**我们不收集你的任何信息。**
 
-This page is used to inform visitors regarding our policies with the collection, use, and disclosure of Personal Information if anyone decided to use our app.
+## 我们不收集什么
 
-If you choose to use our app, then you agree to the collection and use of information in relation to this policy. The Personal Information that we collect is used for providing and improving the app. We will not use or share your information with anyone except as described in this Privacy Policy.
+- 不收集个人信息：没有账号系统，不需要注册，不问你是谁。
+- 不做追踪：没有统计 SDK、没有广告 SDK、没有行为分析。诊断记录和崩溃记录也不会被拿去追踪——它们只存在你自己的设备上，你不主动导出，谁也看不到。
+- 不上传：你的订阅链接、节点配置、流量统计、设置和日志都只保存在你设备本地，不会通过任何途径上传到我们的任何服务器——我们也没有服务器在收集这些，更没有权利调取。
 
-The terms used in this Privacy Policy have the same meanings as in our Terms and Conditions, which is accessible at Clash for Android unless otherwise defined in this Privacy Policy.
+## 数据存在哪里
 
-**Information Collection and Use**
+所有数据都存在你设备本地的应用私有目录里：订阅与配置、流量统计、设置、备份、日志。你可以随时在 App 里一键清除记录，或者卸载 App 全部删除。
 
-For a better experience, while using our app, we may require you to provide us with certain personally identifiable information. The information that we request will be retained by us and used as described in this privacy policy.
+App 唯一的联网行为，是你自己发起的那些：拉取你填的订阅、连接你选的节点、检查更新（向 GitHub 查询新版本）。这些请求直接发给对应的服务商或 GitHub，不经过我们的任何中转。
 
-The app does use third party services that may collect information used to identify you.
+## 开源可查
 
-Link to privacy policy of third party service providers used by the app
+项目代码全部开源，上面说的每一句都可以在仓库里逐行核对：<https://github.com/liyuzhou79-star/TuxunDL>
 
-*   [Google Play Services](https://www.google.com/policies/privacy/)
-*   [AppCenter](https://docs.microsoft.com/en-us/appcenter/gdpr/)
+## 联系我们
 
-**Log Data**
+有疑问请到仓库提 issue：<https://github.com/liyuzhou79-star/TuxunDL/issues>
 
-We want to inform you that whenever you use our app, in a case of an error in the app we collect data and information (through third party products) on your phone called Log Data. This Log Data may include information such as your device Internet Protocol (“IP”) address, device name, operating system version, the configuration of the app when utilizing our App, the time and date of your use of the app, and other statistics.
+---
 
-**Cookies**
+## Privacy Policy (English)
 
-Cookies are files with a small amount of data that are commonly used as anonymous unique identifiers. These are sent to your browser from the websites that you visit and are stored on your device's internal memory.
+TuxunDL is a fully open-source (GPL-3.0) proxy client. This policy says one thing in plain words: **we do not collect any of your information.**
 
-This app does not use these “cookies” explicitly. However, the app may use third party code and libraries that use “cookies” to collect information and improve their services. You have the option to either accept or refuse these cookies and know when a cookie is being sent to your device. If you choose to refuse our cookies, you may not be able to use some portions of this app.
+### What we do not collect
 
-**Security**
+- No personal information: there is no account system, no sign-up, and we never ask who you are.
+- No tracking: no analytics SDKs, no ad SDKs, no behavior profiling. Diagnostic and crash records are never used for tracking either — they stay on your own device, and nobody sees them unless you export them yourself.
+- No uploads: your subscription links, node configurations, traffic statistics, settings, and logs live only on your device. They are never uploaded to any server of ours through any channel — we run no server collecting them, and we have no right or means to retrieve them.
 
-We value your trust in providing us your Personal Information, thus we are striving to use commercially acceptable means of protecting it. But remember that no method of transmission over the internet, or method of electronic storage is 100% secure and reliable, and we cannot guarantee its absolute security.
+### Where your data lives
 
-**Links to Other Sites**
+Everything is stored locally in the app's private directory on your device: subscriptions and configurations, traffic statistics, settings, backups, and logs. You can clear records in the app at any time, or uninstall the app to delete everything.
 
-This app may contain links to other sites. If you click on a third-party link, you will be directed to that site. Note that these external sites are not operated by us. Therefore, we strongly advise you to review the Privacy Policy of these websites. We have no control over and assume no responsibility for the content, privacy policies, or practices of any third-party sites or services.
+The app's only network activity is what you initiate: fetching the subscription you entered, connecting to the node you picked, and checking for updates (querying GitHub for a new version). These requests go directly to the respective provider or GitHub, never through any relay of ours.
 
-**Children’s Privacy**
+### Open source, verifiable
 
-These Services do not address anyone under the age of 13\. We do not knowingly collect personally identifiable information from children under 13\. In the case we discover that a child under 13 has provided us with personal information, we immediately delete this from our servers. If you are a parent or guardian and you are aware that your child has provided us with personal information, please contact us so that we will be able to do necessary actions.
+The entire codebase is open source, and every claim above can be checked line by line in the repository: <https://github.com/liyuzhou79-star/TuxunDL>
 
-**Changes to This Privacy Policy**
+### Contact
 
-We may update our Privacy Policy from time to time. Thus, you are advised to review this page periodically for any changes. We will notify you of any changes by posting the new Privacy Policy on this page. These changes are effective immediately after they are posted on this page.
-
-**Contact Us**
-
-If you have any questions or suggestions about our Privacy Policy, do not hesitate to contact us.
+Questions are welcome as issues in the repository: <https://github.com/liyuzhou79-star/TuxunDL/issues>

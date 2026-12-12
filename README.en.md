@@ -12,10 +12,10 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/liyuzhou79-star/TuxunDL/releases/tag/v1.7.4"><img src="https://img.shields.io/badge/Android-1.7.4-3DDC84" alt="Android 1.6.3"></a>
-  <a href="https://github.com/liyuzhou79-star/TuxunDL/releases/tag/win-v1.6.11"><img src="https://img.shields.io/badge/Windows-1.6.11-0078D6" alt="Windows 1.6.11"></a>
-  <a href="https://github.com/liyuzhou79-star/TuxunDL/releases/tag/linux-v1.1.1"><img src="https://img.shields.io/badge/Linux-1.1.1-FCC624" alt="Linux 1.1.1"></a>
-  <a href="https://github.com/liyuzhou79-star/TuxunDL/releases/tag/mac-v1.0.1"><img src="https://img.shields.io/badge/macOS-1.0.1-555555" alt="Mac 1.0.1"></a>
+  <a href="https://github.com/liyuzhou79-star/TuxunDL/releases/tag/v1.7.31"><img src="https://img.shields.io/badge/Android-1.7.31-3DDC84" alt="Android 1.7.31"></a>
+  <a href="https://github.com/liyuzhou79-star/TuxunDL/releases/tag/win-v1.6.23"><img src="https://img.shields.io/badge/Windows-1.6.23-0078D6" alt="Windows 1.6.23"></a>
+  <a href="https://github.com/liyuzhou79-star/TuxunDL/releases/tag/linux-v1.1.2"><img src="https://img.shields.io/badge/Linux-1.1.2-FCC624" alt="Linux 1.1.2"></a>
+  <a href="https://github.com/liyuzhou79-star/TuxunDL/releases/tag/mac-v1.0.2"><img src="https://img.shields.io/badge/macOS-1.0.2-555555" alt="Mac 1.0.2"></a>
   <a href="https://github.com/liyuzhou79-star/TuxunDL/releases"><img src="https://img.shields.io/github/downloads/liyuzhou79-star/TuxunDL/total" alt="Downloads"></a>
   <a href="https://github.com/liyuzhou79-star/TuxunDL/actions/workflows/build-debug.yaml"><img src="https://img.shields.io/github/actions/workflow/status/liyuzhou79-star/TuxunDL/build-debug.yaml?branch=main&label=build" alt="Build status"></a>
   <img src="https://img.shields.io/badge/Android-5.0%2B-3DDC84" alt="Android 5.0+">
@@ -69,18 +69,20 @@ Go to [Releases](https://github.com/liyuzhou79-star/TuxunDL/releases) and open t
 
 **Latest version of each platform (direct links to the release pages):**
 
-- Android: [1.7.4](https://github.com/liyuzhou79-star/TuxunDL/releases/tag/v1.7.4)
-- Windows: [1.6.11](https://github.com/liyuzhou79-star/TuxunDL/releases/tag/win-v1.6.11)
-- Linux: [1.1.1](https://github.com/liyuzhou79-star/TuxunDL/releases/tag/linux-v1.1.1)
-- Mac: [1.0.1](https://github.com/liyuzhou79-star/TuxunDL/releases/tag/mac-v1.0.1)
+- Android: [1.7.31](https://github.com/liyuzhou79-star/TuxunDL/releases/tag/v1.7.31)
+- Windows: [1.6.23](https://github.com/liyuzhou79-star/TuxunDL/releases/tag/win-v1.6.23)
+- Linux: [1.1.2](https://github.com/liyuzhou79-star/TuxunDL/releases/tag/linux-v1.1.2)
+- Mac: [1.0.2](https://github.com/liyuzhou79-star/TuxunDL/releases/tag/mac-v1.0.2)
 - Android TV: [0.1.0 Beta](https://github.com/liyuzhou79-star/TuxunDL/releases/tag/tv-v0.1.0-beta) (prerelease)
 
 ### Android
 
 | Edition | File | Package name | For |
 | --- | --- | --- | --- |
-| Standard | `tuxundl-<version>-arm64.apk` | `com.tuxundl.android` | 64-bit devices (Android 5.0+) |
-| Legacy | `tuxundl-<version>-legacy-armeabi-v7a.apk` | `com.tuxundl.android.legacy` | 32-bit older devices; can be installed alongside the standard edition |
+| Standard | `tuxundl-<version>-free-arm64-v8a.apk` | `com.tuxundl.android` | 64-bit devices (Android 5.0+); the right pick for almost every phone |
+| Legacy | `tuxundl-<version>-free-armeabi-v7a.apk` | `com.tuxundl.android` | 32-bit older devices |
+
+Both packages are feature-identical with the same package name; they differ only in CPU architecture. Install the one that matches your phone.
 
 The app has a built-in update check (manual check in Settings, or a full-screen prompt when a new version is available) and picks the right installer for your edition automatically. All versions are signed with the same fixed signing key, so upgrades install directly over the old version.
 
@@ -120,7 +122,8 @@ Shares the same desktop codebase as the Windows / Linux editions (independent ve
 - Import subscriptions by link / config file, or by scanning a QR code from the photo album
 - Node search, favorites pinned on top, latency sorting (untested nodes sink to the bottom)
 - Speed tests: every node shows "testing…" during a full test, timeouts are marked in red, and tapping a latency value re-tests that node alone
-- Routing modes: Rule / Global / Direct, one tap to switch
+- Routing modes: Rule / Global / Direct, one tap to switch; Rule mode ships with built-in mainland-China direct-routing data (domain + IP rule sets bundled in the app, no download needed), so domestic apps and sites go direct automatically
+- Subscription updates can be fetched through the proxy: while connected they use the current node, while disconnected the app asks first — never silently direct
 - Per-app proxy: search + third-party apps filter
 
 #### Traffic statistics
@@ -128,6 +131,7 @@ Shares the same desktop codebase as the Windows / Linux editions (independent ve
 - Advanced mode (tap the stats card): hourly traffic for the last 24 hours, connection duration, connection quality rating (average latency / jitter / failure rate / stutter count)
 - Daily and weekly statistics, and connection bookmarks (save a connection's node, duration, traffic and quality as a record card)
 - Subscription traffic and expiry reminders (warning at 80% usage, reminder 3 days before expiry)
+- Subscription traffic trend: tap the line-chart icon on a subscription card for its own trend page — upload and download lines over time, drag to pan, pinch to zoom, tap any day for that day's numbers; recording starts from the first version with this feature
 
 #### Personalization
 - Robot mascot with tap Easter eggs (total traffic / connection time / days used)
@@ -136,11 +140,20 @@ Shares the same desktop codebase as the Windows / Linux editions (independent ve
 - Long-press drag to rearrange the home screen: tiles and cards go where you want them
 - Custom theme colors: 16 curated colors + HSL sliders for any color; dark mode; home card toggles
 
+#### Privacy
+- A dedicated "More privacy" page, with the everyday items right on the settings screen: hide the app icon (recovery code is yours to set; dial it to get a notification and the icon back), hide from recents, app lock with fingerprint and timeout, screenshot/recording blocking, hidden notification details
+- DNS leak protection: queries go over encrypted DNS; subscription updates through the proxy, likewise
+- Kill switch: if the core dies unexpectedly, traffic stops instead of leaking; manual disconnect never triggers it; recover or disconnect from the notification or the home banner
+- Encrypted backups: export with a password, restore by entering it; old plain backups still import
+- Trace clearing: one-tap record clearing by category, automatic log cleanup, clipboard auto-clear after 60 seconds, and a "don't record traffic history" switch
+- The IPv6 switch sits right on the settings screen, no submenu digging
+- Everything stays on your phone: fully open source, no information collected, and diagnostic or crash records are never uploaded to any server
+
 #### Advanced
 - Visual routing-rule editor (no need to edit subscription files)
 - Custom DNS overrides (Nameserver / Fallback, fully revertible)
 - Home-screen widget: one-tap start/stop, current node and live speed
-- Settings backup & restore: profiles, rules, DNS, favorites and appearance, export / restore in one tap
+- Settings backup & restore: profiles, rules, DNS, favorites, appearance and privacy settings, export / restore in one tap with a preview before importing
 - Log search and level filtering
 
 ### Windows edition
