@@ -9,11 +9,12 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import java.io.IOException
@@ -75,6 +76,21 @@ class MihomoApi(private val base: String = "http://127.0.0.1:9090") {
         .build()
 
     private val json = Json { ignoreUnknownKeys = true }
+
+    // #52: dirty-data-safe accessors. The jsonObject / jsonArray /
+    // jsonPrimitive extension getters throw on a type mismatch (a
+    // field arriving as null, an object where a string belongs),
+    // which used to fail a whole page refresh over one bad entry.
+    // These return null instead; callers skip or default the entry.
+    private fun JsonElement?.asObject(): JsonObject? = this as? JsonObject
+
+    private fun JsonElement?.asArray(): JsonArray? = this as? JsonArray
+
+    private fun JsonElement?.asString(): String? =
+        (this as? JsonPrimitive)?.contentOrNull
+
+    private fun JsonElement?.asLong(): Long? =
+        (this as? JsonPrimitive)?.longOrNull
 
     private fun recordError(kind: ErrorKind, message: String) {
         lastErrorKind = kind
@@ -182,8 +198,8 @@ class MihomoApi(private val base: String = "http://127.0.0.1:9090") {
     private suspend fun versionProbe(timeoutMs: Long, retries: Int): String? =
         get("/version", timeoutMs, retries)?.let { body ->
             runCatching {
-                json.parseToJsonElement(body)
-                    .jsonObject["version"]?.jsonPrimitive?.content
+                json.parseToJsonElement(body).asObject()
+                    ?.get("version").asString()
             }.getOrElse {
                 recordError(ErrorKind.PARSE, "GET /version body did not parse")
                 null
@@ -227,12 +243,19 @@ class MihomoApi(private val base: String = "http://127.0.0.1:9090") {
      * All proxy entries by name. Group entries carry an `all` list of
      * member names and a `now` field with the current selection.
      */
-    suspend fun proxies(): Map<String, kotlinx.serialization.json.JsonObject> =
+    suspend fun proxies(): Map<String, JsonObject> =
         get("/proxies")?.let { body ->
             runCatching {
-                json.parseToJsonElement(body)
-                    .jsonObject["proxies"]?.jsonObject
-                    ?.mapValues { it.value.jsonObject }
+                // #52: entries that are not objects are dropped,
+                // not fatal; a missing/non-object "proxies" field
+                // is a parse failure, recorded so the UI can show
+                // its core-error state (#51) instead of "no nodes".
+                val proxiesObj = json.parseToJsonElement(body)
+                    .asObject()?.get("proxies").asObject()
+                    ?: error("no proxies object")
+                proxiesObj.mapNotNull { (name, value) ->
+                    value.asObject()?.let { name to it }
+                }.toMap()
             }.getOrElse {
                 recordError(ErrorKind.PARSE, "GET /proxies body did not parse")
                 null
@@ -240,12 +263,16 @@ class MihomoApi(private val base: String = "http://127.0.0.1:9090") {
         } ?: emptyMap()
 
     /** The core's effective rule list, in evaluation order. */
-    suspend fun rules(): List<kotlinx.serialization.json.JsonObject> =
+    suspend fun rules(): List<JsonObject> =
         get("/rules")?.let { body ->
             runCatching {
-                json.parseToJsonElement(body)
-                    .jsonObject["rules"]?.jsonArray
-                    ?.map { it.jsonObject }
+                // #52: same contract as proxies() — dirty entries
+                // dropped, missing/non-array "rules" is a recorded
+                // parse failure (#51).
+                val rulesArray = json.parseToJsonElement(body)
+                    .asObject()?.get("rules").asArray()
+                    ?: error("no rules array")
+                rulesArray.mapNotNull { it.asObject() }
             }.getOrElse {
                 recordError(ErrorKind.PARSE, "GET /rules body did not parse")
                 null
@@ -255,12 +282,12 @@ class MihomoApi(private val base: String = "http://127.0.0.1:9090") {
     /** The node traffic currently exits through, for the home page. */
     suspend fun currentNode(): String? {
         val all = proxies()
-        all["GLOBAL"]?.get("now")?.jsonPrimitive?.contentOrNull
+        all["GLOBAL"]?.get("now").asString()
             ?.takeIf { it.isNotBlank() }
             ?.let { return it }
         return all.values.firstOrNull {
-            it["type"]?.jsonPrimitive?.content == "Selector"
-        }?.get("now")?.jsonPrimitive?.contentOrNull
+            it["type"].asString() == "Selector"
+        }?.get("now").asString()
     }
 
     /** Switch the selected node of a proxy group. Never retried. */
@@ -339,8 +366,11 @@ class MihomoApi(private val base: String = "http://127.0.0.1:9090") {
             return emptyMap()
         }
         return runCatching {
-            json.parseToJsonElement(body).jsonObject
-                .mapValues { it.value.jsonPrimitive.longOrNull }
+            val obj = json.parseToJsonElement(body).asObject()
+                ?: error("group delay body is not an object")
+            // A non-numeric value reads as a failed test for that
+            // node instead of failing the whole group (#52).
+            obj.mapValues { it.value.asLong() }
         }.getOrElse {
             recordError(
                 ErrorKind.PARSE,
@@ -367,8 +397,8 @@ class MihomoApi(private val base: String = "http://127.0.0.1:9090") {
             retries = 0,
         )?.let { body ->
             runCatching {
-                json.parseToJsonElement(body)
-                    .jsonObject["delay"]?.jsonPrimitive?.longOrNull
+                json.parseToJsonElement(body).asObject()
+                    ?.get("delay").asLong()
             }.getOrElse {
                 recordError(
                     ErrorKind.PARSE,
@@ -443,38 +473,40 @@ class MihomoApi(private val base: String = "http://127.0.0.1:9090") {
     suspend fun connections(): List<ConnectionInfo> =
         connectionsBody()?.let { body ->
             runCatching {
-                json.parseToJsonElement(body).jsonObject["connections"]
-                    ?.jsonArray
-                    ?.map { item ->
-                        val conn = item.jsonObject
-                        val meta = conn["metadata"]?.jsonObject
-                        val host = meta?.get("host")?.jsonPrimitive?.contentOrNull
-                            .orEmpty()
-                        val ip = meta?.get("destinationIP")?.jsonPrimitive
-                            ?.contentOrNull.orEmpty()
-                        val port = meta?.get("destinationPort")?.jsonPrimitive
-                            ?.contentOrNull.orEmpty()
-                        val shown = host.ifBlank { ip }
-                        ConnectionInfo(
-                            id = conn["id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                            target = if (port.isBlank()) shown else "$shown:$port",
-                            network = meta?.get("network")?.jsonPrimitive
-                                ?.contentOrNull.orEmpty(),
-                            node = conn["chains"]?.jsonArray?.firstOrNull()
-                                ?.jsonPrimitive?.contentOrNull.orEmpty(),
-                            download = conn["download"]?.jsonPrimitive
-                                ?.longOrNull ?: 0L,
-                            upload = conn["upload"]?.jsonPrimitive
-                                ?.longOrNull ?: 0L,
-                            startedAt = conn["start"]?.jsonPrimitive
-                                ?.contentOrNull.orEmpty(),
-                            rule = conn["rule"]?.jsonPrimitive
-                                ?.contentOrNull.orEmpty(),
-                            process = meta?.get("process")?.jsonPrimitive
-                                ?.contentOrNull.orEmpty(),
-                        )
-                    }
-                    ?.reversed()
+                // #52: a missing/null "connections" field is the
+                // core's way of saying "none open", not an error;
+                // dirty entries are dropped, dirty fields default.
+                val items = json.parseToJsonElement(body).asObject()
+                    ?.get("connections").asArray()
+                    ?: return@runCatching emptyList<ConnectionInfo>()
+                items.mapNotNull { item ->
+                    val conn = item.asObject() ?: return@mapNotNull null
+                    val meta = conn["metadata"].asObject()
+                    val host = meta?.get("host").asString().orEmpty()
+                    val ip = meta?.get("destinationIP").asString()
+                        .orEmpty()
+                    val port = meta?.get("destinationPort").asString()
+                        .orEmpty()
+                    val shown = host.ifBlank { ip }
+                    ConnectionInfo(
+                        id = conn["id"].asString().orEmpty(),
+                        target = if (port.isBlank()) {
+                            shown
+                        } else {
+                            "$shown:$port"
+                        },
+                        network = meta?.get("network").asString()
+                            .orEmpty(),
+                        node = conn["chains"].asArray()?.firstOrNull()
+                            .asString().orEmpty(),
+                        download = conn["download"].asLong() ?: 0L,
+                        upload = conn["upload"].asLong() ?: 0L,
+                        startedAt = conn["start"].asString().orEmpty(),
+                        rule = conn["rule"].asString().orEmpty(),
+                        process = meta?.get("process").asString()
+                            .orEmpty(),
+                    )
+                }.reversed()
             }.getOrElse {
                 recordError(
                     ErrorKind.PARSE,
@@ -526,9 +558,10 @@ class MihomoApi(private val base: String = "http://127.0.0.1:9090") {
     suspend fun totals(): Pair<Long, Long>? =
         connectionsBody()?.let { body ->
             runCatching {
-                val root = json.parseToJsonElement(body).jsonObject
-                val down = root["downloadTotal"]?.jsonPrimitive?.longOrNull ?: 0L
-                val up = root["uploadTotal"]?.jsonPrimitive?.longOrNull ?: 0L
+                val root = json.parseToJsonElement(body).asObject()
+                    ?: error("connections body is not an object")
+                val down = root["downloadTotal"].asLong() ?: 0L
+                val up = root["uploadTotal"].asLong() ?: 0L
                 down to up
             }.getOrElse {
                 recordError(

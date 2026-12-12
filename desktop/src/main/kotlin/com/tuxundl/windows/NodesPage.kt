@@ -32,9 +32,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
 // Palette duplicated from Main.kt for now; the pages consolidate into
 // a shared theme file as they grow.
@@ -57,6 +61,17 @@ private data class ProxyGroup(
 
 private val GROUP_TYPES = setOf("Selector", "Fallback", "URLTest", "LoadBalance")
 
+/**
+ * One delay-test result with when it was measured (#48). Entries
+ * older than [DELAY_TTL_MS] count as untested again, so a same-named
+ * node from another subscription never shows a stale number.
+ * Expiry is judged when the page recomposes (refresh, clicks), not
+ * by a timer.
+ */
+private data class DelayEntry(val valueMs: Long?, val atMs: Long)
+
+private const val DELAY_TTL_MS = 10 * 60 * 1000L
+
 /** Collapse-state key for the starred-nodes section (not a real group). */
 private const val FAVORITES_SECTION = "\u0000favorites"
 
@@ -71,12 +86,28 @@ internal fun NodesPage(
 ) {
     val scope = rememberCoroutineScope()
     var groups by remember { mutableStateOf<List<ProxyGroup>>(emptyList()) }
-    var delays by remember { mutableStateOf<Map<String, Long?>>(emptyMap()) }
+    var delays by remember { mutableStateOf<Map<String, DelayEntry>>(emptyMap()) }
     var loaded by remember { mutableStateOf(false) }
+    // #51: last refresh came back empty because the core did not
+    // answer (api.lastError set), not because there are no groups.
+    var coreError by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var sortByDelay by remember { mutableStateOf(false) }
     var testingAll by remember { mutableStateOf(false) }
     var pickingFastest by remember { mutableStateOf<String?>(null) }
+    // #50: test-all and pick-fastest share one speed-test job slot,
+    // so they can never write delays concurrently.
+    var speedJob by remember { mutableStateOf<Job?>(null) }
+    // #47: per-group switch job plus the node it is switching to.
+    val switchJobs = remember { mutableMapOf<String, Job>() }
+    var switchingTargets by remember {
+        mutableStateOf<Map<String, String>>(emptyMap())
+    }
+    var switchError by remember { mutableStateOf<String?>(null) }
+    // #49: nodes with a single test in flight, and a per-node
+    // sequence so only the latest test's result is adopted.
+    var testingNodes by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val testSeq = remember { mutableMapOf<String, Int>() }
     var favorites by remember { mutableStateOf(SettingsStore.favoriteNodes()) }
     // Sections folded away on this page, by group name (plus
     // FAVORITES_SECTION for the starred list). Everything starts
@@ -108,27 +139,159 @@ internal fun NodesPage(
         SettingsStore.setFavoriteNodes(favorites)
     }
 
+    // #48: a delay counts only while it is fresh; expired entries
+    // display and sort as untested.
+    fun freshEntry(node: String): DelayEntry? = delays[node]?.takeIf {
+        System.currentTimeMillis() - it.atMs < DELAY_TTL_MS
+    }
+
+    fun freshDelay(node: String): Long? = freshEntry(node)?.valueMs
+
     fun refresh() {
         val api = CoreBridge.api ?: return
         scope.launch {
-            val all = api.proxies()
-            groups = all.entries
-                .mapNotNull { (name, obj) ->
-                    val type = obj["type"]?.jsonPrimitive?.content
-                    if (type !in GROUP_TYPES) return@mapNotNull null
-                    val members = obj["all"]?.jsonArray
-                        ?.map { it.jsonPrimitive.content }
-                        ?: return@mapNotNull null
-                    ProxyGroup(
-                        name = name,
-                        now = obj["now"]?.jsonPrimitive?.content,
-                        members = members,
-                    )
+            // #52: safe casts only (a dirty entry such as now: null
+            // or a non-string member is skipped, never thrown), and
+            // the whole parse is guarded so a failure lands in the
+            // #51 error state instead of killing the refresh.
+            val parsed = runCatching {
+                api.proxies().entries
+                    .mapNotNull { (name, obj) ->
+                        val type = (obj["type"] as? JsonPrimitive)
+                            ?.contentOrNull
+                        if (type !in GROUP_TYPES) return@mapNotNull null
+                        val members = (obj["all"] as? JsonArray)
+                            ?.mapNotNull {
+                                (it as? JsonPrimitive)?.contentOrNull
+                            }
+                            ?: return@mapNotNull null
+                        ProxyGroup(
+                            name = name,
+                            now = (obj["now"] as? JsonPrimitive)
+                                ?.contentOrNull,
+                            members = members,
+                        )
+                    }
+                    // GLOBAL first, then the rest in core order.
+                    .sortedBy { if (it.name == "GLOBAL") 0 else 1 }
+            }
+            val result = parsed.getOrNull()
+            if (result != null) {
+                groups = result
+                // #51: empty + core error means "core not
+                // answering"; empty alone is a genuinely empty
+                // config.
+                coreError = result.isEmpty() && api.lastError != null
+            } else {
+                if (parsed.exceptionOrNull() is CancellationException) {
+                    throw parsed.exceptionOrNull()!!
                 }
-                // GLOBAL first, then the rest in core order.
-                .sortedBy { if (it.name == "GLOBAL") 0 else 1 }
+                coreError = true
+            }
             loaded = true
         }
+    }
+
+    /**
+     * #47: switch [groupName] to [node]. One job per group: a new
+     * click cancels the previous switch and waits for it to settle
+     * before sending, so the last click wins even though the
+     * blocking HTTP send itself cannot be interrupted. Clicking the
+     * node already being switched to is disabled at the row; a
+     * different node stays clickable precisely so it can supersede.
+     */
+    fun selectNode(groupName: String, node: String) {
+        val api = CoreBridge.api ?: return
+        val previous = switchJobs[groupName]
+        previous?.cancel()
+        switchError = null
+        switchingTargets = switchingTargets + (groupName to node)
+        val job = scope.launch {
+            try {
+                previous?.join()
+                ensureActive()
+                if (api.selectProxy(groupName, node)) {
+                    refresh()
+                } else {
+                    switchError = "切换失败，请重试"
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } finally {
+                if (switchJobs[groupName] == coroutineContext[Job]) {
+                    switchJobs.remove(groupName)
+                    switchingTargets = switchingTargets - groupName
+                }
+            }
+        }
+        switchJobs[groupName] = job
+    }
+
+    /** #49: one delay test for [node], latest result only. */
+    fun testNode(node: String) {
+        if (testingAll || node in testingNodes) return
+        val api = CoreBridge.api ?: return
+        val seq = (testSeq[node] ?: 0) + 1
+        testSeq[node] = seq
+        testingNodes = testingNodes + node
+        scope.launch {
+            try {
+                val result = api.delay(node)
+                if (testSeq[node] == seq) {
+                    delays = delays + (
+                        node to DelayEntry(
+                            result,
+                            System.currentTimeMillis(),
+                        )
+                        )
+                    markTested()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } finally {
+                if (testSeq[node] == seq) {
+                    testingNodes = testingNodes - node
+                }
+            }
+        }
+    }
+
+    /**
+     * #50: test every group in turn under the shared [speedJob].
+     * Single tests and pick-fastest are disabled meanwhile; the
+     * cancel button cancels this job. Cancelling keeps the groups
+     * already measured but does not trigger the auto-sort — that
+     * only fires when the whole run completes. Cancellation takes
+     * effect between groups: a group call already sent to the core
+     * finishes (or times out) first, and its result is dropped.
+     */
+    fun startTestAll() {
+        if (speedJob != null) return
+        val api = CoreBridge.api ?: return
+        val snapshot = groups
+        testingAll = true
+        val job = scope.launch {
+            try {
+                // One core call per group; nodes the core does not
+                // report count as failed.
+                for (group in snapshot) {
+                    ensureActive()
+                    val result = api.groupDelay(group.name)
+                    ensureActive()
+                    val now = System.currentTimeMillis()
+                    delays = delays + group.members.associateWith {
+                        DelayEntry(result[it], now)
+                    }
+                }
+                markTested()
+            } catch (e: CancellationException) {
+                throw e
+            } finally {
+                testingAll = false
+                if (speedJob == coroutineContext[Job]) speedJob = null
+            }
+        }
+        speedJob = job
     }
 
     LaunchedEffect(Unit) { refresh() }
@@ -181,27 +344,26 @@ internal fun NodesPage(
                 )
                 Text(
                     text = if (testingAll) "测速中…" else "全部测速",
-                    color = if (testingAll) TextDim else Indigo,
+                    color = if (speedJob != null) TextDim else Indigo,
                     fontSize = 15.sp,
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
-                        .clickable(enabled = !testingAll) {
-                            val api = CoreBridge.api ?: return@clickable
-                            testingAll = true
-                            scope.launch {
-                                // One core call per group; nodes the
-                                // core does not report count as failed.
-                                for (group in groups) {
-                                    val result = api.groupDelay(group.name)
-                                    delays = delays + group.members
-                                        .associateWith { result[it] }
-                                }
-                                testingAll = false
-                                markTested()
-                            }
+                        .clickable(enabled = speedJob == null) {
+                            startTestAll()
                         }
                         .padding(horizontal = 10.dp, vertical = 6.dp),
                 )
+                if (testingAll) {
+                    Text(
+                        text = "取消",
+                        color = DelayBad,
+                        fontSize = 15.sp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { speedJob?.cancel() }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
+                }
                 Text(
                     text = "刷新",
                     color = Indigo,
@@ -255,12 +417,43 @@ internal fun NodesPage(
             Spacer(Modifier.height(8.dp))
         }
 
-        if (loaded && groups.isEmpty()) {
+        if (switchError != null) {
             Text(
-                text = "当前配置里没有可选的节点组",
-                color = TextDim,
-                fontSize = 15.sp,
+                text = switchError!!,
+                color = DelayBad,
+                fontSize = 14.sp,
             )
+            Spacer(Modifier.height(8.dp))
+        }
+
+        if (loaded && groups.isEmpty()) {
+            if (coreError) {
+                // #51: the core did not answer; do not blame the
+                // subscription config.
+                Column {
+                    Text(
+                        text = "核心无响应，请检查连接",
+                        color = DelayBad,
+                        fontSize = 15.sp,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "重试",
+                        color = Indigo,
+                        fontSize = 15.sp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { refresh() }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
+                }
+            } else {
+                Text(
+                    text = "当前配置里没有可选的节点组",
+                    color = TextDim,
+                    fontSize = 15.sp,
+                )
+            }
         }
 
         LazyColumn(verticalArrangement = Arrangement.spacedBy(18.dp)) {
@@ -280,7 +473,7 @@ internal fun NodesPage(
                 }
                 .let { list ->
                     if (sortByDelay) {
-                        list.sortedBy { delays[it] ?: Long.MAX_VALUE }
+                        list.sortedBy { freshDelay(it) ?: Long.MAX_VALUE }
                     } else {
                         list.sorted()
                     }
@@ -329,27 +522,17 @@ internal fun NodesPage(
                             NodeRow(
                                 name = node,
                                 selected = node == home.now,
-                                delayMs = delays[node],
-                                tested = delays.containsKey(node),
+                                delayMs = freshDelay(node),
+                                tested = freshEntry(node) != null,
                                 favorite = true,
+                                testing = node in testingNodes,
+                                selectEnabled =
+                                    switchingTargets[home.name] != node,
+                                testEnabled = !testingAll &&
+                                    node !in testingNodes,
                                 onToggleFavorite = { toggleFavorite(node) },
-                                onSelect = {
-                                    val api = CoreBridge.api
-                                        ?: return@NodeRow
-                                    scope.launch {
-                                        if (api.selectProxy(home.name, node)) {
-                                            refresh()
-                                        }
-                                    }
-                                },
-                                onTest = {
-                                    val api = CoreBridge.api
-                                        ?: return@NodeRow
-                                    scope.launch {
-                                        delays = delays + (node to api.delay(node))
-                                        markTested()
-                                    }
-                                },
+                                onSelect = { selectNode(home.name, node) },
+                                onTest = { testNode(node) },
                             )
                             Spacer(Modifier.height(6.dp))
                         }
@@ -368,7 +551,9 @@ internal fun NodesPage(
                     }
                     .let { list ->
                         if (sortByDelay) {
-                            list.sortedBy { member -> delays[member] ?: Long.MAX_VALUE }
+                            list.sortedBy { member ->
+                                freshDelay(member) ?: Long.MAX_VALUE
+                            }
                         } else {
                             list
                         }
@@ -393,7 +578,7 @@ internal fun NodesPage(
                             } else {
                                 "选最快"
                             },
-                            color = if (pickingFastest == null) {
+                            color = if (speedJob == null) {
                                 Indigo
                             } else {
                                 TextDim
@@ -401,33 +586,59 @@ internal fun NodesPage(
                             fontSize = 14.sp,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(8.dp))
-                                .clickable(enabled = pickingFastest == null) {
+                                // #50: disabled while the shared
+                                // speed job (test-all) runs.
+                                .clickable(enabled = speedJob == null) {
                                     val api = CoreBridge.api
                                         ?: return@clickable
                                     pickingFastest = group.name
-                                    scope.launch {
-                                        // One group test, then jump
-                                        // straight to the fastest node
-                                        // that answered; nodes the core
-                                        // does not report are skipped.
-                                        val result = api.groupDelay(group.name)
-                                        delays = delays + group.members
-                                            .associateWith { result[it] }
-                                        val best = group.members
-                                            .mapNotNull { member ->
-                                                result[member]?.let {
-                                                    member to it
+                                    val job = scope.launch {
+                                        try {
+                                            // One group test, then jump
+                                            // straight to the fastest
+                                            // node that answered; nodes
+                                            // the core does not report
+                                            // are skipped. The switch
+                                            // itself goes through the
+                                            // per-group job (#47).
+                                            val result =
+                                                api.groupDelay(group.name)
+                                            val now =
+                                                System.currentTimeMillis()
+                                            delays = delays +
+                                                group.members
+                                                    .associateWith {
+                                                        DelayEntry(
+                                                            result[it],
+                                                            now,
+                                                        )
+                                                    }
+                                            val best = group.members
+                                                .mapNotNull { member ->
+                                                    result[member]?.let {
+                                                        member to it
+                                                    }
                                                 }
+                                                .minByOrNull { it.second }
+                                            if (best != null) {
+                                                selectNode(
+                                                    group.name,
+                                                    best.first,
+                                                )
                                             }
-                                            .minByOrNull { it.second }
-                                        if (best != null &&
-                                            api.selectProxy(group.name, best.first)
-                                        ) {
-                                            refresh()
+                                            markTested()
+                                        } catch (e: CancellationException) {
+                                            throw e
+                                        } finally {
+                                            pickingFastest = null
+                                            if (speedJob ==
+                                                coroutineContext[Job]
+                                            ) {
+                                                speedJob = null
+                                            }
                                         }
-                                        pickingFastest = null
-                                        markTested()
                                     }
+                                    speedJob = job
                                 }
                                 .padding(horizontal = 10.dp, vertical = 6.dp),
                         )
@@ -460,23 +671,17 @@ internal fun NodesPage(
                         NodeRow(
                             name = node,
                             selected = node == group.now,
-                            delayMs = delays[node],
-                            tested = delays.containsKey(node),
+                            delayMs = freshDelay(node),
+                            tested = freshEntry(node) != null,
                             favorite = node in favorites,
+                            testing = node in testingNodes,
+                            selectEnabled =
+                                switchingTargets[group.name] != node,
+                            testEnabled = !testingAll &&
+                                node !in testingNodes,
                             onToggleFavorite = { toggleFavorite(node) },
-                            onSelect = {
-                                val api = CoreBridge.api ?: return@NodeRow
-                                scope.launch {
-                                    if (api.selectProxy(group.name, node)) refresh()
-                                }
-                            },
-                            onTest = {
-                                val api = CoreBridge.api ?: return@NodeRow
-                                scope.launch {
-                                    delays = delays + (node to api.delay(node))
-                                    markTested()
-                                }
-                            },
+                            onSelect = { selectNode(group.name, node) },
+                            onTest = { testNode(node) },
                         )
                         Spacer(Modifier.height(6.dp))
                     }
@@ -493,6 +698,9 @@ private fun NodeRow(
     delayMs: Long?,
     tested: Boolean,
     favorite: Boolean,
+    testing: Boolean,
+    selectEnabled: Boolean,
+    testEnabled: Boolean,
     onToggleFavorite: () -> Unit,
     onSelect: () -> Unit,
     onTest: () -> Unit,
@@ -502,7 +710,7 @@ private fun NodeRow(
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
             .background(if (selected) Indigo else PanelDark)
-            .clickable { onSelect() }
+            .clickable(enabled = selectEnabled) { onSelect() }
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -523,11 +731,14 @@ private fun NodeRow(
         )
         Text(
             text = when {
+                testing -> "测速中…"
                 !tested -> "测速"
                 delayMs == null -> "超时 · 再测"
                 else -> "$delayMs ms"
             },
             color = when {
+                testing -> if (selected) Color.White else TextDim
+                !testEnabled -> TextDim
                 !tested -> if (selected) Color.White else TextDim
                 delayMs == null -> DelayBad
                 delayMs < 100 -> DelayGood
@@ -537,7 +748,7 @@ private fun NodeRow(
             fontSize = 13.sp,
             modifier = Modifier
                 .clip(RoundedCornerShape(6.dp))
-                .clickable { onTest() }
+                .clickable(enabled = testEnabled) { onTest() }
                 .padding(horizontal = 8.dp, vertical = 4.dp),
         )
     }
