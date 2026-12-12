@@ -42,7 +42,7 @@ stable lines are mostly unreachable for now:
 | androidx.recyclerview | 1.2.1 | 1.4.0 | Requires compileSdk 35 exactly. Must pair with viewpager2 1.1.0 (older viewpager2 crashes on recyclerview 1.3.1+). |
 | androidx.viewpager2 | 1.0.0 | 1.1.0 | Latest stable; insets fix stays opt-in, old behaviour kept. |
 | androidx.webkit | 1.12.0 | 1.14.0 | 1.15 needs minSdk 23. Also fixes 1.12.0 shipping without its own API. |
-| quickie-bundled | 1.11.0 | 1.12.0 | Upstream README version; its transitive CameraX floor is unverified, so CI AAR-metadata is the gate. Revert to 1.11.0 if it fails. |
+| quickie-bundled | 1.11.0 | 1.11.0 (unchanged) | 1.12.0 tried and reverted: CI AAR metadata showed it needs minSdk 23 and compileSdk 36 (transitive CameraX 1.6.1 also needs AGP 8.9.1+). 1.11.0 is the ceiling here. |
 | zxing core | 3.5.3 | 3.5.4 | Patch; pure Java. |
 
 Unchanged, already at their compatible ceiling: activity 1.9.3
