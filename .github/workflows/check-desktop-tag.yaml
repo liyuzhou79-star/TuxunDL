@@ -1,0 +1,89 @@
+name: Check Desktop Tag
+
+# Guards the desktop release tags: a win-v* / linux-v* / mac-v* tag
+# must carry exactly the version that desktop/build.gradle.kts
+# declares for that edition (the editionVersion when block), so a
+# tag can never point at a build that reports a different version.
+# This only reads the build file and compares strings — it builds
+# nothing and touches no other workflow.
+on:
+  push:
+    tags:
+      - "win-v*"
+      - "linux-v*"
+      - "mac-v*"
+
+permissions:
+  contents: read
+
+jobs:
+  CheckDesktopTag:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v6
+
+      - name: Check tag matches editionVersion
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+
+          # Print the quoted version on one branch line of the
+          # editionVersion when block in desktop/build.gradle.kts.
+          # $1 is the branch label as written there, e.g.
+          # 'linuxBuild ->', 'macBuild ->' or 'else ->'. Only lines
+          # inside that block are considered, so look-alike lines
+          # elsewhere in the file (group, description, ...) can
+          # never be picked up by mistake.
+          edition_version_for() {
+            awk -v branch="$1" '
+              /^val editionVersion = when \{/ { in_block = 1; next }
+              in_block && /^\}/ { exit }
+              in_block {
+                line = $0
+                sub(/^[[:space:]]+/, "", line)
+                if (index(line, branch) == 1) {
+                  if (match(line, /"[^"]+"/)) {
+                    print substr(line, RSTART + 1, RLENGTH - 2)
+                  }
+                  exit
+                }
+              }
+            ' desktop/build.gradle.kts
+          }
+
+          case "$TAG_NAME" in
+            win-v*)
+              edition="Windows"
+              prefix="win-v"
+              expected="$(edition_version_for 'else ->')"
+              ;;
+            linux-v*)
+              edition="Linux"
+              prefix="linux-v"
+              expected="$(edition_version_for 'linuxBuild ->')"
+              ;;
+            mac-v*)
+              edition="Mac"
+              prefix="mac-v"
+              expected="$(edition_version_for 'macBuild ->')"
+              ;;
+            *)
+              echo "::error::Unexpected tag '$TAG_NAME'; expected win-v*, linux-v* or mac-v*."
+              exit 1
+              ;;
+          esac
+
+          if [ -z "$expected" ]; then
+            echo "::error::Could not parse the $edition editionVersion from desktop/build.gradle.kts."
+            exit 1
+          fi
+
+          tag_version="${TAG_NAME#"$prefix"}"
+          if [ "$tag_version" != "$expected" ]; then
+            echo "::error::Tag '$TAG_NAME' does not match the $edition editionVersion '$expected' in desktop/build.gradle.kts. Bump editionVersion (or fix the tag) so they agree."
+            exit 1
+          fi
+
+          echo "Tag '$TAG_NAME' matches the $edition editionVersion '$expected'."
