@@ -112,7 +112,8 @@ object ProxyScheduler {
     fun canScheduleExact(context: Context): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
 
-        val alarmManager = context.getSystemService(AlarmManager::class.java) ?: return false
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE)
+            as? AlarmManager ?: return false
 
         return alarmManager.canScheduleExactAlarms()
     }
@@ -124,8 +125,13 @@ object ProxyScheduler {
      * guides the user to whitelist the app while it is not.
      */
     fun isBatteryWhitelisted(context: Context): Boolean {
-        val powerManager = context.getSystemService(PowerManager::class.java)
-            ?: return false
+        // No Doze / battery-optimization whitelist before API 23:
+        // nothing defers the alarm, so report whitelisted and the
+        // panel does not guide the user to a setting that is absent.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
+
+        val powerManager = context.getSystemService(Context.POWER_SERVICE)
+            as? PowerManager ?: return false
 
         return powerManager.isIgnoringBatteryOptimizations(context.packageName)
     }
@@ -155,7 +161,8 @@ object ProxyScheduler {
      */
     fun reschedule(context: Context) {
         val appContext = context.applicationContext
-        val alarmManager = appContext.getSystemService(AlarmManager::class.java) ?: return
+        val alarmManager = appContext.getSystemService(Context.ALARM_SERVICE)
+            as? AlarmManager ?: return
         val store = UiStore(appContext)
 
         val next = nextEvent(store, System.currentTimeMillis())
@@ -169,25 +176,47 @@ object ProxyScheduler {
 
         try {
             if (canScheduleExact(appContext)) {
-                alarmManager.setExactAndAllowWhileIdle(
-                    AlarmManager.RTC_WAKEUP,
-                    next.atMillis,
-                    op,
-                )
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    alarmManager.setExactAndAllowWhileIdle(
+                        AlarmManager.RTC_WAKEUP,
+                        next.atMillis,
+                        op,
+                    )
+                } else {
+                    // No Doze before API 23, so plain exact is the
+                    // same guarantee.
+                    alarmManager.setExact(
+                        AlarmManager.RTC_WAKEUP,
+                        next.atMillis,
+                        op,
+                    )
+                }
             } else {
                 // No exact-alarm permission: an inexact alarm still
                 // fires, just possibly a few minutes late.
-                alarmManager.setAndAllowWhileIdle(
-                    AlarmManager.RTC_WAKEUP,
-                    next.atMillis,
-                    op,
-                )
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    alarmManager.setAndAllowWhileIdle(
+                        AlarmManager.RTC_WAKEUP,
+                        next.atMillis,
+                        op,
+                    )
+                } else {
+                    alarmManager.set(
+                        AlarmManager.RTC_WAKEUP,
+                        next.atMillis,
+                        op,
+                    )
+                }
             }
         } catch (e: SecurityException) {
             // Permission revoked between the check and the call:
             // degrade to inexact rather than dropping the schedule.
             Log.w("Exact alarm rejected, falling back to inexact: $e")
-            alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next.atMillis, op)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next.atMillis, op)
+            } else {
+                alarmManager.set(AlarmManager.RTC_WAKEUP, next.atMillis, op)
+            }
         }
     }
 
@@ -723,7 +752,8 @@ object ProxyScheduler {
      */
     private fun notifyStartFailed(context: Context, consentMissing: Boolean) {
         val notificationManager =
-            context.getSystemService(NotificationManager::class.java) ?: return
+            context.getSystemService(Context.NOTIFICATION_SERVICE)
+                as? NotificationManager ?: return
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             notificationManager.createNotificationChannel(

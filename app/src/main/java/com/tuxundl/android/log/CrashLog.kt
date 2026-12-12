@@ -43,8 +43,14 @@ object CrashLog {
     // Fresh instances per call: SimpleDateFormat is not thread-safe,
     // and the handler (crashing thread) and writeGuard (main thread)
     // can run concurrently.
+    // 'XXX' needs API 24; below that 'Z' gives the same instant with
+    // a colon-less offset (+0800 instead of +08:00).
     private fun newIsoFormat() =
-        SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX", Locale.US)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX", Locale.US)
+        } else {
+            SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssZ", Locale.US)
+        }
 
     private fun newFileNameFormat() =
         SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US)

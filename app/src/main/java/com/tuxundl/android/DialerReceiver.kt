@@ -106,7 +106,8 @@ class DialerReceiver : BroadcastReceiver() {
 
     private fun notifyRecovery(context: Context) {
         val notificationManager =
-            context.getSystemService(NotificationManager::class.java) ?: return
+            context.getSystemService(Context.NOTIFICATION_SERVICE)
+                as? NotificationManager ?: return
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             notificationManager.createNotificationChannel(
