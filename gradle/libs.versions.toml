@@ -28,7 +28,7 @@ quickie = "1.11.0"
 mlkit-barcode = "17.3.0"
 zxing = "3.5.4"
 biometric = "1.1.0"
-composeBom = "2025.11.01"
+composeBom = "2025.06.01"
 lifecycle = "2.9.4"
 
 [libraries]
