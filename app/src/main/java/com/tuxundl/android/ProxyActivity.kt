@@ -91,6 +91,27 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
             uiState.lastTestAt = now
         }
 
+        // 1.7.37: the mode selector shows the effective tunnel
+        // mode, same source as the home page. The Session override
+        // alone is nullable ("do not modify" = follow the config),
+        // so reading only it left nothing selected whenever the
+        // override was unset (fresh start, core restart, profile
+        // reload) while home showed the real mode.
+        suspend fun refreshMode() {
+            runCatching {
+                val (overrideMode, effectiveMode) = withClash {
+                    queryOverride(Clash.OverrideSlot.Session).mode to
+                        queryTunnelState().mode
+                }
+
+                uiState.mode = overrideMode ?: effectiveMode
+                uiState.modeOverrideSet = overrideMode != null
+            }.onFailure { e ->
+                if (e is CancellationException) throw e
+                showOperationFailed(e)
+            }
+        }
+
         suspend fun reloadNames() {
             // #73: keep the old groups when the core query fails.
             runCatching {
@@ -113,12 +134,7 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
             }
         }
 
-        runCatching {
-            uiState.mode = withClash { queryOverride(Clash.OverrideSlot.Session).mode }
-        }.onFailure { e ->
-            if (e is CancellationException) throw e
-            showOperationFailed(e)
-        }
+        refreshMode()
         uiState.sort = uiStore.proxySort
         uiState.excludeNotSelectable = uiStore.proxyExcludeNotSelectable
         uiState.favorites = uiStore.favoriteProxies
@@ -132,6 +148,11 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                 events.onReceive {
                     when (it) {
                         Event.ProfileLoaded -> {
+                            // A profile reload can clear the Session
+                            // override / change the config mode, so
+                            // re-read the effective mode too (1.7.37).
+                            refreshMode()
+
                             runCatching {
                                 val newNames = withClash {
                                     queryProxyGroupNames(uiStore.proxyExcludeNotSelectable)
@@ -501,7 +522,16 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                                     patchOverride(Clash.OverrideSlot.Session, o)
                                 }
 
-                                uiState.mode = it.mode
+                                if (it.mode != null) {
+                                    uiState.mode = it.mode
+                                    uiState.modeOverrideSet = true
+                                } else {
+                                    // "Do not modify": the override is
+                                    // cleared, so fall back to the
+                                    // effective mode instead of
+                                    // showing no selection (1.7.37).
+                                    refreshMode()
+                                }
 
                                 launch {
                                     uiState.snackbarHostState.showSnackbar(

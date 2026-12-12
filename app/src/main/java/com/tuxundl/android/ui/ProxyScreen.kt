@@ -100,8 +100,21 @@ class ProxyGroupUiState(
  * All values are written by ProxyActivity and read by [ProxyScreen].
  */
 class ProxyUiState {
-    /** Session override mode from queryOverride(Session); null = do not modify. */
+    /**
+     * Effective tunnel mode shown selected in the mode selector,
+     * same source as the home page: the Session override mode when
+     * one is set, otherwise queryTunnelState().mode (1.7.37).
+     * Null only before the first load lands.
+     */
     var mode by mutableStateOf<TunnelState.Mode?>(null)
+
+    /**
+     * Whether the Session override currently pins a mode. False =
+     * "do not modify" (the effective mode comes from the config);
+     * drives the overflow menu check mark, which used to key off
+     * mode == null back when mode held the raw override.
+     */
+    var modeOverrideSet by mutableStateOf(false)
     var groups by mutableStateOf<List<ProxyGroupUiState>>(emptyList())
     var sort by mutableStateOf(ProxySort.Default)
     var excludeNotSelectable by mutableStateOf(false)
@@ -401,7 +414,7 @@ private fun ProxyOverflowMenu(
             // Mode: "do not modify" (the three modes live in the segmented row)
             DropdownMenuItem(
                 text = { Text(text = stringResource(DesignR.string.dont_modify)) },
-                leadingIcon = { MenuCheckIcon(checked = state.mode == null) },
+                leadingIcon = { MenuCheckIcon(checked = !state.modeOverrideSet) },
                 onClick = {
                     expanded = false
                     onRequest(ProxyDesign.Request.PatchMode(null))
@@ -615,8 +628,8 @@ private fun ModeSelector(
     onModeChange: (TunnelState.Mode) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    // #83 consistency: a Script session mode gets its own segment
-    // so it shows as selected instead of matching nothing.
+    // #83 consistency: a Script effective mode gets its own
+    // segment so it shows as selected instead of matching nothing.
     val modes = buildList {
         add(TunnelState.Mode.Rule)
         add(TunnelState.Mode.Global)
@@ -627,8 +640,9 @@ private fun ModeSelector(
     }
 
     // Sliding-pill segmented row (see Components.kt): the selected
-    // background glides between modes instead of jumping. A null mode
-    // ("do not modify") shows no selection.
+    // background glides between modes instead of jumping. The mode
+    // is the effective tunnel mode (1.7.37), so a segment is always
+    // selected once loaded; null (not loaded yet) shows none.
     TuxunSegmentedRow(
         options = modes.map { entry ->
             stringResource(

@@ -180,6 +180,8 @@ fun OverrideSettingsScreen(
                     placeholder = dontModify,
                     empty = defaultText,
                 )
+                // 1.7.37: Script included so a Script override shows
+                // as selected instead of matching no option.
                 OverrideSelectRow(
                     title = stringResource(DesignR.string.mode),
                     options = listOf(
@@ -187,12 +189,14 @@ fun OverrideSettingsScreen(
                         TunnelState.Mode.Direct,
                         TunnelState.Mode.Global,
                         TunnelState.Mode.Rule,
+                        TunnelState.Mode.Script,
                     ),
                     labels = listOf(
                         stringResource(DesignR.string.dont_modify),
                         stringResource(DesignR.string.direct_mode),
                         stringResource(DesignR.string.global_mode),
                         stringResource(DesignR.string.rule_mode),
+                        stringResource(DesignR.string.script_mode),
                     ),
                     get = { configuration.mode },
                     set = { configuration.mode = it },
