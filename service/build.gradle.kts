@@ -16,7 +16,7 @@ dependencies {
     implementation(libs.kotlin.serialization.json)
     implementation(libs.androidx.core)
     implementation(libs.androidx.room.runtime)
-    implementation(libs.androidx.room.ktx)
+    // room-ktx merged into room-runtime in Room 2.7; no separate line.
     implementation(libs.androidx.security.crypto)
     implementation(libs.kaidl.runtime)
     implementation(libs.rikkax.multiprocess)
