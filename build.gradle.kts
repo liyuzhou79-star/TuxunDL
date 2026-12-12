@@ -239,7 +239,11 @@ subprojects {
 
         signingConfigs {
             val keystore = rootProject.file("signing.properties")
-            if (keystore.exists()) {
+            // The keystore itself is never in the repo; CI restores
+            // it from a secret for the run. Without both files the
+            // release variant stays unsigned (guard below fails
+            // release packaging) instead of breaking configuration.
+            if (keystore.exists() && rootProject.file("release.keystore").exists()) {
                 create("release") {
                     val prop = Properties().apply {
                         keystore.inputStream().use(this::load)

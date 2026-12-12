@@ -21,8 +21,8 @@ jobs:
 
       # Same signing story as Build Release: the release key is NOT
       # stored in this repository. It is injected from the
-      # KEYSTORE_BASE64 secret for this run only and overwrites the
-      # checkout's placeholder keystore on disk. Fail loudly when
+      # KEYSTORE_BASE64 secret for this run only and is written to
+      # release.keystore on disk for this run. Fail loudly when
       # the secret is missing so a TV build can never be signed
       # with the wrong key by accident (a wrong key would also
       # break upgrades over the user's installed Beta).
