@@ -10,8 +10,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
@@ -32,6 +30,7 @@ import com.tuxundl.android.common.util.intent
 import com.tuxundl.android.design.AppSettingsDesign
 import com.tuxundl.android.design.model.DarkMode
 import com.tuxundl.android.ui.BackupScreen
+import com.tuxundl.android.ui.overscrollVerticalScroll
 import com.tuxundl.android.ui.BackupUiState
 import com.tuxundl.android.ui.theme.TuxunDLTheme
 import com.tuxundl.android.ui.theme.customSeedColor
@@ -769,7 +768,7 @@ private fun BackupPreviewDialog(
             Column(
                 modifier = Modifier
                     .heightIn(max = 420.dp)
-                    .verticalScroll(rememberScrollState()),
+                    .overscrollVerticalScroll(),
             ) {
                 Text(
                     text = stringResource(

@@ -8,8 +8,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -117,7 +115,7 @@ fun PropertiesScreen(
                 .fillMaxSize()
                 .padding(padding)
                 .tuxunPageEnter()
-                .verticalScroll(rememberScrollState())
+                .overscrollVerticalScroll()
                 .padding(bottom = 16.dp),
         ) {
             // The acceptance hint gets its own card so it no longer sits

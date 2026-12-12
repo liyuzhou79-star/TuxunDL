@@ -17,10 +17,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.compose.material3.Button
@@ -267,7 +265,7 @@ fun AppLockScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .tuxunPageEnter()
-                .verticalScroll(rememberScrollState())
+                .overscrollVerticalScroll()
                 .heightIn(min = maxHeight)
                 .padding(horizontal = 24.dp, vertical = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,

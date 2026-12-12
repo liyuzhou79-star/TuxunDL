@@ -15,8 +15,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -177,7 +175,7 @@ fun UpdateFullScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .tuxunPageEnter()
-                        .verticalScroll(rememberScrollState())
+                        .overscrollVerticalScroll()
                         .heightIn(min = maxHeight)
                         // Keep the page clear of the system bars (1.5.3):
                         // the app draws edge-to-edge, and the bottom
@@ -252,7 +250,7 @@ fun UpdateFullScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(220.dp)
-                                        .verticalScroll(rememberScrollState())
+                                        .overscrollVerticalScroll()
                                         .padding(16.dp),
                                 ) {
                                     // Rendered markdown (1.6.1): the raw
