@@ -5,6 +5,7 @@ import org.json.JSONObject
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
 import java.util.Locale
 
 /** One month of forwarded traffic, in raw bytes. */
@@ -51,18 +52,30 @@ class MonthlyTrafficStore(private val file: File) {
     fun currentMonthKey(): String =
         SimpleDateFormat("yyyy-MM", Locale.US).format(Calendar.getInstance().time)
 
-    /** True once the file exists on disk (seeded or written). */
-    fun exists(): Boolean = file.exists()
+    /**
+     * True once the file (or its .bak, audit #181) exists on disk
+     * (seeded or written). A surviving backup means load() already
+     * recovered real totals, so first-run seeding must not run.
+     */
+    fun exists(): Boolean =
+        file.exists() || TrafficFileIo.backupFile(file).exists()
+
+    /** Key for the local month containing [millis] (audit #177). */
+    fun monthKeyAt(millis: Long): String =
+        SimpleDateFormat("yyyy-MM", Locale.US).format(Date(millis))
 
     fun load() {
         month = currentMonthKey()
         up = 0L
         down = 0L
         prevMonth = null
-        if (!file.exists()) return
 
         try {
-            val root = JSONObject(file.readText())
+            // Audit #181: quarantine a corrupt file and try the
+            // .bak instead of zeroing then overwriting it.
+            val root = TrafficFileIo.readWithRecovery(file) { candidate ->
+                candidate.optString("month").isNotEmpty()
+            } ?: return
             month = root.optString("month", currentMonthKey())
             up = root.optLong("up", 0L)
             down = root.optLong("down", 0L)
@@ -88,15 +101,43 @@ class MonthlyTrafficStore(private val file: File) {
      * calendar month has changed since the last write.
      */
     fun add(upBytes: Long, downBytes: Long) {
-        val now = currentMonthKey()
-        if (now != month) {
-            prevMonth = MonthlyTraffic(month, up, down)
-            month = now
-            up = 0L
-            down = 0L
+        addAt(currentMonthKey(), upBytes, downBytes)
+    }
+
+    /**
+     * Add bytes to an explicit month (audit #177: a late tick is
+     * split at the month boundary, so the pre-midnight share must
+     * land in the old month even though "now" is already the new
+     * one). Segments arrive oldest first: a newer key rolls the
+     * current month into [prevMonth]; the previous month's key
+     * adds into [prevMonth]; anything older than both is beyond
+     * the two months kept and is dropped.
+     */
+    fun addAt(monthKey: String, upBytes: Long, downBytes: Long) {
+        when {
+            monthKey == month -> {
+                up += upBytes
+                down += downBytes
+            }
+            monthKey > month -> {
+                prevMonth = MonthlyTraffic(month, up, down)
+                month = monthKey
+                up = upBytes
+                down = downBytes
+            }
+            prevMonth?.month == monthKey -> {
+                val prev = prevMonth!!
+                prevMonth = MonthlyTraffic(
+                    prev.month,
+                    prev.up + upBytes,
+                    prev.down + downBytes,
+                )
+            }
+            prevMonth == null || monthKey > prevMonth!!.month -> {
+                prevMonth = MonthlyTraffic(monthKey, upBytes, downBytes)
+            }
+            else -> Unit
         }
-        up += upBytes
-        down += downBytes
     }
 
     /** This month's totals so far. */
@@ -151,17 +192,10 @@ class MonthlyTrafficStore(private val file: File) {
                 )
             }
 
-            file.parentFile?.mkdirs()
-            // Atomic replace (same as DailyTrafficStore.save): the UI
-            // process reads this file while the sampler's process
-            // writes it — a tmp file + rename means a reader never
-            // sees a half-written page.
-            val tmp = File(file.parentFile, file.name + ".tmp")
-            tmp.writeText(root.toString())
-            if (!tmp.renameTo(file)) {
-                file.writeText(tmp.readText())
-                tmp.delete()
-            }
+            // Durable atomic replace (same as DailyTrafficStore
+            // .save; audit #181): unique tmp + fd.sync() + .bak +
+            // rename + directory sync, no truncating fallback.
+            TrafficFileIo.writeAtomic(file, root.toString(), keepBackup = true)
         } catch (e: Exception) {
             Log.w("Write monthly traffic failed: $e", e)
         }
