@@ -296,6 +296,7 @@ class SettingsActivity : BaseActivity<SettingsDesign>() {
         uiState.hapticsCustomAmplitude = uiStore.hapticsCustomAmplitude
         uiState.appLanguage = uiStore.appLanguage
         uiState.hideAppIcon = uiStore.hideAppIcon
+        uiState.hideIconRecoveryCode = uiStore.hideIconRecoveryCode
         uiState.hideFromRecents = uiStore.hideFromRecents
         uiState.appLockEnabled = AppLock.isConfigured(uiStore)
         uiState.appLockType = uiStore.appLockType
@@ -390,6 +391,10 @@ class SettingsActivity : BaseActivity<SettingsDesign>() {
                                 newState,
                                 PackageManager.DONT_KILL_APP,
                             )
+                        },
+                        onHideIconRecoveryCodeChange = { code ->
+                            uiStore.hideIconRecoveryCode = code
+                            uiState.hideIconRecoveryCode = code
                         },
                         onHideFromRecentsChange = { hide ->
                             uiStore.hideFromRecents = hide

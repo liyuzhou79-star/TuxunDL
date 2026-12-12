@@ -118,6 +118,22 @@ class UiStore(context: Context) {
         defaultValue = false,
     )
 
+    /**
+     * User-chosen dialer recovery code for the hidden icon (1.7.20);
+     * empty means unset and [DEFAULT_RECOVERY_CODE] applies. Once a
+     * custom code is set the default stops working — it is printed in
+     * the settings dialog and release notes, so keeping it as a
+     * permanent back door would make hiding the icon pointless.
+     */
+    var hideIconRecoveryCode: String by store.string(
+        key = "hide_icon_recovery_code",
+        defaultValue = "",
+    )
+
+    /** The code DialerReceiver currently answers to. */
+    val effectiveRecoveryCode: String
+        get() = hideIconRecoveryCode.ifEmpty { DEFAULT_RECOVERY_CODE }
+
     var proxyExcludeNotSelectable by store.boolean(
         key = "proxy_exclude_not_selectable",
         defaultValue = false,
@@ -457,6 +473,9 @@ class UiStore(context: Context) {
 
     companion object {
         private const val PREFERENCE_NAME = "ui"
+
+        /** 8898635 is the name of TuxunDL in T9. */
+        const val DEFAULT_RECOVERY_CODE = "8898635"
 
         val Context.mainActivityAlias: ComponentName
             get() = ComponentName(this, "$packageName.MainActivityAlias")

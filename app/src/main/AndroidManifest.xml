@@ -285,12 +285,15 @@
             </intent-filter>
         </receiver>
 
+        <!-- No host restriction: the recovery code is user-chosen
+             (1.7.20), so receive every secret code and compare in
+             DialerReceiver. Unset, the default is 8898635 (TuxunDL
+             in T9). -->
         <receiver android:name=".DialerReceiver"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.provider.Telephony.SECRET_CODE" />
-                <!-- 8898635 is the name of TuxunDL in T9 -->
-                <data android:scheme="android_secret_code" android:host="8898635" />
+                <data android:scheme="android_secret_code" />
             </intent-filter>
         </receiver>
 
