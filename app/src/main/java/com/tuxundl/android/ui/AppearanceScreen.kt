@@ -81,6 +81,23 @@ fun AppearanceScreen(
     var showMonitor by remember { mutableStateOf(uiStore.showTrafficMonitorCard) }
     var cardOrder by remember { mutableStateOf(parseHomeCardOrder(uiStore.homeCardOrder)) }
 
+    // #81: re-read the store on return, so a value changed on
+    // another page (dark mode also lives in AppSettings) is never
+    // shown stale here. Every edit below writes through at once,
+    // so this cannot clobber a local change.
+    PrivacyResumeEffect {
+        palette = uiStore.themePalette
+        darkMode = uiStore.darkMode
+        animStyle = uiStore.animationStyle
+        customSeed = uiStore.customThemeColor
+        showTraffic = uiStore.showTrafficCard
+        showProxy = uiStore.showProxyCard
+        showProfile = uiStore.showProfileCard
+        showProviders = uiStore.showProvidersCard
+        showMonitor = uiStore.showTrafficMonitorCard
+        cardOrder = parseHomeCardOrder(uiStore.homeCardOrder)
+    }
+
     fun checkedOf(key: String): Boolean = when (key) {
         "monitor" -> showMonitor
         "traffic" -> showTraffic

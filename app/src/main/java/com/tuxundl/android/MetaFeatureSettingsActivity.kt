@@ -1,7 +1,6 @@
 package com.tuxundl.android
 
 import android.content.res.Configuration
-import android.database.Cursor
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
@@ -20,11 +19,14 @@ import com.tuxundl.android.design.MetaFeatureSettingsDesign
 import com.tuxundl.android.design.model.DarkMode
 import com.tuxundl.android.ui.MetaFeatureSettingsScreen
 import com.tuxundl.android.ui.OverrideUiState
+import com.tuxundl.android.ui.applyChangedOverrideFields
+import com.tuxundl.android.ui.deepCopyOverride
 import com.tuxundl.android.ui.theme.TuxunDLTheme
 import com.tuxundl.android.ui.theme.customSeedColor
 import com.tuxundl.android.util.DnsAntiLeak
 import com.tuxundl.android.util.clashDir
 import com.tuxundl.android.util.withClash
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.isActive
@@ -32,6 +34,7 @@ import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import com.tuxundl.android.R as AppR
 import com.tuxundl.android.design.R
 
 class MetaFeatureSettingsActivity : BaseActivity<MetaFeatureSettingsDesign>() {
@@ -41,11 +44,20 @@ class MetaFeatureSettingsActivity : BaseActivity<MetaFeatureSettingsDesign>() {
 
     override suspend fun main() {
         val configuration = withClash { queryOverride(Clash.OverrideSlot.Persist) }
+        // #78: snapshot at entry; on exit only this page's changed
+        // fields are applied onto a freshly queried override, so
+        // changes made elsewhere meanwhile are not reverted.
+        val initial = configuration.deepCopyOverride()
         this.configuration = configuration
 
         defer {
-            withClash {
-                patchOverride(Clash.OverrideSlot.Persist, configuration)
+            val fresh = withClash {
+                queryOverride(Clash.OverrideSlot.Persist)
+            }
+            if (applyChangedOverrideFields(initial, configuration, fresh)) {
+                withClash {
+                    patchOverride(Clash.OverrideSlot.Persist, fresh)
+                }
             }
         }
 
@@ -106,52 +118,144 @@ class MetaFeatureSettingsActivity : BaseActivity<MetaFeatureSettingsDesign>() {
         ".metadb", ".db", ".dat", ".mmdb"
     )
 
+    /**
+     * #80: import a Geo database without ever endangering the file
+     * already in place. The picked stream is copied to a temporary
+     * file first (512 MB cap, same value as the backup import),
+     * checked non-empty, and only then renamed over the target.
+     * A null stream, an empty/oversized file or any IO failure
+     * leaves the original untouched and reports the failure
+     * instead of claiming success.
+     */
     private suspend fun importGeoFile(uri: Uri?, importType: MetaFeatureSettingsDesign.Request) {
-        val cursor: Cursor? = uri?.let {
-            contentResolver.query(it, null, null, null, null, null)
+        if (uri == null) {
+            Toast.makeText(this, R.string.geofile_import_failed,
+                Toast.LENGTH_LONG).show()
+            return
         }
-        cursor?.use {
-            if (it.moveToFirst()) {
-                val columnIndex = it.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                val displayName: String =
-                    if (columnIndex != -1) it.getString(columnIndex) else ""
-                val ext = "." + displayName.substringAfterLast(".")
 
-                if (!validDatabaseExtensions.contains(ext)) {
-                    MaterialAlertDialogBuilder(this)
-                        .setTitle(R.string.geofile_unknown_db_format)
-                        .setMessage(getString(R.string.geofile_unknown_db_format_message,
-                            validDatabaseExtensions.joinToString("/")))
-                        .setPositiveButton("OK") { _, _ -> }
-                        .show()
-                    return
-                }
-                val outputFileName = when (importType) {
-                    MetaFeatureSettingsDesign.Request.ImportGeoIp ->
-                        "geoip$ext"
-                    MetaFeatureSettingsDesign.Request.ImportGeoSite ->
-                        "geosite$ext"
-                    MetaFeatureSettingsDesign.Request.ImportCountry ->
-                        "country$ext"
-                    MetaFeatureSettingsDesign.Request.ImportASN ->
-                        "ASN$ext"
-                    else -> ""
-                }
+        val displayName = try {
+            contentResolver.query(uri, null, null, null, null, null)
+                ?.use { cursor ->
+                    if (!cursor.moveToFirst()) return@use ""
+                    val columnIndex =
+                        cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (columnIndex != -1) {
+                        cursor.getString(columnIndex) ?: ""
+                    } else {
+                        ""
+                    }
+                } ?: ""
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            ""
+        }
 
-                withContext(Dispatchers.IO) {
-                    val outputFile = File(clashDir, outputFileName)
-                    contentResolver.openInputStream(uri).use { ins ->
-                        FileOutputStream(outputFile).use { outs ->
-                            ins?.copyTo(outs)
+        val ext = ("." + displayName.substringAfterLast(".", "")).lowercase()
+        if (ext !in validDatabaseExtensions) {
+            MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.geofile_unknown_db_format)
+                .setMessage(getString(R.string.geofile_unknown_db_format_message,
+                    validDatabaseExtensions.joinToString("/")))
+                .setPositiveButton("OK") { _, _ -> }
+                .show()
+            return
+        }
+
+        val outputFileName = when (importType) {
+            MetaFeatureSettingsDesign.Request.ImportGeoIp -> "geoip$ext"
+            MetaFeatureSettingsDesign.Request.ImportGeoSite -> "geosite$ext"
+            MetaFeatureSettingsDesign.Request.ImportCountry -> "country$ext"
+            MetaFeatureSettingsDesign.Request.ImportASN -> "ASN$ext"
+            else -> ""
+        }
+        if (outputFileName.isEmpty()) {
+            Toast.makeText(this, R.string.geofile_import_failed,
+                Toast.LENGTH_LONG).show()
+            return
+        }
+
+        // 0 = imported, 1 = failed, 2 = too large.
+        val result = withContext(Dispatchers.IO) {
+            clashDir.mkdirs()
+            val outputFile = File(clashDir, outputFileName)
+            val tempFile = File(
+                clashDir,
+                "$outputFileName.tmp-${System.nanoTime()}",
+            )
+            try {
+                val ins = contentResolver.openInputStream(uri)
+                    ?: return@withContext 1
+
+                var total = 0L
+                var tooLarge = false
+                ins.use { input ->
+                    FileOutputStream(tempFile).use { outs ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            total += read
+                            if (total > GEO_IMPORT_MAX_BYTES) {
+                                tooLarge = true
+                                break
+                            }
+                            outs.write(buffer, 0, read)
                         }
                     }
                 }
-                Toast.makeText(this, getString(R.string.geofile_imported, displayName),
-                    Toast.LENGTH_LONG).show()
-                return
+
+                when {
+                    tooLarge -> {
+                        tempFile.delete()
+                        2
+                    }
+                    total <= 0L || !tempFile.exists() ||
+                        tempFile.length() <= 0L -> {
+                        tempFile.delete()
+                        1
+                    }
+                    // Same directory, so the rename replaces the
+                    // target in one step; the original stays in
+                    // place until this moment.
+                    tempFile.renameTo(outputFile) -> 0
+                    else -> {
+                        tempFile.delete()
+                        1
+                    }
+                }
+            } catch (e: CancellationException) {
+                tempFile.delete()
+                throw e
+            } catch (e: Exception) {
+                tempFile.delete()
+                1
             }
         }
-        Toast.makeText(this, R.string.geofile_import_failed, Toast.LENGTH_LONG).show()
+
+        when (result) {
+            0 -> Toast.makeText(
+                this,
+                getString(R.string.geofile_imported, displayName),
+                Toast.LENGTH_LONG,
+            ).show()
+            2 -> Toast.makeText(
+                this,
+                AppR.string.geofile_import_too_large,
+                Toast.LENGTH_LONG,
+            ).show()
+            else -> Toast.makeText(
+                this,
+                R.string.geofile_import_failed,
+                Toast.LENGTH_LONG,
+            ).show()
+        }
+    }
+
+    private companion object {
+        /** #80: same 512 MB cap as the backup import (#96). */
+        const val GEO_IMPORT_MAX_BYTES = 512L * 1024 * 1024
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

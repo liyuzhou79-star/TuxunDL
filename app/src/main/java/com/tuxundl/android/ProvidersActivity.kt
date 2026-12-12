@@ -58,8 +58,8 @@ class ProvidersActivity : BaseActivity<ProvidersDesign>() {
                                     }
 
                                     uiState.updatedAt = uiState.updatedAt +
-                                        (it.index to System.currentTimeMillis())
-                                    uiState.updating = uiState.updating - it.index
+                                        (it.provider.name to
+                                            System.currentTimeMillis())
                                 } catch (e: Exception) {
                                     uiState.snackbarHostState.showSnackbar(
                                         message = getString(
@@ -69,8 +69,9 @@ class ProvidersActivity : BaseActivity<ProvidersDesign>() {
                                         ),
                                         duration = SnackbarDuration.Long,
                                     )
-
-                                    uiState.updating = uiState.updating - it.index
+                                } finally {
+                                    uiState.updating =
+                                        uiState.updating - it.provider.name
                                 }
                             }
                         }

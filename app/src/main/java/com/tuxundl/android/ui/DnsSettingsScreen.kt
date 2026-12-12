@@ -16,9 +16,11 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -41,6 +43,13 @@ class DnsSettingsUiState {
     /** Reason the override is not in effect, from the inject status
      * sidecar (1.7.11 #13); null means nothing to flag. */
     var notEffectiveReason by mutableStateOf<String?>(null)
+
+    /**
+     * #93: true once a rememberSaveable draft has been restored
+     * into the texts, so the activity's initial file load does not
+     * overwrite the user's unsaved input after rotation.
+     */
+    var draftRestored: Boolean = false
 
     val snackbarHostState = SnackbarHostState()
 
@@ -75,6 +84,26 @@ fun DnsSettingsScreen(
     val nameserverLabel = stringResource(R.string.dns_nameserver)
     val fallbackLabel = stringResource(R.string.dns_fallback)
 
+    // #93: unsaved DNS text survives rotation / process recreation.
+    // The draft mirrors every edit; after recreation it is applied
+    // back over the file values (see DnsSettingsUiState.draftRestored).
+    var draftNameserver by rememberSaveable { mutableStateOf("") }
+    var draftFallback by rememberSaveable { mutableStateOf("") }
+    var hasDraft by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        if (hasDraft) {
+            state.nameserverText = draftNameserver
+            state.fallbackText = draftFallback
+            state.draftRestored = true
+        }
+    }
+
+    // #79: per-field validation errors, shown as M3E supporting
+    // text under the field they belong to.
+    var nameserverError by rememberSaveable { mutableStateOf("") }
+    var fallbackError by rememberSaveable { mutableStateOf("") }
+
     Scaffold(
         snackbarHost = { SnackbarHost(state.snackbarHostState) },
         topBar = {
@@ -83,23 +112,36 @@ fun DnsSettingsScreen(
                 onBack = onBack,
                 actions = {
                     IconButton(onClick = {
-                        // #44: validate every line before saving,
+                        // #44/#79: validate every line before saving,
                         // naming the field and the exact line, so a
                         // typo is caught here instead of failing
                         // the whole profile load in the core.
-                        val error = firstInvalidDnsLine(
+                        // Accepted forms are exactly what the
+                        // injection chain accepts (isValidDnsAddress):
+                        // plain IP / fully-qualified hostname, with
+                        // optional port, udp/tcp/tls/quic/https/http
+                        // URLs, system://, dhcp://interface, and
+                        // #proxy / #interface fragments. Invalid
+                        // lines block the save and are listed under
+                        // their field; nothing is persisted.
+                        val nameserverErrors = invalidDnsLines(
                             context,
                             nameserverLabel,
                             state.nameserverText,
-                        ) ?: firstInvalidDnsLine(
+                        )
+                        val fallbackErrors = invalidDnsLines(
                             context,
                             fallbackLabel,
                             state.fallbackText,
                         )
-                        if (error != null) {
-                            scope.launch {
-                                state.snackbarHostState.showSnackbar(error)
-                            }
+                        nameserverError =
+                            nameserverErrors.joinToString("\n")
+                        fallbackError = fallbackErrors.joinToString("\n")
+                        if (nameserverErrors.isNotEmpty() ||
+                            fallbackErrors.isNotEmpty()
+                        ) {
+                            // Errors are on screen under the fields;
+                            // no save, no success message.
                         } else {
                             scope.launch {
                                 DnsAntiLeak.onCustomDnsSaved(
@@ -151,11 +193,22 @@ fun DnsSettingsScreen(
             SectionCard(title = stringResource(R.string.dns_nameserver)) {
                 OutlinedTextField(
                     value = state.nameserverText,
-                    onValueChange = { state.nameserverText = it },
+                    onValueChange = {
+                        state.nameserverText = it
+                        draftNameserver = it
+                        hasDraft = true
+                        nameserverError = ""
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     label = { Text(text = stringResource(R.string.dns_nameserver_hint)) },
+                    isError = nameserverError.isNotEmpty(),
+                    supportingText = if (nameserverError.isNotEmpty()) {
+                        { Text(text = nameserverError) }
+                    } else {
+                        null
+                    },
                     minLines = 3,
                     textStyle = MaterialTheme.typography.bodyMedium,
                 )
@@ -164,11 +217,22 @@ fun DnsSettingsScreen(
             SectionCard(title = stringResource(R.string.dns_fallback)) {
                 OutlinedTextField(
                     value = state.fallbackText,
-                    onValueChange = { state.fallbackText = it },
+                    onValueChange = {
+                        state.fallbackText = it
+                        draftFallback = it
+                        hasDraft = true
+                        fallbackError = ""
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     label = { Text(text = stringResource(R.string.dns_fallback_hint)) },
+                    isError = fallbackError.isNotEmpty(),
+                    supportingText = if (fallbackError.isNotEmpty()) {
+                        { Text(text = fallbackError) }
+                    } else {
+                        null
+                    },
                     minLines = 3,
                     textStyle = MaterialTheme.typography.bodyMedium,
                 )
@@ -178,26 +242,26 @@ fun DnsSettingsScreen(
 }
 
 /**
- * First invalid line of a custom DNS text field as a ready-to-show
- * message (#44), or null when every non-blank line is a valid DNS
- * address. Line numbers count the raw text, blank lines included,
- * so they match what the user sees in the editor.
+ * Every invalid line of a custom DNS text field as ready-to-show
+ * messages (#44/#79), empty when every non-blank line is a valid
+ * DNS address. Line numbers count the raw text, blank lines
+ * included, so they match what the user sees in the editor.
  */
-private fun firstInvalidDnsLine(
+private fun invalidDnsLines(
     context: android.content.Context,
     label: String,
     text: String,
-): String? {
-    text.split("\n").forEachIndexed { index, raw ->
+): List<String> =
+    text.split("\n").mapIndexedNotNull { index, raw ->
         val value = raw.trim()
         if (value.isNotEmpty() && !isValidDnsAddress(value)) {
-            return context.getString(
+            context.getString(
                 R.string.custom_dns_invalid_line,
                 label,
                 index + 1,
                 value,
             )
+        } else {
+            null
         }
     }
-    return null
-}

@@ -5,9 +5,12 @@ import android.content.ClipboardManager
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
+import android.app.Activity
 import android.content.res.Configuration
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.core.content.getSystemService
@@ -31,6 +34,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 class AccessControlActivity : BaseActivity<AccessControlDesign>() {
     private val uiState = AccessControlUiState()
@@ -73,17 +77,55 @@ class AccessControlActivity : BaseActivity<AccessControlDesign>() {
         uiState.mode = initialMode
 
         defer {
+            val changed = selected != initialPackages ||
+                uiState.mode != initialMode
             withContext(Dispatchers.IO) {
-                val changed = selected != initialPackages ||
-                    uiState.mode != initialMode
                 service.accessControlPackages = selected
                 service.accessControlMode = uiState.mode
-                if (clashRunning && changed) {
-                    stopClashService()
+            }
+
+            if (clashRunning && changed) {
+                stopClashService()
+
+                // #92: never hang the exit forever waiting for the
+                // service to stop. After 10 s the page closes
+                // anyway and the user is told the change applies
+                // on the next connection.
+                val stopped = withTimeoutOrNull(10_000) {
                     while (clashRunning) {
                         delay(200)
                     }
-                    startClashService()
+                    true
+                } ?: false
+
+                if (!stopped) {
+                    Toast.makeText(
+                        this@AccessControlActivity,
+                        R.string.access_control_restart_timeout,
+                        Toast.LENGTH_LONG,
+                    ).show()
+                    return@defer
+                }
+
+                // #92: startClashService returns a VPN consent
+                // intent when authorization is missing; it used to
+                // be dropped, so the proxy silently stayed off.
+                // Ask for consent now and start on approval.
+                val vpnRequest = startClashService()
+                if (vpnRequest != null) {
+                    val result = startActivityForResult(
+                        ActivityResultContracts.StartActivityForResult(),
+                        vpnRequest,
+                    )
+                    val restarted = result.resultCode == Activity.RESULT_OK &&
+                        startClashService() == null
+                    if (!restarted) {
+                        Toast.makeText(
+                            this@AccessControlActivity,
+                            R.string.vpn_permission_required_restart,
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
                 }
             }
         }

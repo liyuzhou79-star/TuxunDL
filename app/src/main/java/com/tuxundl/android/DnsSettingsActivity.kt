@@ -22,6 +22,7 @@ import com.tuxundl.android.util.withProfile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 
@@ -44,7 +45,10 @@ class DnsSettingsActivity : BaseActivity<AppSettingsDesign>() {
             loadCustomDns(customDnsFile()) to
                 loadInjectStatus(customDnsStatusFile())?.reason
         }
-        uiState.load(initial)
+        // #93: a restored unsaved draft wins over the file values.
+        if (!uiState.draftRestored) {
+            uiState.load(initial)
+        }
         uiState.notEffectiveReason = notEffective
 
         while (isActive) {
@@ -70,14 +74,18 @@ class DnsSettingsActivity : BaseActivity<AppSettingsDesign>() {
                     val errors = validateCustomDns(settings)
                     if (errors.isNotEmpty()) {
                         val first = errors.first()
-                        uiState.snackbarHostState.showSnackbar(
-                            message = getString(
-                                R.string.custom_dns_invalid_line,
-                                first.field,
-                                first.line,
-                                first.value,
-                            ),
-                        )
+                        // #95: never block the select loop on a
+                        // snackbar; show it from a child coroutine.
+                        launch {
+                            uiState.snackbarHostState.showSnackbar(
+                                message = getString(
+                                    R.string.custom_dns_invalid_line,
+                                    first.field,
+                                    first.line,
+                                    first.value,
+                                ),
+                            )
+                        }
                         return@onReceive
                     }
 
@@ -92,9 +100,11 @@ class DnsSettingsActivity : BaseActivity<AppSettingsDesign>() {
                         sendProfileChanged(active.uuid)
                     }
 
-                    uiState.snackbarHostState.showSnackbar(
-                        message = getString(R.string.dns_saved),
-                    )
+                    launch {
+                        uiState.snackbarHostState.showSnackbar(
+                            message = getString(R.string.dns_saved),
+                        )
+                    }
                 }
             }
         }
