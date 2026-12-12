@@ -299,7 +299,7 @@ subprojects {
             // see) are baselined so the gate only fires on NEW ones.
             // Regenerate deliberately, never to silence a fresh error:
             // delete the baseline, run lint, review the diff.
-            baseline = file("lint-baseline.xml")
+            baseline(file("lint-baseline.xml"))
         }
 
         if (isApp) {
