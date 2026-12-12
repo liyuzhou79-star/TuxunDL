@@ -90,17 +90,6 @@ fun UpdateFullScreen(
     var permissionHintVisible by remember(info.version) {
         mutableStateOf(false)
     }
-    var autoLaunched by remember(info.version) { mutableStateOf(false) }
-
-    // A finished, verified download goes straight to the installer
-    // once; after that the button offers the install again (the user
-    // may have backed out of the system dialog).
-    LaunchedEffect(selfState) {
-        if (selfState is SelfUpdate.State.Ready && !autoLaunched) {
-            autoLaunched = true
-            SelfUpdate.install(context, selfState.file)
-        }
-    }
 
     fun openInBrowser() {
         if (targetUrl == null) {
@@ -122,6 +111,51 @@ fun UpdateFullScreen(
                 R.string.no_browser_available,
                 Toast.LENGTH_LONG,
             ).show()
+        }
+    }
+
+    // The "install unknown apps" grant is missing: show the hint
+    // and open the system page where it can be given. Shared by
+    // the download branch and the Ready branch (#211) — Ready used
+    // to skip this check and hand the file straight to install().
+    fun requestInstallPermission() {
+        permissionHintVisible = true
+        runCatching {
+            context.startActivity(
+                SelfUpdate.unknownSourcesSettingsIntent(context),
+            )
+        }
+    }
+
+    // Install a Ready file, falling back to the browser route when
+    // the re-verification or the installer launch fails (#211)
+    // instead of crashing or leaving a dead button.
+    fun tryInstall(file: java.io.File) {
+        if (!SelfUpdate.canInstall(context)) {
+            requestInstallPermission()
+            return
+        }
+        if (!SelfUpdate.install(context, file, info.version)) {
+            openInBrowser()
+        }
+    }
+
+    // #210: a verified APK for this version may already be on disk
+    // from before the process died; recover Ready from it instead
+    // of downloading the whole package again.
+    LaunchedEffect(info.version) {
+        SelfUpdate.restoreReady(context, info)
+    }
+
+    // A download that finished in this process goes straight to
+    // the installer exactly once (#211); a Ready state restored
+    // from disk, or this page reopened later, only shows the
+    // install button — it never pops the installer up unasked.
+    LaunchedEffect(selfState) {
+        if (selfState is SelfUpdate.State.Ready &&
+            SelfUpdate.consumeAutoLaunch(info.version)
+        ) {
+            tryInstall(selfState.file)
         }
     }
 
@@ -242,6 +276,7 @@ fun UpdateFullScreen(
                         // apps" grant is missing.
                         if (permissionHintVisible &&
                             (selfState is SelfUpdate.State.Idle ||
+                                selfState is SelfUpdate.State.Ready ||
                                 selfState is SelfUpdate.State.Failed)
                         ) {
                             Text(
@@ -322,7 +357,7 @@ fun UpdateFullScreen(
                             onClick = {
                                 when (val s = selfState) {
                                     is SelfUpdate.State.Ready ->
-                                        SelfUpdate.install(context, s.file)
+                                        tryInstall(s.file)
 
                                     is SelfUpdate.State.Downloading,
                                     is SelfUpdate.State.Verifying -> Unit
@@ -330,17 +365,8 @@ fun UpdateFullScreen(
                                     else -> when {
                                         info.downloadUrl == null -> openInBrowser()
 
-                                        !SelfUpdate.canInstall(context) -> {
-                                            permissionHintVisible = true
-                                            runCatching {
-                                                context.startActivity(
-                                                    SelfUpdate
-                                                        .unknownSourcesSettingsIntent(
-                                                            context,
-                                                        ),
-                                                )
-                                            }
-                                        }
+                                        !SelfUpdate.canInstall(context) ->
+                                            requestInstallPermission()
 
                                         else -> SelfUpdate.start(context, info)
                                     }

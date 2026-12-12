@@ -18,6 +18,9 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -44,6 +47,50 @@ internal fun httpsUrlOrNull(raw: String?): String? {
     return raw
 }
 
+/**
+ * Directory holding the update checker's file cache (#215): the
+ * release-list ETag/body and the stored release notes live here as
+ * plain files instead of SharedPreferences, whose whole file is
+ * parsed on every preference read. Everything in it is a cache —
+ * a missing or unreadable file simply means "no cache".
+ */
+private fun updateCacheDir(context: Context): File =
+    File(context.filesDir, "update-check").apply { mkdirs() }
+
+/** Read [file] as UTF-8 when it exists and is at most [maxBytes]. */
+private fun readCacheText(file: File, maxBytes: Int): String? {
+    return try {
+        if (!file.isFile || file.length() > maxBytes) {
+            null
+        } else {
+            file.readText(Charsets.UTF_8)
+        }
+    } catch (e: Exception) {
+        null
+    }
+}
+
+/**
+ * Replace [file] with [text] via a temp file + rename, so a crash
+ * mid-write can never leave a truncated cache behind (#214/#215).
+ * False when the write failed; the old file is then untouched.
+ */
+private fun writeCacheText(file: File, text: String): Boolean {
+    val tmp = File(file.parentFile, file.name + ".tmp")
+    return try {
+        tmp.writeText(text, Charsets.UTF_8)
+        if (tmp.renameTo(file)) {
+            true
+        } else {
+            tmp.delete()
+            false
+        }
+    } catch (e: Exception) {
+        tmp.delete()
+        false
+    }
+}
+
 /** A newer release found on GitHub. */
 data class UpdateInfo(
     /** Version without the leading "v", e.g. "0.6.0". */
@@ -68,6 +115,12 @@ data class UpdateInfo(
     val notes: String = "",
     /** ISO-8601 publish timestamp from GitHub; "" when absent. */
     val publishedAt: String = "",
+    /**
+     * The release's versionCode when it states one (a
+     * "versionCode: N" line in the notes); -1 when unknown, which
+     * is the norm — tags carry only the version name (#213).
+     */
+    val versionCode: Long = -1L,
 )
 
 /** The newest Windows-edition release, for the cross-platform hint. */
@@ -151,7 +204,8 @@ sealed interface UpdateCheckResult {
  * (60 requests/hour per IP) is easily exhausted behind shared carrier
  * NAT addresses, which used to make checks fail outright. Two defences
  * now: the list request is conditional — the last ETag and response
- * body are cached in SharedPreferences and a 304 answer (which does
+ * body are cached in a file (#215; they used to sit in
+ * SharedPreferences) and a 304 answer (which does
  * not consume quota) replays the cached body — and when a check still
  * ends in [UpdateFailure.RateLimited], the github.com Atom feed of
  * the same releases is tried as a fallback: it is served outside the
@@ -180,10 +234,34 @@ object UpdateChecker {
     private const val ATOM_URL =
         "https://github.com/liyuzhou79-star/TuxunDL/releases.atom"
 
-    /** SharedPreferences file holding the list ETag + last good body. */
+    /**
+     * Legacy SharedPreferences cache keys (#215): the ETag/body used
+     * to live there; they are migrated to files on first read and
+     * the preference entries removed. The prefs file itself is
+     * shared with [UpdateCheckCenter]'s small verdict fields.
+     */
     private const val CACHE_PREFS = "update_check"
     private const val KEY_ETAG = "releases_etag"
     private const val KEY_BODY = "releases_body"
+
+    /** File-cache names inside [updateCacheDir] (#215). */
+    private const val CACHE_ETAG_FILE = "releases-etag.txt"
+    private const val CACHE_BODY_FILE = "releases-body.json"
+
+    /**
+     * Response size ceilings (#215): a body larger than this is
+     * refused instead of being read whole into memory. The list
+     * carries 30 releases with notes and asset metadata, hence
+     * the generous bound; a single release / the Atom feed need
+     * far less, and an error body only has to show whether it
+     * mentions the rate limit.
+     */
+    private const val MAX_LIST_BYTES = 4 * 1024 * 1024
+    private const val MAX_SINGLE_BYTES = 2 * 1024 * 1024
+    private const val MAX_ERROR_BYTES = 64 * 1024
+
+    /** A response body ran past its size ceiling (#215). */
+    private class BodyTooLargeException : Exception()
 
     /** Tag link inside one Atom entry: …/releases/tag/<tag>. */
     private val ATOM_TAG = Regex("""href="https://github\.com/liyuzhou79-star/TuxunDL/releases/tag/([^"]+)"""")
@@ -194,6 +272,10 @@ object UpdateChecker {
 
     /** Windows release tags look like `win-v1.0.1`. */
     private val WINDOWS_TAG = Regex("""^win-v(\d+\.\d+\.\d+)$""")
+
+    /** A "versionCode: N" line in release notes (#213). */
+    private val VERSION_CODE_LINE =
+        Regex("""(?m)^\s*versionCode\s*[:=]\s*(\d+)\s*$""")
 
     private sealed interface FetchOutcome {
         data class Ok(
@@ -250,10 +332,17 @@ object UpdateChecker {
         }
 
         if (outcome is FetchOutcome.Error &&
-            outcome.failure == UpdateFailure.RateLimited
+            (outcome.failure == UpdateFailure.RateLimited ||
+                outcome.failure == UpdateFailure.Parse)
         ) {
-            // The API quota for this IP is gone; the Atom feed lives
-            // outside that quota and still names the newest releases.
+            // RateLimited: the API quota for this IP is gone; the
+            // Atom feed lives outside that quota and still names
+            // the newest releases. Parse (#208): the newest Android
+            // tag may have been pushed out of the 30-entry list
+            // window by a desktop release burst (and the latest
+            // endpoint then answers with a desktop tag), which is
+            // not a broken server — the Atom feed gets its chance
+            // before the check is reported as failed.
             val atom = fetchAtom()
             if (atom is FetchOutcome.Ok) {
                 outcome = atom
@@ -265,7 +354,13 @@ object UpdateChecker {
             is FetchOutcome.Ok -> {
                 val info = outcome.info
 
-                if (isNewer(info.version, currentVersion)) {
+                if (isNewer(
+                        info.version,
+                        currentVersion,
+                        info.versionCode,
+                        installedVersionCode(context),
+                    )
+                ) {
                     UpdateCheckResult.UpdateAvailable(info, outcome.windows)
                 } else {
                     UpdateCheckResult.UpToDate(
@@ -278,6 +373,22 @@ object UpdateChecker {
         }
     }
 
+    /** Installed versionCode, or -1 when it cannot be read (#213). */
+    private fun installedVersionCode(context: Context): Long {
+        return try {
+            val info = context.packageManager
+                .getPackageInfo(context.packageName, 0)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                info.longVersionCode
+            } else {
+                @Suppress("DEPRECATION")
+                info.versionCode.toLong()
+            }
+        } catch (e: Exception) {
+            -1L
+        }
+    }
+
     /**
      * The release list, with ETag revalidation: a cached ETag goes out
      * as If-None-Match, and a 304 answer (free of API quota) replays
@@ -286,15 +397,22 @@ object UpdateChecker {
      * check onto the 304 path. Errors classify exactly like [fetch].
      * [forceFresh] skips the If-None-Match header (a 304 is then
      * impossible), but a 200 still refreshes the cache as usual.
+     *
+     * The cache is a pair of files, not SharedPreferences (#215),
+     * and the body is read with a size ceiling. A 304 replay that
+     * no longer parses — parsing rules changed in an app update, a
+     * truncated write from before the file cache — clears the cache
+     * and refetches unconditionally once instead of failing every
+     * automatic check forever (#214); a 304 with no usable cached
+     * body does the same rather than surfacing as a server error.
      */
     private suspend fun fetchList(
         context: Context,
         forceFresh: Boolean = false,
+        retriedAfter304: Boolean = false,
     ): FetchOutcome =
         withContext(Dispatchers.IO) {
-            val prefs = context.getSharedPreferences(CACHE_PREFS, Context.MODE_PRIVATE)
-            val etag = prefs.getString(KEY_ETAG, null)
-            val cachedBody = prefs.getString(KEY_BODY, null)
+            val cache = readListCache(context)
 
             val connection = try {
                 URL(RELEASES_URL).openConnection() as HttpURLConnection
@@ -307,8 +425,8 @@ object UpdateChecker {
                 connection.readTimeout = 12000
                 connection.setRequestProperty("User-Agent", "TuxunDL-Android")
                 connection.setRequestProperty("Accept", "application/vnd.github+json")
-                if (etag != null && !forceFresh) {
-                    connection.setRequestProperty("If-None-Match", etag)
+                if (cache != null && !forceFresh) {
+                    connection.setRequestProperty("If-None-Match", cache.first)
                 }
 
                 val responseCode = try {
@@ -328,10 +446,29 @@ object UpdateChecker {
                     return@withContext FetchOutcome.Error(UpdateFailure.Network)
                 }
 
-                if (responseCode == HttpURLConnection.HTTP_NOT_MODIFIED &&
-                    cachedBody != null
-                ) {
-                    return@withContext parseListBody(cachedBody)
+                if (responseCode == HttpURLConnection.HTTP_NOT_MODIFIED) {
+                    if (cache != null && !forceFresh) {
+                        val replayed = parseListBody(cache.second)
+                        if (replayed is FetchOutcome.Ok) {
+                            return@withContext replayed
+                        }
+                        // #214: the cached body no longer parses;
+                        // drop it so no later check replays it.
+                        clearListCache(context)
+                    }
+                    // #214: 304 with nothing usable to replay is a
+                    // cache problem, not a server error — refetch
+                    // unconditionally once, then give up as a
+                    // network failure rather than Server(304).
+                    if (!retriedAfter304) {
+                        connection.disconnect()
+                        return@withContext fetchList(
+                            context,
+                            forceFresh = true,
+                            retriedAfter304 = true,
+                        )
+                    }
+                    return@withContext FetchOutcome.Error(UpdateFailure.Network)
                 }
 
                 if (responseCode != HttpURLConnection.HTTP_OK) {
@@ -341,7 +478,9 @@ object UpdateChecker {
                 }
 
                 val body = try {
-                    connection.inputStream.bufferedReader().readText()
+                    readLimited(connection, MAX_LIST_BYTES)
+                } catch (e: BodyTooLargeException) {
+                    return@withContext FetchOutcome.Error(UpdateFailure.Parse)
                 } catch (e: Exception) {
                     return@withContext FetchOutcome.Error(UpdateFailure.Network)
                 }
@@ -349,10 +488,11 @@ object UpdateChecker {
                 val parsed = parseListBody(body)
 
                 if (parsed is FetchOutcome.Ok) {
-                    prefs.edit()
-                        .putString(KEY_ETAG, connection.getHeaderField("ETag"))
-                        .putString(KEY_BODY, body)
-                        .apply()
+                    writeListCache(
+                        context,
+                        connection.getHeaderField("ETag"),
+                        body,
+                    )
                 }
 
                 parsed
@@ -360,6 +500,125 @@ object UpdateChecker {
                 connection.disconnect()
             }
         }
+
+    /**
+     * The cached (ETag, body) pair, or null for "no cache" (#215).
+     * Reads the file cache first; a legacy SharedPreferences cache
+     * from before the file cache is migrated into files and its
+     * preference entries removed. Anything unreadable, oversized
+     * or incomplete (ETag without body or the reverse) counts as
+     * no cache and never throws — the check then simply fetches
+     * in full.
+     */
+    private fun readListCache(context: Context): Pair<String, String>? {
+        val dir = updateCacheDir(context)
+        val etag = readCacheText(File(dir, CACHE_ETAG_FILE), MAX_ERROR_BYTES)
+            ?.trim()?.takeIf { it.isNotEmpty() }
+        val body = readCacheText(File(dir, CACHE_BODY_FILE), MAX_LIST_BYTES)
+
+        if (etag != null && body != null) return etag to body
+
+        // Legacy migration: the pre-#215 cache in SharedPreferences.
+        val prefs = context.getSharedPreferences(CACHE_PREFS, Context.MODE_PRIVATE)
+        val legacyEtag = try {
+            prefs.getString(KEY_ETAG, null)
+        } catch (e: Exception) {
+            null
+        }
+        val legacyBody = try {
+            prefs.getString(KEY_BODY, null)
+        } catch (e: Exception) {
+            null
+        }
+
+        if (legacyEtag.isNullOrEmpty() || legacyBody.isNullOrEmpty() ||
+            legacyBody.length > MAX_LIST_BYTES
+        ) {
+            if (legacyEtag != null || legacyBody != null) {
+                // Unusable legacy entries: drop them so they are
+                // not re-read (and do not bloat prefs) forever.
+                prefs.edit().remove(KEY_ETAG).remove(KEY_BODY).apply()
+            }
+            // An orphan half of the file pair (crash between the
+            // two writes) is not a cache either; drop it so it can
+            // never pair up with a later write by accident.
+            File(dir, CACHE_ETAG_FILE).delete()
+            File(dir, CACHE_BODY_FILE).delete()
+            return null
+        }
+
+        if (writeCacheText(File(dir, CACHE_BODY_FILE), legacyBody) &&
+            writeCacheText(File(dir, CACHE_ETAG_FILE), legacyEtag)
+        ) {
+            prefs.edit().remove(KEY_ETAG).remove(KEY_BODY).apply()
+        }
+        // Even when the file write failed, the legacy pair is
+        // usable for this check; migration retries next time.
+        return legacyEtag to legacyBody
+    }
+
+    /** Store a freshly parsed list body + its ETag as files (#215). */
+    private fun writeListCache(context: Context, etag: String?, body: String) {
+        val dir = updateCacheDir(context)
+        if (etag.isNullOrEmpty()) {
+            // No ETag to revalidate with: a body alone can never be
+            // replayed, so keep no cache at all.
+            clearListCache(context)
+            return
+        }
+        if (writeCacheText(File(dir, CACHE_BODY_FILE), body) &&
+            writeCacheText(File(dir, CACHE_ETAG_FILE), etag)
+        ) {
+            context.getSharedPreferences(CACHE_PREFS, Context.MODE_PRIVATE)
+                .edit().remove(KEY_ETAG).remove(KEY_BODY).apply()
+        }
+    }
+
+    /** Drop the list cache, files and any legacy entries (#214). */
+    private fun clearListCache(context: Context) {
+        val dir = updateCacheDir(context)
+        File(dir, CACHE_ETAG_FILE).delete()
+        File(dir, CACHE_BODY_FILE).delete()
+        try {
+            context.getSharedPreferences(CACHE_PREFS, Context.MODE_PRIVATE)
+                .edit().remove(KEY_ETAG).remove(KEY_BODY).apply()
+        } catch (e: Exception) {
+            // Cache housekeeping must never fail the check itself.
+        }
+    }
+
+    /**
+     * Read a response body as UTF-8 with a hard size ceiling
+     * (#215): Content-Length is judged up front when present, and
+     * the stream itself is cut off at [maxBytes] either way, so an
+     * abnormally large answer cannot exhaust memory. Throws
+     * [BodyTooLargeException] past the ceiling.
+     */
+    private fun readLimited(
+        connection: HttpURLConnection,
+        maxBytes: Int,
+    ): String {
+        if (connection.contentLengthLong > maxBytes) {
+            throw BodyTooLargeException()
+        }
+        return readLimited(connection.inputStream, maxBytes)
+    }
+
+    private fun readLimited(input: InputStream, maxBytes: Int): String {
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        var total = 0
+        input.use { stream ->
+            while (true) {
+                val read = stream.read(buffer)
+                if (read < 0) break
+                total += read
+                if (total > maxBytes) throw BodyTooLargeException()
+                out.write(buffer, 0, read)
+            }
+        }
+        return String(out.toByteArray(), Charsets.UTF_8)
+    }
 
     private suspend fun fetchLatest(): FetchOutcome =
         fetch(LATEST_URL) { body -> parseLatestBody(body) }
@@ -378,33 +637,43 @@ object UpdateChecker {
         var windows: WindowsInfo? = null
 
         // Chunk 0 is the feed header (no tag link); entries follow.
+        // #208: scan the whole feed and keep the highest version
+        // per platform — creation order is not version order (an
+        // old-version hotfix re-published later must not pose as
+        // the newest release, nor hide the real one).
         for (entry in body.split("<entry>")) {
             val tag = ATOM_TAG.find(entry)?.groupValues?.get(1) ?: continue
             val updated = ATOM_UPDATED.find(entry)?.groupValues?.get(1) ?: ""
 
-            if (android == null && ANDROID_TAG.matches(tag)) {
-                android = UpdateInfo(
-                    version = tag.removePrefix("v"),
-                    downloadUrl = null,
-                    pageUrl = "https://github.com/liyuzhou79-star/TuxunDL" +
-                        "/releases/tag/$tag",
-                    notes = "",
-                    publishedAt = updated,
-                )
+            if (ANDROID_TAG.matches(tag)) {
+                val version = tag.removePrefix("v")
+                if (android == null ||
+                    compareVersions(version, android.version) > 0
+                ) {
+                    android = UpdateInfo(
+                        version = version,
+                        downloadUrl = null,
+                        pageUrl = "https://github.com/liyuzhou79-star/TuxunDL" +
+                            "/releases/tag/$tag",
+                        notes = "",
+                        publishedAt = updated,
+                    )
+                }
             }
 
-            if (windows == null) {
-                WINDOWS_TAG.matchEntire(tag)?.let { match ->
+            WINDOWS_TAG.matchEntire(tag)?.let { match ->
+                val version = match.groupValues[1]
+                if (windows == null ||
+                    compareVersions(version, windows.version) > 0
+                ) {
                     windows = WindowsInfo(
-                        version = match.groupValues[1],
+                        version = version,
                         pageUrl = "https://github.com/liyuzhou79-star/TuxunDL" +
                             "/releases/tag/$tag",
                         publishedAt = updated,
                     )
                 }
             }
-
-            if (android != null && windows != null) break
         }
 
         return if (android != null) {
@@ -431,10 +700,12 @@ object UpdateChecker {
     private fun parseListBodyUnchecked(body: String): FetchOutcome {
         val releases = JSONArray(body)
 
-        // One pass over the newest-first list: the first Android tag
-        // is the newest Android release, the first `win-v` tag is the
-        // newest Windows release. Both are reported; only the Android
-        // one decides the update verdict.
+        // One pass over the whole list, keeping the highest version
+        // per platform (#208): the list is creation-ordered, so the
+        // first Android tag is only the most recently created one —
+        // a re-published old-version hotfix would otherwise pose as
+        // the newest release (or mask it). Only the Android winner
+        // decides the update verdict; Windows is a hint.
         var android: UpdateInfo? = null
         var windows: WindowsInfo? = null
 
@@ -445,21 +716,27 @@ object UpdateChecker {
 
             val tag = json.optString("tag_name")
 
-            if (android == null && ANDROID_TAG.matches(tag)) {
-                android = infoFrom(json, tag.removePrefix("v"))
+            if (ANDROID_TAG.matches(tag)) {
+                val version = tag.removePrefix("v")
+                if (android == null ||
+                    compareVersions(version, android.version) > 0
+                ) {
+                    android = infoFrom(json, version)
+                }
             }
 
-            if (windows == null) {
-                WINDOWS_TAG.matchEntire(tag)?.let { match ->
+            WINDOWS_TAG.matchEntire(tag)?.let { match ->
+                val version = match.groupValues[1]
+                if (windows == null ||
+                    compareVersions(version, windows.version) > 0
+                ) {
                     windows = WindowsInfo(
-                        version = match.groupValues[1],
+                        version = version,
                         pageUrl = httpsUrlOrNull(json.optString("html_url")),
                         publishedAt = json.optString("published_at"),
                     )
                 }
             }
-
-            if (android != null && windows != null) break
         }
 
         return if (android != null) {
@@ -497,6 +774,7 @@ object UpdateChecker {
 
     private fun infoFrom(json: JSONObject, version: String): UpdateInfo {
         val asset = pickAsset(json.optJSONArray("assets"))
+        val notes = json.optString("body")
 
         return UpdateInfo(
             version = version,
@@ -504,8 +782,14 @@ object UpdateChecker {
             downloadSize = asset?.size ?: -1L,
             downloadName = asset?.name ?: "",
             pageUrl = httpsUrlOrNull(json.optString("html_url")),
-            notes = json.optString("body"),
+            notes = notes,
             publishedAt = json.optString("published_at"),
+            // #213: tags carry no versionCode; a release that
+            // states one on its own notes line ("versionCode: N")
+            // lets the verdict compare codes as well, so a
+            // same-name hotfix is not invisible. Absent = unknown.
+            versionCode = VERSION_CODE_LINE.find(notes)
+                ?.groupValues?.get(1)?.toLongOrNull() ?: -1L,
         )
     }
 
@@ -551,7 +835,9 @@ object UpdateChecker {
             }
 
             val body = try {
-                connection.inputStream.bufferedReader().readText()
+                readLimited(connection, MAX_SINGLE_BYTES)
+            } catch (e: BodyTooLargeException) {
+                return@withContext FetchOutcome.Error(UpdateFailure.Parse)
             } catch (e: Exception) {
                 return@withContext FetchOutcome.Error(UpdateFailure.Network)
             }
@@ -582,8 +868,13 @@ object UpdateChecker {
         if (code == 403 || code == 429) {
             val remaining = connection.getHeaderField("X-RateLimit-Remaining")
             val body = try {
-                connection.errorStream?.bufferedReader()?.readText()
+                connection.errorStream?.let {
+                    readLimited(it, MAX_ERROR_BYTES)
+                }
             } catch (e: Exception) {
+                // Includes BodyTooLargeException: an error body
+                // past the ceiling is not read whole just to look
+                // for two words; the header check above still runs.
                 null
             }
 
@@ -603,9 +894,15 @@ object UpdateChecker {
      * asset; the standard package takes a non-legacy asset for the device's
      * ABI (arm64 when supported, otherwise armeabi-v7a). Since 1.7.5 the
      * release page carries a `-paid-` and a `-free-` APK per ABI: stay on
-     * the same variant this build was compiled with, and fall back to the
-     * plain ABI match for older releases whose file names carry no variant
-     * marker. Null when the release has no matching asset.
+     * the same variant this build was compiled with. The plain-ABI
+     * fallback exists only for older releases whose file names carry
+     * no variant marker at all (#209) — when the release does carry
+     * variant markers but not this build's variant, the answer is
+     * null (browser fallback), never a silent variant swap. Only
+     * `.apk` files are candidates, so a same-named symbol/mapping
+     * file can never be picked, and a device supporting neither
+     * arm64 nor armeabi-v7a (x86-only) gets null instead of an APK
+     * without its native libraries. Null when nothing matches.
      */
     private fun pickAsset(assets: JSONArray?): PickedAsset? {
         if (assets == null) return null
@@ -619,7 +916,10 @@ object UpdateChecker {
 
             // Audit #206: a non-https asset URL is not a download
             // candidate at all; callers fall back to the page.
-            if (name.isNotEmpty() && httpsUrlOrNull(url) != null) {
+            // #209: and only a real .apk file is a candidate.
+            if (name.endsWith(".apk", ignoreCase = true) &&
+                httpsUrlOrNull(url) != null
+            ) {
                 candidates += PickedAsset(
                     name = name,
                     url = url,
@@ -630,40 +930,130 @@ object UpdateChecker {
 
         val isLegacyPackage = packageName.endsWith(".legacy")
         val deviceSupportsArm64 = Build.SUPPORTED_ABIS.contains("arm64-v8a")
+        val deviceSupportsArm32 = Build.SUPPORTED_ABIS.contains("armeabi-v7a")
         val variantMarker = if (BuildConfig.PAYWALL_ENABLED) "paid" else "free"
+        val hasVariantMarker = candidates.any {
+            val lower = it.name.lowercase()
+            lower.contains("paid") || lower.contains("free")
+        }
+
+        fun pick(legacy: Boolean, abiMarker: String): PickedAsset? {
+            fun matches(asset: PickedAsset, variant: Boolean): Boolean {
+                val lower = asset.name.lowercase()
+                return lower.contains("legacy") == legacy &&
+                    lower.contains(abiMarker) &&
+                    (!variant || lower.contains(variantMarker))
+            }
+            return candidates.firstOrNull { matches(it, variant = true) }
+                ?: if (hasVariantMarker) {
+                    null
+                } else {
+                    candidates.firstOrNull { matches(it, variant = false) }
+                }
+        }
 
         return when {
-            isLegacyPackage -> candidates.firstOrNull {
-                it.name.contains("legacy") && it.name.contains("armeabi-v7a")
-            }
-
-            deviceSupportsArm64 -> candidates.firstOrNull {
-                !it.name.contains("legacy") && it.name.contains("arm64") && it.name.contains(variantMarker)
-            } ?: candidates.firstOrNull {
-                !it.name.contains("legacy") && it.name.contains("arm64")
-            }
-
-            else -> candidates.firstOrNull {
-                !it.name.contains("legacy") && it.name.contains("armeabi-v7a") && it.name.contains(variantMarker)
-            } ?: candidates.firstOrNull {
-                !it.name.contains("legacy") && it.name.contains("armeabi-v7a")
-            }
+            isLegacyPackage -> pick(legacy = true, abiMarker = "armeabi-v7a")
+            deviceSupportsArm64 -> pick(legacy = false, abiMarker = "arm64")
+            deviceSupportsArm32 -> pick(legacy = false, abiMarker = "armeabi-v7a")
+            else -> null
         }
     }
 
-    /** Segment-wise numeric comparison: is [remote] strictly newer than [local]? */
-    fun isNewer(remote: String, local: String): Boolean {
-        val remoteParts = remote.split(".").map { it.toIntOrNull() ?: 0 }
-        val localParts = local.split(".").map { it.toIntOrNull() ?: 0 }
+    /**
+     * Is [remote] strictly newer than [local]? (#213)
+     *
+     * Version names compare segment by segment, but a segment is
+     * no longer forced through toIntOrNull() ?: 0: a suffixed
+     * segment keeps its number ("25-beta" is 25, pre-release), a
+     * segment too large for Int still compares correctly, and a
+     * release segment outranks the same number with a suffix — so
+     * a local "1.7.25-beta" is neither older than 1.7.24 (the old
+     * downgrade prompt) nor already at 1.7.25.
+     *
+     * When both versionCodes are known they are compared too:
+     * equal names with a higher remote code (a same-name hotfix)
+     * count as newer, and a remote code that is not higher vetoes
+     * the update even when the name looks newer, because the
+     * installer would refuse it anyway. Unknown codes (-1, the
+     * norm for a tag) leave the name verdict standing.
+     */
+    fun isNewer(
+        remote: String,
+        local: String,
+        remoteVersionCode: Long = -1L,
+        localVersionCode: Long = -1L,
+    ): Boolean {
+        if (remoteVersionCode > 0 && localVersionCode > 0) {
+            if (remoteVersionCode <= localVersionCode) return false
+            if (compareVersions(remote, local) == 0) return true
+        }
+        return compareVersions(remote, local) > 0
+    }
 
-        for (i in 0 until maxOf(remoteParts.size, localParts.size)) {
-            val r = remoteParts.getOrElse(i) { 0 }
-            val l = localParts.getOrElse(i) { 0 }
+    /**
+     * Segment-wise version comparison: negative/zero/positive as
+     * [a] is older than / equal to / newer than [b] (#208/#213).
+     * See [isNewer] for the suffix and oversized-segment rules.
+     */
+    internal fun compareVersions(a: String, b: String): Int {
+        val aParts = a.trim().removePrefix("v").substringBefore('+')
+            .split(".")
+        val bParts = b.trim().removePrefix("v").substringBefore('+')
+            .split(".")
 
-            if (r != l) return r > l
+        for (i in 0 until maxOf(aParts.size, bParts.size)) {
+            val aSeg = parseSegment(aParts.getOrElse(i) { "" })
+            val bSeg = parseSegment(bParts.getOrElse(i) { "" })
+
+            val byNumber = compareNumeric(aSeg.first, bSeg.first)
+            if (byNumber != 0) return byNumber
+
+            // Same number: no suffix (a release) outranks a suffix
+            // (a pre-release); two suffixes compare as text. A
+            // missing segment parses as (0, "") and a suffix-only
+            // segment as (0, suffix), so "1.7.25.beta" counts as
+            // older than the plain "1.7.25" release but never
+            // older than "1.7.24" (".debug" is normalised away in
+            // parseSegment: a build flavour, not a pre-release).
+            if (aSeg.second != bSeg.second) {
+                if (aSeg.second.isEmpty()) return 1
+                if (bSeg.second.isEmpty()) return -1
+                return aSeg.second.compareTo(bSeg.second)
+            }
         }
 
-        return false
+        return 0
+    }
+
+    /**
+     * One version segment as (digits, suffix): "25-beta" is
+     * ("25", "-beta"), "beta" is ("0", "beta"), "" is ("0", "").
+     * Digits stay a string so oversized segments compare exactly
+     * instead of overflowing Int/Long (#213).
+     */
+    private fun parseSegment(segment: String): Pair<String, String> {
+        val trimmed = segment.trim()
+        // The debug build type appends ".debug" to the version
+        // name; that is a build flavour, not a pre-release, and
+        // must not make the same release look like an update.
+        if (trimmed == "debug") return "0" to ""
+        val digits = trimmed.takeWhile { it.isDigit() }
+        return if (digits.isEmpty()) {
+            "0" to trimmed
+        } else {
+            digits to trimmed.substring(digits.length)
+        }
+    }
+
+    /** Numeric comparison of digit strings of any length. */
+    private fun compareNumeric(a: String, b: String): Int {
+        val aNorm = a.trimStart('0')
+        val bNorm = b.trimStart('0')
+        if (aNorm.length != bNorm.length) {
+            return if (aNorm.length > bNorm.length) 1 else -1
+        }
+        return aNorm.compareTo(bNorm)
     }
 }
 
@@ -711,7 +1101,20 @@ object UpdateCheckCenter {
     private const val KEY_DOWNLOAD_SIZE = "state_download_size"
     private const val KEY_DOWNLOAD_NAME = "state_download_name"
     private const val KEY_PAGE_URL = "state_page_url"
+    /**
+     * Legacy notes key (#215): release notes used to be stored in
+     * SharedPreferences, duplicating the list body; they now live
+     * in [NOTES_FILE] and this entry is only read as a migration
+     * fallback, then removed on the next write.
+     */
     private const val KEY_NOTES = "state_notes"
+    private const val KEY_VERSION_CODE = "state_version_code"
+
+    /** Stored release-notes file inside [updateCacheDir] (#215). */
+    private const val NOTES_FILE = "state-notes.md"
+
+    /** Ceiling for the stored-notes file read (#215). */
+    private const val MAX_NOTES_BYTES = 2 * 1024 * 1024
     private const val KEY_PUBLISHED_AT = "state_published_at"
     private const val KEY_WIN_VERSION = "state_win_version"
     private const val KEY_WIN_PAGE_URL = "state_win_page_url"
@@ -936,8 +1339,20 @@ object UpdateCheckCenter {
                     pageUrl = httpsUrlOrNull(
                         prefs.getString(KEY_PAGE_URL, null),
                     ),
-                    notes = prefs.getString(KEY_NOTES, "") ?: "",
+                    // #215: notes from their file; a legacy
+                    // SharedPreferences copy is the migration
+                    // fallback. Unreadable either way = no notes,
+                    // never a crash.
+                    notes = readCacheText(
+                        File(updateCacheDir(context), NOTES_FILE),
+                        MAX_NOTES_BYTES,
+                    ) ?: try {
+                        prefs.getString(KEY_NOTES, "") ?: ""
+                    } catch (e: Exception) {
+                        ""
+                    },
                     publishedAt = publishedAt,
+                    versionCode = prefs.getLong(KEY_VERSION_CODE, -1L),
                 ),
                 windows = windows,
             )
@@ -984,8 +1399,17 @@ object UpdateCheckCenter {
                         KEY_PAGE_URL,
                         httpsUrlOrNull(result.info.pageUrl),
                     )
-                    .putString(KEY_NOTES, result.info.notes)
                     .putString(KEY_PUBLISHED_AT, result.info.publishedAt)
+                    .putLong(KEY_VERSION_CODE, result.info.versionCode)
+                // #215: notes go to their file, not prefs; only a
+                // failed file write keeps the legacy prefs copy as
+                // a fallback so the notes are not lost outright.
+                val notesFile = File(updateCacheDir(context), NOTES_FILE)
+                if (writeCacheText(notesFile, result.info.notes)) {
+                    editor.remove(KEY_NOTES)
+                } else {
+                    editor.putString(KEY_NOTES, result.info.notes)
+                }
                 writeWindows(editor, result.windows)
             }
 
@@ -996,8 +1420,10 @@ object UpdateCheckCenter {
                     .putLong(KEY_DOWNLOAD_SIZE, -1L)
                     .putString(KEY_DOWNLOAD_NAME, null)
                     .putString(KEY_PAGE_URL, null)
-                    .putString(KEY_NOTES, null)
+                    .remove(KEY_NOTES)
                     .putString(KEY_PUBLISHED_AT, result.publishedAt)
+                    .putLong(KEY_VERSION_CODE, -1L)
+                File(updateCacheDir(context), NOTES_FILE).delete()
                 writeWindows(editor, result.windows)
             }
 
