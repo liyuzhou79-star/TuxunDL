@@ -15,8 +15,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -24,7 +26,9 @@ import com.tuxundl.android.core.model.ConfigurationOverride
 import com.tuxundl.android.core.model.LogMessage
 import com.tuxundl.android.core.model.TunnelState
 import com.tuxundl.android.design.OverrideSettingsDesign
+import com.tuxundl.android.util.DnsAntiLeak
 import com.tuxundl.android.design.R as DesignR
+import kotlinx.coroutines.launch
 
 /** State holder for the two override settings screens. */
 class OverrideUiState {
@@ -49,6 +53,16 @@ fun OverrideSettingsScreen(
 
     var dnsEnable by remember { mutableStateOf(configuration.dns.enable) }
     val dnsDepsEnabled = dnsEnable != false
+
+    // 1.7.22: hand-editing a DNS anti-leak preset field on this page
+    // turns the anti-leak switch off (snapshot voided) instead of
+    // leaving it showing "on" over changed values. Checked on every
+    // preset-field edit; the values themselves persist as before.
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    fun checkDnsAntiLeak() {
+        scope.launch { DnsAntiLeak.checkManualModification(context, configuration) }
+    }
 
     Scaffold(
         snackbarHost = { SnackbarHost(state.snackbarHostState) },
@@ -219,6 +233,7 @@ fun OverrideSettingsScreen(
                     set = {
                         configuration.dns.enable = it
                         dnsEnable = it
+                        checkDnsAntiLeak()
                     },
                     labels = listOf(
                         stringResource(DesignR.string.dont_modify),
@@ -273,20 +288,29 @@ fun OverrideSettingsScreen(
                         stringResource(DesignR.string.mapping),
                     ),
                     get = { configuration.dns.enhancedMode },
-                    set = { configuration.dns.enhancedMode = it },
+                    set = {
+                        configuration.dns.enhancedMode = it
+                        checkDnsAntiLeak()
+                    },
                     enabled = dnsDepsEnabled,
                 )
                 OverrideListRow(
                     title = stringResource(DesignR.string.name_server),
                     get = { configuration.dns.nameServer },
-                    set = { configuration.dns.nameServer = it },
+                    set = {
+                        configuration.dns.nameServer = it
+                        checkDnsAntiLeak()
+                    },
                     placeholder = dontModify,
                     enabled = dnsDepsEnabled,
                 )
                 OverrideListRow(
                     title = stringResource(DesignR.string.fallback),
                     get = { configuration.dns.fallback },
-                    set = { configuration.dns.fallback = it },
+                    set = {
+                        configuration.dns.fallback = it
+                        checkDnsAntiLeak()
+                    },
                     placeholder = dontModify,
                     enabled = dnsDepsEnabled,
                 )
