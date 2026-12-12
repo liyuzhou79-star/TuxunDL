@@ -26,6 +26,16 @@ object SettingsStore {
 
     private val json = Json { ignoreUnknownKeys = true }
 
+    /**
+     * #63: guards every read-merge-write cycle. write() reads the
+     * whole file, merges and writes it back, so two writers racing
+     * (a settings toggle vs. the startup auto-backup timestamp)
+     * could lose each other's update. Single getters stay lock-free:
+     * the atomic move in [writeTextAtomic] means a reader always
+     * sees one complete file or the other.
+     */
+    private val lock = Any()
+
     private fun read(): Map<String, kotlinx.serialization.json.JsonElement> {
         if (!file.exists()) return emptyMap()
         return runCatching {
@@ -79,10 +89,12 @@ object SettingsStore {
     }
 
     private fun write(values: Map<String, kotlinx.serialization.json.JsonElement>) {
-        val merged = read() + values
-        writeTextAtomic(buildJsonObject {
-            merged.forEach { (key, value) -> put(key, value) }
-        }.toString())
+        synchronized(lock) {
+            val merged = read() + values
+            writeTextAtomic(buildJsonObject {
+                merged.forEach { (key, value) -> put(key, value) }
+            }.toString())
+        }
     }
 
     /** TUN mode on/off; system proxy is the default mode. */
@@ -93,9 +105,15 @@ object SettingsStore {
         write(mapOf("tunMode" to kotlinx.serialization.json.JsonPrimitive(value)))
     }
 
-    /** Local mixed port the core listens on. */
-    fun mixedPort(): Int =
-        read()["mixedPort"]?.jsonPrimitive?.intOrNull ?: 7890
+    /**
+     * Local mixed port the core listens on. #67: clamped on read —
+     * a hand-edited or damaged value outside 1024..65535 falls back
+     * to the default instead of reaching the core config.
+     */
+    fun mixedPort(): Int {
+        val port = read()["mixedPort"]?.jsonPrimitive?.intOrNull ?: 7890
+        return if (port in 1024..65535) port else 7890
+    }
 
     fun setMixedPort(value: Int) {
         write(mapOf("mixedPort" to kotlinx.serialization.json.JsonPrimitive(value)))
@@ -109,9 +127,17 @@ object SettingsStore {
     fun autoStart(): Boolean =
         read()["autoStart"]?.jsonPrimitive?.booleanOrNull ?: false
 
-    fun setAutoStart(value: Boolean) {
+    /**
+     * #66: apply to the system first and only persist on verified
+     * success, so the stored value never claims autostart is on
+     * when the system entry was not actually written (or off when
+     * it could not be removed). Returns whether it took effect;
+     * the settings page flips its switch back on false.
+     */
+    fun setAutoStart(value: Boolean): Boolean {
+        if (!applyAutoStart(value)) return false
         write(mapOf("autoStart" to kotlinx.serialization.json.JsonPrimitive(value)))
-        applyAutoStart(value)
+        return true
     }
 
     /**
@@ -121,7 +147,9 @@ object SettingsStore {
      * instead of waiting for the user to toggle the switch.
      */
     fun refreshAutoStartEntry() {
-        if (autoStart()) applyAutoStart(true)
+        if (autoStart() && !applyAutoStart(true)) {
+            log("开机自启条目刷新失败：系统条目没写成或回读校验没过")
+        }
     }
 
     /** Connect on launch when a subscription profile is ready. */
@@ -161,9 +189,21 @@ object SettingsStore {
         )
     }
 
-    /** Hours between automatic subscription refreshes (default 24). */
-    fun autoUpdateIntervalHours(): Int =
-        read()["autoUpdateIntervalHours"]?.jsonPrimitive?.intOrNull ?: 24
+    /**
+     * Hours between automatic subscription refreshes (default 24).
+     * #67: clamped on read — non-positive falls back to 24 (a
+     * negative interval would make every subscription permanently
+     * overdue), anything over 720 (30 days) is capped at 720.
+     */
+    fun autoUpdateIntervalHours(): Int {
+        val hours = read()["autoUpdateIntervalHours"]
+            ?.jsonPrimitive?.intOrNull ?: 24
+        return when {
+            hours <= 0 -> 24
+            hours > 720 -> 720
+            else -> hours
+        }
+    }
 
     fun setAutoUpdateIntervalHours(value: Int) {
         write(
@@ -174,9 +214,18 @@ object SettingsStore {
         )
     }
 
-    /** Core log verbosity, written into the generated config. */
-    fun logLevel(): String =
-        read()["logLevel"]?.jsonPrimitive?.contentOrNull ?: "info"
+    /**
+     * Core log verbosity, written into the generated config.
+     * #67: whitelisted on read; anything else falls back to "info".
+     */
+    fun logLevel(): String {
+        val level = read()["logLevel"]?.jsonPrimitive?.contentOrNull
+        return if (level in setOf("info", "warning", "error", "silent")) {
+            level!!
+        } else {
+            "info"
+        }
+    }
 
     fun setLogLevel(value: String) {
         write(mapOf("logLevel" to kotlinx.serialization.json.JsonPrimitive(value)))
@@ -188,8 +237,11 @@ object SettingsStore {
      * node). Written into the generated config like the log level,
      * so a change takes effect on the next connect.
      */
-    fun coreMode(): String =
-        read()["coreMode"]?.jsonPrimitive?.contentOrNull ?: "rule"
+    fun coreMode(): String {
+        // #67: whitelisted on read; anything else falls back to "rule".
+        val mode = read()["coreMode"]?.jsonPrimitive?.contentOrNull
+        return if (mode in setOf("rule", "global", "direct")) mode!! else "rule"
+    }
 
     fun setCoreMode(value: String) {
         write(mapOf("coreMode" to kotlinx.serialization.json.JsonPrimitive(value)))
@@ -344,10 +396,16 @@ object SettingsStore {
 
     /** Replace all settings at once, for backup restore. */
     fun restore(snapshot: kotlinx.serialization.json.JsonObject) {
-        writeTextAtomic(snapshot.toString())
-        // The system autostart entry is a side effect of its
-        // setting; re-apply it so a restored value actually takes hold.
-        applyAutoStart(autoStart())
+        synchronized(lock) {
+            writeTextAtomic(snapshot.toString())
+            // The system autostart entry is a side effect of its
+            // setting; re-apply it so a restored value actually
+            // takes hold. #66: a failure is logged, not fatal —
+            // the restore itself still counts as done.
+            if (!applyAutoStart(autoStart())) {
+                log("恢复备份后开机自启条目应用失败：系统条目与恢复的设置可能不一致")
+            }
+        }
     }
 
     /**
@@ -365,7 +423,7 @@ object SettingsStore {
         "autoUpdateIntervalHours",
         "logLevel",
         "coreMode",
-        "themeColorHex",
+        "themeColor",
         "autoBackupWeekly",
     )
 
@@ -376,44 +434,78 @@ object SettingsStore {
      * themselves live in a different store entirely.
      */
     fun resetToDefaults() {
-        val kept = read().filterKeys { it !in preferenceKeys }
-        writeTextAtomic(buildJsonObject {
-            kept.forEach { (key, value) -> put(key, value) }
-        }.toString())
-        // Autostart has a system side effect; re-apply it so the
-        // default (off) removes any entry a previous value created.
-        applyAutoStart(autoStart())
-    }
-
-    private fun applyAutoStart(value: Boolean) {
-        if (Platform.isLinux) {
-            applyAutoStartLinux(value)
-            return
-        }
-        if (Platform.isMac) {
-            applyAutoStartMac(value)
-            return
-        }
-        if (!Elevation.isWindows()) return
-        val key = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"
-        runCatching {
-            if (value) {
-                val exe = ProcessHandle.current().info().command().orElse("")
-                if (exe.isNotBlank()) {
-                    // #24: autostart goes straight to the tray —
-                    // --minimized keeps the main window hidden at
-                    // sign-in; a manual launch still shows it.
-                    ProcessBuilder(
-                        "reg", "add", key, "/v", "TuxunDL", "/t", "REG_SZ",
-                        "/d", "\"$exe\" --minimized", "/f",
-                    ).start().waitFor()
-                }
-            } else {
-                ProcessBuilder("reg", "delete", key, "/v", "TuxunDL", "/f")
-                    .start().waitFor()
+        synchronized(lock) {
+            val kept = read().filterKeys { it !in preferenceKeys }
+            writeTextAtomic(buildJsonObject {
+                kept.forEach { (key, value) -> put(key, value) }
+            }.toString())
+            // Autostart has a system side effect; re-apply it so
+            // the default (off) removes any entry a previous value
+            // created. #66: a failure is logged, not fatal.
+            if (!applyAutoStart(autoStart())) {
+                log("恢复默认设置后开机自启条目移除失败：系统条目可能还在")
             }
         }
     }
+
+    /**
+     * #66: write (or remove) the system autostart entry and verify
+     * by reading it back. Returns true only when the system state
+     * provably matches [value] — the old fire-and-forget version
+     * swallowed every failure, so the UI showed "on" while nothing
+     * was registered.
+     */
+    private fun applyAutoStart(value: Boolean): Boolean {
+        if (Platform.isLinux) return applyAutoStartLinux(value)
+        if (Platform.isMac) return applyAutoStartMac(value)
+        if (!Elevation.isWindows()) return false
+        val key = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"
+        return runCatching {
+            if (value) {
+                val exe = ProcessHandle.current().info().command().orElse("")
+                if (exe.isBlank()) return@runCatching false
+                // #24: autostart goes straight to the tray —
+                // --minimized keeps the main window hidden at
+                // sign-in; a manual launch still shows it.
+                ProcessBuilder(
+                    "reg", "add", key, "/v", "TuxunDL", "/t", "REG_SZ",
+                    "/d", "\"$exe\" --minimized", "/f",
+                ).start().waitFor()
+                val (code, out) = queryAutoStartValue(key)
+                // reg.exe prints in the console code page, so a
+                // non-ASCII exe path can come back garbled; only
+                // demand the literal path when it is plain ASCII,
+                // and lean on the flag + exit code otherwise.
+                val exeOk = exe.any { it.code >= 128 } ||
+                    out.contains(exe, ignoreCase = true)
+                code == 0 && exeOk && out.contains("--minimized")
+            } else {
+                // Deleting a value that never existed exits
+                // non-zero; that is still success. The read-back
+                // decides: the value must be gone.
+                ProcessBuilder("reg", "delete", key, "/v", "TuxunDL", "/f")
+                    .start().waitFor()
+                val (code, _) = queryAutoStartValue(key)
+                code != 0 && code != -1
+            }
+        }.getOrElse { false }
+    }
+
+    /**
+     * Read the TuxunDL value under the Run [key] back with
+     * `reg query`. Returns the exit code to the captured output;
+     * exit code -1 means reg.exe could not even be launched, which
+     * must not be mistaken for "value absent".
+     */
+    private fun queryAutoStartValue(key: String): Pair<Int, String> =
+        runCatching {
+            val process = ProcessBuilder("reg", "query", key, "/v", "TuxunDL")
+                .redirectErrorStream(true)
+                .start()
+            val out = process.inputStream.readBytes()
+                .toString(Charsets.UTF_8)
+            process.waitFor() to out
+        }.getOrElse { -1 to "" }
 
     /**
      * Linux autostart is an XDG desktop entry in ~/.config/autostart,
@@ -422,14 +514,14 @@ object SettingsStore {
      * itself — the launcher path inside a mounted AppImage is
      * temporary — which the AppImage runtime exposes as $APPIMAGE.
      */
-    private fun applyAutoStartLinux(value: Boolean) {
+    private fun applyAutoStartLinux(value: Boolean): Boolean {
         val dir = File(System.getProperty("user.home"), ".config/autostart")
         val entry = File(dir, "tuxundl.desktop")
-        runCatching {
+        return runCatching {
             if (value) {
                 val exe = System.getenv("APPIMAGE")?.takeIf { it.isNotBlank() }
                     ?: ProcessHandle.current().info().command().orElse("")
-                if (exe.isBlank()) return
+                if (exe.isBlank()) return@runCatching false
                 dir.mkdirs()
                 // #24: --minimized = start in the tray only.
                 entry.writeText(
@@ -439,10 +531,14 @@ object SettingsStore {
                         "Exec=\"$exe\" --minimized\n" +
                         "X-GNOME-Autostart-enabled=true\n",
                 )
+                // #66: read back — the entry must exist and carry
+                // the tray flag.
+                entry.exists() && entry.readText().contains("--minimized")
             } else {
                 entry.delete()
+                !entry.exists()
             }
-        }
+        }.getOrElse { false }
     }
 
     /**
@@ -456,13 +552,13 @@ object SettingsStore {
      * login, and the app is already running when the user flips
      * the switch.
      */
-    private fun applyAutoStartMac(value: Boolean) {
+    private fun applyAutoStartMac(value: Boolean): Boolean {
         val dir = File(System.getProperty("user.home"), "Library/LaunchAgents")
         val entry = File(dir, "com.tuxundl.mac.plist")
-        runCatching {
+        return runCatching {
             if (value) {
                 val exe = ProcessHandle.current().info().command().orElse("")
-                if (exe.isBlank()) return
+                if (exe.isBlank()) return@runCatching false
                 dir.mkdirs()
                 entry.writeText(
                     "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" +
@@ -483,9 +579,13 @@ object SettingsStore {
                         "</dict>\n" +
                         "</plist>\n",
                 )
+                // #66: read back — the plist must exist and carry
+                // the tray flag.
+                entry.exists() && entry.readText().contains("--minimized")
             } else {
                 entry.delete()
+                !entry.exists()
             }
-        }
+        }.getOrElse { false }
     }
 }
