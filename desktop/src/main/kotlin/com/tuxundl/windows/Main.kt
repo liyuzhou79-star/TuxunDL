@@ -137,6 +137,25 @@ private fun logApp(message: String) {
     CoreBridge.log(message)
 }
 
+/**
+ * #76: take our tray icons out of the system tray before an
+ * exitProcess exit (the elevated handoff and the crash path).
+ * exitProcess skips Compose disposal, so without this Windows
+ * keeps a ghost icon in the tray until the mouse sweeps over it.
+ * Best-effort only: a tray that cannot be reached must never
+ * block the exit.
+ */
+private fun removeTrayIcons() {
+    runCatching {
+        if (java.awt.SystemTray.isSupported()) {
+            val tray = java.awt.SystemTray.getSystemTray()
+            tray.trayIcons.forEach { icon ->
+                runCatching { tray.remove(icon) }
+            }
+        }
+    }
+}
+
 /** #3: tell the user visibly instead of vanishing silently. */
 private fun showCrashDialog(error: Throwable) {
     if (!crashDialogShown.compareAndSet(false, true)) return
@@ -410,6 +429,7 @@ fun main(args: Array<String>) {
     } catch (t: Throwable) {
         logCrash(t)
         showCrashDialog(t)
+        removeTrayIcons()
         exitProcess(1)
     }
 }
@@ -419,6 +439,13 @@ private fun runMain(args: Array<String>) {
     // in the tray instead of popping the main window; a manual
     // launch has no such argument and shows the window as before.
     val startMinimized = args.contains("--minimized")
+
+    // #78: the elevated handoff instance carries --connect-now
+    // when the old instance was in the middle of connecting
+    // (manual power-button click or auto-connect), so the new
+    // instance connects right away instead of waiting for a
+    // second click when auto-connect is off.
+    val connectNow = args.contains("--connect-now")
 
     // #23: an elevated handoff instance carries a one-time token.
     // A valid token means: answer with the heartbeat (done inside
@@ -619,6 +646,11 @@ private fun runMain(args: Array<String>) {
     // home page and the tray show it until the user reconnects or
     // disconnects by hand.
     var coreDiedNote by remember { mutableStateOf<String?>(null) }
+    // #40: set while the sampling loop below has seen 1-2 failed
+    // polls in a row, so the home page can say the core is not
+    // answering and a retry is under way instead of freezing
+    // silently until the third failure turns into coreDiedNote.
+    var coreStaleNote by remember { mutableStateOf<String?>(null) }
 
     // While connected, poll the core every two seconds: live rates
     // for the home cards, and — #4 — a watchdog that stops
@@ -631,6 +663,7 @@ private fun runMain(args: Array<String>) {
             liveSessionText = "本次会话 0 B"
             liveDurationText = ""
             liveCurrentNode = null
+            coreStaleNote = null
             return@LaunchedEffect
         }
         val startedAt = System.currentTimeMillis()
@@ -656,7 +689,15 @@ private fun runMain(args: Array<String>) {
             }
             if (totals == null || !alive) {
                 failures++
+                if (failures < 3) {
+                    // #40: first two failed polls — say so on the
+                    // home page while the retry runs, instead of
+                    // leaving the rates and node name frozen with
+                    // no hint until the core is declared dead.
+                    coreStaleNote = "核心暂时没响应，正在重试…"
+                }
                 if (failures >= 3) {
+                    coreStaleNote = null
                     // stop() flips running to false and restores
                     // the system proxy; disable() once more,
                     // explicitly, so the cleanup does not depend
@@ -686,6 +727,7 @@ private fun runMain(args: Array<String>) {
                 // divided by the real, longer interval instead of
                 // showing up as a doubled-rate spike.
                 failures = 0
+                coreStaleNote = null
                 val (down, up) = totals
                 if (first) {
                     // No baseline yet: this sample only sets it,
@@ -910,6 +952,16 @@ private fun runMain(args: Array<String>) {
                     runCatching { Thread.sleep(200) }
                 }
             }
+            // #77: giving up silently left the left-click window
+            // toggle dead with no trace anywhere. A normal dispose
+            // (window hidden, tray rebuilt) is not a failure and
+            // stays unlogged.
+            if (trayIcon == null && !disposed.get()) {
+                logApp(
+                    "等了约 10 秒没找到托盘图标，左键切换窗口不可用，" +
+                        "右键菜单仍可用",
+                )
+            }
         }
         finder.isDaemon = true
         finder.name = "tray-click-toggle"
@@ -965,6 +1017,8 @@ private fun runMain(args: Array<String>) {
                         onClearStopFailedNote = { stopFailedNote = null },
                         orphanNote = orphanCoreNote,
                         autoConnectAllowed = orphanCoreNote == null,
+                        coreStaleNote = coreStaleNote,
+                        connectNow = connectNow,
                     )
                 } else {
                     OnboardingScreen(
@@ -1003,6 +1057,8 @@ internal fun App(
     onClearStopFailedNote: () -> Unit = {},
     orphanNote: String? = null,
     autoConnectAllowed: Boolean = true,
+    coreStaleNote: String? = null,
+    connectNow: Boolean = false,
 ) {
     var selectedNav by remember { mutableStateOf(0) }
 
@@ -1061,6 +1117,8 @@ internal fun App(
                     onClearStopFailedNote = onClearStopFailedNote,
                     orphanNote = orphanNote,
                     autoConnectAllowed = autoConnectAllowed,
+                    coreStaleNote = coreStaleNote,
+                    connectNow = connectNow,
                 )
                 1 -> NodesPage(nodesSearchFocus)
                 2 -> ConnectionsPage(connectionsSearchFocus)
@@ -1145,6 +1203,8 @@ private fun HomePage(
     onClearStopFailedNote: () -> Unit = {},
     orphanNote: String? = null,
     autoConnectAllowed: Boolean = true,
+    coreStaleNote: String? = null,
+    connectNow: Boolean = false,
 ) {
     // Connection state lives in CoreBridge (Compose state), so this
     // page and the tray menu never disagree about it.
@@ -1179,14 +1239,26 @@ private fun HomePage(
     // disconnected across hide/reopen, and TUN never re-pops UAC
     // on reopen; the power button still connects by hand.
     LaunchedEffect(Unit) {
+        // #109: the off-screen preview (PreviewMain) renders the
+        // whole App() to a PNG; it must never really connect (or
+        // pop UAC in TUN mode) just because this machine has
+        // auto-connect on. PreviewMain sets this property.
+        if (System.getProperty("tuxundl.preview") == "true") {
+            return@LaunchedEffect
+        }
         if (!autoConnectAttempted.compareAndSet(false, true)) {
             return@LaunchedEffect
         }
         // #5: an orphan core the user did not agree to stop (or
         // that could not be stopped) blocks auto-connect —
         // ploughing on would only hit the busy port and fail.
+        // The orphan block also outranks #78 connectNow below.
         if (!autoConnectAllowed) return@LaunchedEffect
-        if (CoreBridge.running || !SettingsStore.autoConnect()) {
+        // #78: connectNow (the elevated handoff was mid-connect)
+        // counts the same as the auto-connect setting here.
+        if (CoreBridge.running ||
+            !(SettingsStore.autoConnect() || connectNow)
+        ) {
             return@LaunchedEffect
         }
         val profile = CoreBridge.profileFile()
@@ -1201,7 +1273,10 @@ private fun HomePage(
                 !Elevation.isElevated()
             ) {
                 statusNote = "TUN 需要管理员权限，正在等 UAC…"
-                when (val result = Elevation.relaunchElevated()) {
+                when (
+                    val result =
+                        Elevation.relaunchElevated(connectNow = true)
+                ) {
                     is Elevation.RelaunchResult.Launched -> {
                         // The elevated instance is up and waiting
                         // for the mutex; this one must exit to
@@ -1209,6 +1284,7 @@ private fun HomePage(
                         // failure — the new instance's orphan-core
                         // check catches a leftover core.
                         CoreBridge.stop()
+                        removeTrayIcons()
                         exitProcess(0)
                     }
                     // #22: another path is already elevating.
@@ -1335,8 +1411,8 @@ private fun HomePage(
                                 statusNote =
                                     "TUN 需要管理员权限，正在等 UAC…"
                                 when (
-                                    val result =
-                                        Elevation.relaunchElevated()
+                                    val result = Elevation
+                                        .relaunchElevated(connectNow = true)
                                 ) {
                                     is Elevation.RelaunchResult.Launched -> {
                                         // Release the mutex for the
@@ -1345,6 +1421,7 @@ private fun HomePage(
                                         // failure; its orphan-core
                                         // check catches a leftover.
                                         CoreBridge.stop()
+                                        removeTrayIcons()
                                         exitProcess(0)
                                     }
                                     is Elevation.RelaunchResult.Waiting ->
@@ -1393,12 +1470,19 @@ private fun HomePage(
                 // it to be.
                 stopFailedNote != null -> stopFailedNote!!
                 coreDiedNote != null -> coreDiedNote!!
+                // #40: 1-2 failed polls — below every failure note
+                // above, above the plain connected line.
+                coreStaleNote != null -> coreStaleNote!!
                 connected -> "已连接$liveDurationText"
                 else -> "未连接"
             },
             color = when {
                 coreDiedNote != null -> WarnRed
                 stopFailedNote != null && statusNote == null -> WarnAmber
+                // #40: amber only when the stale note is the text
+                // actually shown (busy / statusNote outrank it).
+                coreStaleNote != null && !busy &&
+                    statusNote == null -> WarnAmber
                 connected -> IndigoSoft
                 else -> TextDim
             },
