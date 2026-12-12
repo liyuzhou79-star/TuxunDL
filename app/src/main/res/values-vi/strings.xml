@@ -805,6 +805,8 @@
     <string name="subscription_traffic_disabled_button">Mở Quyền riêng tư thêm</string>
     <string name="subscription_traffic_intro_title">Yên tâm — cái này không theo dõi bạn</string>
     <string name="subscription_traffic_intro_subtitle">Nói nhanh vài câu trước khi xem biểu đồ. Thông báo này chỉ hiện một lần.</string>
+    <string name="subscription_traffic_intro_point0_title">Dự án này là mã nguồn mở</string>
+    <string name="subscription_traffic_intro_point0_body">Toàn bộ mã nguồn đều công khai, ai cũng kiểm tra được. Chúng tôi không thu thập bất kỳ thông tin nào của bạn — kể cả nhật ký chẩn đoán hay báo cáo sập ứng dụng để theo dõi. Thông tin của bạn không bao giờ được tải lên máy chủ nào của chúng tôi, bằng bất kỳ con đường nào, và chúng tôi cũng không có quyền yêu cầu hay thu thập chúng.</string>
     <string name="subscription_traffic_intro_point1_title">Chỉ một con số</string>
     <string name="subscription_traffic_intro_point1_body">Nó chỉ ghi lại lượng lưu lượng gói đăng ký báo là bạn đã dùng — đúng con số nhà cung cấp vốn đã gửi cho ứng dụng.</string>
     <string name="subscription_traffic_intro_point2_title">Không xem bạn làm gì trên mạng</string>

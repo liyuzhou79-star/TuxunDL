@@ -805,6 +805,8 @@
     <string name="subscription_traffic_disabled_button">Открыть «Ещё о конфиденциальности»</string>
     <string name="subscription_traffic_intro_title">Спокойно — за вами никто не следит</string>
     <string name="subscription_traffic_intro_subtitle">Пара слов перед графиком. Это сообщение появится только один раз.</string>
+    <string name="subscription_traffic_intro_point0_title">Этот проект — с открытым кодом</string>
+    <string name="subscription_traffic_intro_point0_body">Код полностью открыт, проверить может любой. Мы не собираем о вас никакой информации — даже диагностику и отчёты о сбоях для отслеживания. Ваши данные ни по какому каналу не отправляются на наши серверы, и у нас нет никакого права их запрашивать или собирать.</string>
     <string name="subscription_traffic_intro_point1_title">Всего одна цифра</string>
     <string name="subscription_traffic_intro_point1_body">Записывается только то, сколько трафика, по данным подписки, вы использовали, — та самая цифра, которую провайдер и так сообщает приложению.</string>
     <string name="subscription_traffic_intro_point2_title">Не то, что вы делаете в сети</string>

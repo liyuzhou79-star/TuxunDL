@@ -1343,6 +1343,11 @@ fun SubscriptionTrafficIntroScreen(
 ) {
     val points = listOf(
         Triple(
+            DesignR.drawable.ic_baseline_extension,
+            R.string.subscription_traffic_intro_point0_title,
+            R.string.subscription_traffic_intro_point0_body,
+        ),
+        Triple(
             DesignR.drawable.ic_baseline_assignment,
             R.string.subscription_traffic_intro_point1_title,
             R.string.subscription_traffic_intro_point1_body,
