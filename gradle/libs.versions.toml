@@ -3,33 +3,33 @@ agp = "8.8.0"
 kotlin = "2.1.0"
 ksp = "2.1.0-1.0.29"
 golang = "1.0.4"
-coroutine = "1.10.1"
-coreKtx = "1.8.0"
+coroutine = "1.10.2"
+coreKtx = "1.16.0"
 # activity / activity-ktx / activity-compose share this one version
 # (audit #240: they were declared 1.5.0 / 1.9.0 / 1.9.3, so the
 # catalog was not the single source of truth; 1.9.3 is what
 # activity-compose already pulled in transitively).
 activity = "1.9.3"
-fragment = "1.5.0"
-appcompat = "1.4.2"
-coordinator = "1.2.0"
-recyclerview = "1.2.1"
-viewpager = "1.0.0"
-material = "1.6.1"
-serialization = "1.3.3"
+fragment = "1.8.9"
+appcompat = "1.7.1"
+coordinator = "1.3.0"
+recyclerview = "1.4.0"
+viewpager = "1.1.0"
+material = "1.10.0"
+serialization = "1.8.1"
 kaidl = "1.15"
-room = "2.4.2"
+room = "2.7.2"
 # 1.1.0 stable (2025-07): all APIs deprecated upstream but still
 # functional; same MasterKey/EncryptedSharedPreferences keyset format
 # as 1.1.0-alpha06, so existing encrypted prefs stay readable.
 security-crypto = "1.1.0"
 multiprocess = "1.0.0"
-quickie = "1.11.0"
+quickie = "1.12.0"
 mlkit-barcode = "17.3.0"
-zxing = "3.5.3"
+zxing = "3.5.4"
 biometric = "1.1.0"
-composeBom = "2025.01.00"
-lifecycle = "2.8.7"
+composeBom = "2025.11.01"
+lifecycle = "2.9.4"
 
 [libraries]
 build-android = { module = "com.android.tools.build:gradle", version.ref = "agp" }
@@ -49,7 +49,6 @@ androidx-recyclerview = { module = "androidx.recyclerview:recyclerview", version
 androidx-viewpager = { module = "androidx.viewpager2:viewpager2", version.ref = "viewpager" }
 androidx-room-compiler = { module = "androidx.room:room-compiler", version.ref = "room" }
 androidx-room-runtime = { module = "androidx.room:room-runtime", version.ref = "room" }
-androidx-room-ktx = { module = "androidx.room:room-ktx", version.ref = "room" }
 androidx-security-crypto = { module = "androidx.security:security-crypto", version.ref = "security-crypto" }
 google-material = { module = "com.google.android.material:material", version.ref = "material" }
 kaidl-compiler = { module = "com.github.kr328.kaidl:kaidl", version.ref = "kaidl" }

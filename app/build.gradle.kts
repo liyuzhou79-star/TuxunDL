@@ -81,9 +81,9 @@ dependencies {
     alphaImplementation("com.netzarchitekten:IPtProxy:5.8.0")
     metaImplementation("com.netzarchitekten:IPtProxy:5.8.0")
     freeImplementation("com.netzarchitekten:IPtProxy:5.8.0")
-    alphaImplementation("androidx.webkit:webkit:1.12.0")
-    metaImplementation("androidx.webkit:webkit:1.12.0")
-    freeImplementation("androidx.webkit:webkit:1.12.0")
+    alphaImplementation("androidx.webkit:webkit:1.14.0")
+    metaImplementation("androidx.webkit:webkit:1.14.0")
+    freeImplementation("androidx.webkit:webkit:1.14.0")
 
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
