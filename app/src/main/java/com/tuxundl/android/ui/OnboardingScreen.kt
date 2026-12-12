@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -299,7 +298,7 @@ private fun LanguageStep(store: UiStore) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState()),
+            .overscrollVerticalScroll(),
     ) {
         StepTitle(
             title = stringResource(R.string.onboarding_language_title),
@@ -373,7 +372,7 @@ private fun DisclaimerStep(onReadChange: (Boolean) -> Unit) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier
                     .padding(16.dp)
-                    .verticalScroll(scrollState),
+                    .overscrollVerticalScroll(scrollState),
             )
         }
 
@@ -405,7 +404,7 @@ private fun SubscriptionStep(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState()),
+            .overscrollVerticalScroll(),
     ) {
         StepTitle(
             title = stringResource(R.string.onboarding_sub_title),

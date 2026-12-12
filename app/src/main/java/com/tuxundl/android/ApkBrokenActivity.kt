@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import com.tuxundl.android.design.ApkBrokenDesign
+import com.tuxundl.android.ui.attachOverscrollHaptic
 import kotlinx.coroutines.isActive
 
 class ApkBrokenActivity : BaseActivity<ApkBrokenDesign>() {
@@ -11,6 +12,11 @@ class ApkBrokenActivity : BaseActivity<ApkBrokenDesign>() {
         val design = ApkBrokenDesign(this)
 
         setContentDesign(design)
+
+        // Scroll edge tick (1.7.39) on the view-based scroll root.
+        findViewById<android.view.View>(
+            com.tuxundl.android.design.R.id.scroll_root,
+        )?.attachOverscrollHaptic()
 
         while (isActive) {
             val req = design.requests.receive()

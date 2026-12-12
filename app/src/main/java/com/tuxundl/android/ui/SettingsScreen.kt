@@ -20,8 +20,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -285,7 +283,7 @@ fun SettingsScreen(
                 .fillMaxSize()
                 .padding(padding)
                 .tuxunPageEnter()
-                .verticalScroll(rememberScrollState())
+                .overscrollVerticalScroll()
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -939,7 +937,7 @@ private fun LanguageDialog(
         onDismissRequest = onDismiss,
         title = { Text(text = stringResource(R.string.settings_language)) },
         text = {
-            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+            Column(modifier = Modifier.overscrollVerticalScroll()) {
                 LanguageOptionRow(
                     label = stringResource(R.string.language_follow_system),
                     selected = current.isEmpty(),

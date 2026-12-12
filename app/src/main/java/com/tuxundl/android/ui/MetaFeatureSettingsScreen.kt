@@ -7,8 +7,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -78,7 +76,7 @@ fun MetaFeatureSettingsScreen(
                 .fillMaxSize()
                 .padding(padding)
                 .tuxunPageEnter()
-                .verticalScroll(rememberScrollState())
+                .overscrollVerticalScroll()
                 .padding(vertical = 8.dp),
         ) {
             SectionCard(title = stringResource(DesignR.string.age_key_category)) {
@@ -309,7 +307,7 @@ private fun AgeKeyHelperDialog(
             Column(
                 modifier = Modifier
                     .padding(20.dp)
-                    .verticalScroll(rememberScrollState()),
+                    .overscrollVerticalScroll(),
             ) {
                 Text(
                     text = stringResource(

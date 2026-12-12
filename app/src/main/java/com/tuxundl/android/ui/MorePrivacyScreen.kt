@@ -17,8 +17,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -259,7 +257,7 @@ fun MorePrivacyScreen(
                 .fillMaxSize()
                 .padding(padding)
                 .tuxunPageEnter()
-                .verticalScroll(rememberScrollState())
+                .overscrollVerticalScroll()
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -883,9 +881,7 @@ private fun ClearRecordsDialog(
         },
         text = {
             Column(
-                modifier = Modifier.verticalScroll(
-                    rememberScrollState(),
-                ),
+                modifier = Modifier.overscrollVerticalScroll(),
             ) {
                 ClearCheckRow(
                     label = stringResource(R.string.privacy_clear_logs),

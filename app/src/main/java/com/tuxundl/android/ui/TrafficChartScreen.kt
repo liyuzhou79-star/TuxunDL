@@ -14,7 +14,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -382,7 +381,7 @@ fun TrafficChartDialog(
                         // summary cards below the chart are always
                         // reachable. The chart itself arbitrates drag
                         // direction — horizontal scrubs, vertical scrolls.
-                        .verticalScroll(bodyScrollState)
+                        .overscrollVerticalScroll(bodyScrollState)
                         // 1.7.19, item 3: the scrollbar thumb, drawn
                         // over the body (never under the pinned
                         // header). Thumb height is viewport² /

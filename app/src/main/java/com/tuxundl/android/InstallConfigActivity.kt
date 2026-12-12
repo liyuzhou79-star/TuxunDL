@@ -13,9 +13,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -34,6 +32,7 @@ import com.tuxundl.android.design.store.UiStore
 import com.tuxundl.android.service.model.Profile
 import com.tuxundl.android.ui.theme.TuxunDLTheme
 import com.tuxundl.android.ui.theme.customSeedColor
+import com.tuxundl.android.ui.overscrollVerticalScroll
 import com.tuxundl.android.util.AppLock
 import com.tuxundl.android.util.AppLockManager
 import com.tuxundl.android.util.withProfile
@@ -137,7 +136,7 @@ class InstallConfigActivity : ComponentActivity(), CoroutineScope by MainScope()
                         Column(
                             modifier = Modifier
                                 .heightIn(max = 420.dp)
-                                .verticalScroll(rememberScrollState()),
+                                .overscrollVerticalScroll(),
                         ) {
                             Text(
                                 text = stringResource(
