@@ -294,6 +294,12 @@ subprojects {
         lintOptions {
             check("NewApi")
             isAbortOnError = true
+            // Pre-existing NewApi findings (11 in :app at introduction,
+            // mostly API 23/24 calls behind runtime guards lint cannot
+            // see) are baselined so the gate only fires on NEW ones.
+            // Regenerate deliberately, never to silence a fresh error:
+            // delete the baseline, run lint, review the diff.
+            baseline = file("lint-baseline.xml")
         }
 
         if (isApp) {
