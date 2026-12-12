@@ -81,7 +81,7 @@ fun CoroutineScope.clashRuntime(block: suspend ClashRuntimeScope.() -> Unit): Cl
                             // Cancelling alone let module finally
                             // blocks (TunModule.requestStop,
                             // NetworkObserveModule clearing system
-                            // DNS, SuspendModule unsuspending) land
+                            // DNS) land
                             // after the next round had already
                             // attached its TUN and received DNS,
                             // tearing the new connection down. The

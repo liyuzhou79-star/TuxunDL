@@ -36,10 +36,6 @@ object Clash {
         Bridge.nativeForceGc()
     }
 
-    fun suspendCore(suspended: Boolean) {
-        Bridge.nativeSuspend(suspended)
-    }
-
     fun queryTunnelState(): TunnelState {
         val json = Bridge.nativeQueryTunnelState()
 

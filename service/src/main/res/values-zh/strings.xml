@@ -47,4 +47,5 @@
     <string name="profile_fetch_no_mixed_port">订阅更新走代理已开启，但找不到混合端口：请在覆写设置里填写混合端口后重试（不会直连）</string>
     <string name="format_update_complete_private_direct">更新 %1$s 成功（局域网地址，已直连）</string>
     <string name="profile_update_not_imported">该订阅还没有导入，请先保存后再更新</string>
+    <string name="system_proxy_start_failed">系统 HTTP 代理启动失败：依赖系统代理的应用不会走代理</string>
 </resources>

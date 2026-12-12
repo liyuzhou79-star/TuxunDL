@@ -215,7 +215,6 @@ class TunService : VpnService() {
 
             install(AppListCacheModule(self))
             install(TimeZoneModule(self))
-            install(SuspendModule(self))
 
             var tunEstablished = false
             var openingTun = false
@@ -915,6 +914,15 @@ class TunService : VpnService() {
             listenHttp()
         else
             null
+
+        if (Build.VERSION.SDK_INT >= 29 && store.systemProxy && httpProxy == null) {
+            // #103: surface it instead of silently running without
+            // the system proxy. reason is what onDestroy reports to
+            // the UI as the stop/status cause; a later real failure
+            // overwrites it. The error is also in the core log
+            // (TunModule.listenHttp).
+            reason = getString(R.string.system_proxy_start_failed)
+        }
 
         val device = with(buildTunBuilder(store, httpProxy)) {
             TunModule.TunDevice(

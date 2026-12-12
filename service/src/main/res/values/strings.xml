@@ -50,4 +50,5 @@
     <string name="profile_fetch_no_mixed_port">Fetch-via-proxy is on for profile updates, but no mixed port was found: set a mixed port in Override settings and retry (it will not go direct)</string>
     <string name="format_update_complete_private_direct">Update %1$s completed (LAN address, connected directly)</string>
     <string name="profile_update_not_imported">This profile has not been imported yet; save it first, then update</string>
+    <string name="system_proxy_start_failed">System HTTP proxy failed to start: apps using the system proxy are not proxied</string>
 </resources>

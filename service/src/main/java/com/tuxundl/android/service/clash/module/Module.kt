@@ -91,10 +91,17 @@ abstract class Module<E>(val service: Service) {
             Log.e("$moduleName: failed: ${e.message}, module stopped", e)
         } finally {
             withContext(NonCancellable) {
+                // #101: unregister each receiver on its own — one
+                // throwing (e.g. never registered) must not skip the
+                // rest or mask the module's own failure.
                 receivers.forEach {
-                    it.onReceive(null, null)
+                    try {
+                        it.onReceive(null, null)
 
-                    service.unregisterReceiver(it)
+                        service.unregisterReceiver(it)
+                    } catch (e: Exception) {
+                        Log.w("$moduleName: unregister receiver failed: ${e.message}")
+                    }
                 }
 
                 Log.d("$moduleName: destroyed")
