@@ -155,7 +155,7 @@ class TunService : VpnService() {
                     tunEstablished = true
                 }
 
-                while (isActive) {
+                while (currentCoroutineContext().isActive) {
                     val quit = select<Boolean> {
                         close.onEvent {
                             complete(RoundOutcome.UserStop)
