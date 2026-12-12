@@ -210,7 +210,12 @@ afterEvaluate {
     val downloadGeoFilesTask = tasks["downloadGeoFiles"]
 
     tasks.forEach {
-        if (it.name.startsWith("assemble")) {
+        // merge*Assets reads src/main/assets, which downloadGeoFiles
+        // writes: Gradle needs the dependency declared on the
+        // consuming task itself, assemble alone is not enough.
+        if (it.name.startsWith("assemble") ||
+            (it.name.startsWith("merge") && it.name.endsWith("Assets"))
+        ) {
             it.dependsOn(downloadGeoFilesTask)
         }
     }
