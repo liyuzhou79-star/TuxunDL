@@ -18,6 +18,7 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.Proxy
+import java.net.ServerSocket
 import java.net.Socket
 import java.net.URL
 import java.util.concurrent.atomic.AtomicBoolean
@@ -39,14 +40,43 @@ import kotlin.concurrent.thread
  * own check service), a heartbeat file the service process watches
  * while the tunnel exits through Tor, and a circuit reader that
  * publishes the live three-hop path for the globe — decoupled from
- * the exit test, tolerant of single-relay failures, and geolocated
- * hop by hop as results arrive.
+ * the exit test, tolerant of single-relay failures. Only the exit
+ * hop is geolocated (1.7.26 #13); guard/middle show nicknames.
  */
 object TorManager {
 
-    const val SOCKS_PORT = 19050
-    const val CONTROL_PORT = 19051
-    const val HTTP_TUNNEL_PORT = 19052
+    // 1.7.26 #12: the three local listeners used to sit on fixed
+    // ports (19050-19052) with no authentication, so any installed
+    // app could find them by number — read the circuit off the
+    // control port, shut Tor down, or borrow the SOCKS/HTTP exits.
+    // Each attempt now binds random free loopback ports (picked in
+    // launchAttempt, before torrc is written) and the control port
+    // additionally requires cookie authentication. The SOCKS port
+    // reaches the core through the egress marker TorEgress.arm()
+    // writes after bootstrap, so it always carries the live
+    // attempt's port. The initial values are only placeholders for
+    // the not-running state (UI display); nothing dials them
+    // before an attempt assigns real ones.
+    @Volatile
+    var socksPort: Int = 19050
+        private set
+
+    @Volatile
+    var httpTunnelPort: Int = 19052
+        private set
+
+    @Volatile
+    private var controlPort: Int = 19051
+
+    /** Cookie file the control port authenticates against. */
+    @Volatile
+    private var cookieFile: File? = null
+
+    /** A free loopback port, released for tor to bind right away. */
+    private fun pickFreePort(): Int =
+        ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1")).use {
+            it.localPort
+        }
 
     enum class Mode(val label: String, val via: String) {
         AUTO("智能（自动尝试）", "智能"),
@@ -204,6 +234,16 @@ object TorManager {
     @Volatile
     private var processExited = false
 
+    /**
+     * True while a user-initiated stop() is tearing tor down, so
+     * the log reader does not report that expected death through
+     * onUnexpectedExit (1.7.26 #10: the egress layer now reacts
+     * in every phase, and a deliberate disconnect must not be
+     * re-labelled INTERRUPTED). Cleared on the next start().
+     */
+    @Volatile
+    private var expectedExit = false
+
     // ---- heartbeat -------------------------------------------------
     // While tor runs, a fresh timestamp lands in filesDir/tor/
     // heartbeat every few seconds. The service process watches it
@@ -241,6 +281,7 @@ object TorManager {
     fun start(context: Context, mode: Mode, customText: String) {
         if (_state.value.running) return
         val appContext = context.applicationContext
+        expectedExit = false
         val sid = ++sessionId
         autoExitChecked = false
         _state.update {
@@ -747,12 +788,27 @@ object TorManager {
             appendLog("[PT] 已启动 $transport，本地端口 ${controller.port(transport)}")
         }
 
+        // Fresh random ports + cookie for this attempt (#12).
+        // The stale cookie from a previous attempt is deleted so
+        // an early control connection can never authenticate with
+        // yesterday's secret — or fail against it confusingly.
+        socksPort = pickFreePort()
+        httpTunnelPort = pickFreePort()
+        controlPort = pickFreePort()
+        val cookie = File(dataDir, "control_auth_cookie")
+        try {
+            cookie.delete()
+        } catch (_: Exception) {
+        }
+        cookieFile = cookie
+
         val torrc = buildString {
             appendLine("DataDirectory ${dataDir.absolutePath}")
-            appendLine("SocksPort 127.0.0.1:$SOCKS_PORT")
-            appendLine("HTTPTunnelPort 127.0.0.1:$HTTP_TUNNEL_PORT")
-            appendLine("ControlPort 127.0.0.1:$CONTROL_PORT")
-            appendLine("CookieAuthentication 0")
+            appendLine("SocksPort 127.0.0.1:$socksPort")
+            appendLine("HTTPTunnelPort 127.0.0.1:$httpTunnelPort")
+            appendLine("ControlPort 127.0.0.1:$controlPort")
+            appendLine("CookieAuthentication 1")
+            appendLine("CookieAuthFile ${cookie.absolutePath}")
             appendLine("Log notice stdout")
             appendLine("AvoidDiskWrites 1")
             appendLine("DormantCanceledByStartup 1")
@@ -832,9 +888,11 @@ object TorManager {
                         )
                     }
                     stopTransports()
-                    try {
-                        onUnexpectedExit?.invoke()
-                    } catch (_: Exception) {
+                    if (!expectedExit) {
+                        try {
+                            onUnexpectedExit?.invoke()
+                        } catch (_: Exception) {
+                        }
                     }
                 }
             }
@@ -853,18 +911,47 @@ object TorManager {
         startedTransports.clear()
     }
 
+    /**
+     * AUTHENTICATE against the control port with this attempt's
+     * cookie (1.7.26 #12). The cookie file appears shortly after
+     * tor starts, so poll briefly for it; returns false when it
+     * never shows or tor rejects it.
+     */
+    private fun authenticateControl(
+        writer: java.io.BufferedWriter,
+        reader: BufferedReader
+    ): Boolean {
+        val file = cookieFile ?: return false
+        var cookie: ByteArray? = null
+        for (attempt in 0 until 20) {
+            cookie = try {
+                file.readBytes().takeIf { it.isNotEmpty() }
+            } catch (_: Exception) {
+                null
+            }
+            if (cookie != null) break
+            Thread.sleep(100)
+        }
+        val bytes = cookie ?: return false
+        val hex = bytes.joinToString("") { "%02x".format(it) }
+        writer.write("AUTHENTICATE $hex\r\n")
+        writer.flush()
+        val reply = reader.readLine() ?: return false
+        return reply.startsWith("250")
+    }
+
     /** Shut down the current attempt's tor process and transports. */
     private fun teardownAttempt() {
         // Ask tor to shut down over the control port first.
         try {
             Socket().use { socket ->
-                socket.connect(InetSocketAddress("127.0.0.1", CONTROL_PORT), 2000)
+                socket.connect(InetSocketAddress("127.0.0.1", controlPort), 2000)
                 socket.soTimeout = 2000
                 val writer = socket.getOutputStream().bufferedWriter()
                 val reader = socket.getInputStream().bufferedReader()
-                writer.write("AUTHENTICATE\r\n")
-                writer.flush()
-                reader.readLine()
+                if (!authenticateControl(writer, reader)) {
+                    throw IOException("控制口 cookie 认证失败")
+                }
                 writer.write("SIGNAL SHUTDOWN\r\n")
                 writer.flush()
                 reader.readLine()
@@ -888,6 +975,7 @@ object TorManager {
         // Invalidate any running supervisor before tearing down, so
         // it cannot mistake the shutdown for a failed attempt.
         sessionId++
+        expectedExit = true
         _state.update { it.copy(status = "停止中…") }
         thread(name = "tor-stop") {
             teardownAttempt()
@@ -910,7 +998,7 @@ object TorManager {
 
     /** GET https://check.torproject.org/api/ip through the Tor SOCKS port. */
     private fun queryExitIp(): Pair<Boolean, String?>? {
-        val proxy = Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", SOCKS_PORT))
+        val proxy = Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", socksPort))
         val connection =
             URL("https://check.torproject.org/api/ip").openConnection(proxy) as HttpURLConnection
         connection.connectTimeout = 20_000
@@ -990,55 +1078,29 @@ object TorManager {
     }
 
     /**
-     * Country/city + coordinates for an IP, asked through Tor
-     * SOCKS. Several public sources are tried in order — a single
-     * source refusing Tor exits must not blank the whole map.
+     * Country/city + coordinates for the EXIT ip, asked through
+     * Tor SOCKS (1.7.26 #13). This used to query three providers
+     * for every hop — guard and middle included, the first over
+     * plaintext http — handing third parties the exact relay IPs
+     * Tor exists to keep unlinked, all from the same exit at the
+     * same moment. Now: guard/middle are never geolocated (their
+     * IPs are not even resolved), and the exit — already public
+     * to every site it visits — is asked of one https provider.
      */
     private fun lookupLocation(ip: String): GeoInfo? {
-        lookupViaIpApi(ip)?.let { return it }
-        lookupViaIpApiCo(ip)?.let { return it }
-        lookupViaIpInfo(ip)?.let { return it }
-        appendLog("[位置] $ip 的地理定位几个来源都没查到")
-        return null
+        val geo = lookupViaIpApiCo(ip)
+        if (geo == null) {
+            appendLog("[位置] 出口地理定位没查到")
+        }
+        return geo
     }
 
     private fun httpGetThroughTor(url: String): String {
-        val proxy = Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", SOCKS_PORT))
+        val proxy = Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", socksPort))
         val connection = URL(url).openConnection(proxy) as HttpURLConnection
         connection.connectTimeout = 10_000
         connection.readTimeout = 10_000
         return connection.inputStream.bufferedReader().use { it.readText() }
-    }
-
-    private fun lookupViaIpApi(ip: String): GeoInfo? = try {
-        val json = JSONObject(
-            httpGetThroughTor("http://ip-api.com/json/$ip?fields=status,country,city,lat,lon")
-        )
-        if (json.optString("status") == "success") {
-            val country = json.optString("country")
-            val city = json.optString("city")
-            val lat = json.optDouble("lat", Double.NaN)
-            val lon = json.optDouble("lon", Double.NaN)
-            if (country.isBlank()) {
-                null
-            } else {
-                GeoInfo(
-                    country = country,
-                    display = if (city.isNotBlank() && city != country) {
-                        "$country · $city"
-                    } else {
-                        country
-                    },
-                    lat = if (lat.isNaN()) null else lat,
-                    lon = if (lon.isNaN()) null else lon
-                )
-            }
-        } else {
-            null
-        }
-    } catch (e: Exception) {
-        appendLog("[位置] ip-api 查询失败: ${e.message}")
-        null
     }
 
     private fun lookupViaIpApiCo(ip: String): GeoInfo? = try {
@@ -1066,29 +1128,6 @@ object TorManager {
         null
     }
 
-    private fun lookupViaIpInfo(ip: String): GeoInfo? = try {
-        val json = JSONObject(httpGetThroughTor("https://ipinfo.io/$ip/json"))
-        val countryCode = json.optString("country")
-        val city = json.optString("city")
-        val loc = json.optString("loc")
-        val parts = loc.split(",")
-        val lat = parts.getOrNull(0)?.toDoubleOrNull()
-        val lon = parts.getOrNull(1)?.toDoubleOrNull()
-        if (countryCode.isBlank()) {
-            null
-        } else {
-            GeoInfo(
-                country = countryCode,
-                display = if (city.isNotBlank()) "$city · $countryCode" else countryCode,
-                lat = lat,
-                lon = lon
-            )
-        }
-    } catch (e: Exception) {
-        appendLog("[位置] ipinfo 查询失败: ${e.message}")
-        null
-    }
-
     // ---- circuit → globe -------------------------------------------
     //
     // The 0.4.0 test build taught us how this chain breaks in the
@@ -1103,9 +1142,9 @@ object TorManager {
     //   * every relay is resolved independently (descriptor first,
     //     network-status entry as fallback; a relay that cannot be
     //     resolved keeps its nickname and the chain moves on);
-    //   * hops are published as soon as their names are known and
-    //     then filled in hop by hop as geolocation lands, in
-    //     parallel — one slow lookup can no longer blank the route.
+    //   * hops are published as soon as their names are known;
+    //     only the exit hop is geolocated (#13), so one slow
+    //     lookup can no longer blank the route.
 
     private class ControlReply(val ok: Boolean, val data: List<String>)
 
@@ -1138,15 +1177,16 @@ object TorManager {
 
     /**
      * Read the live circuit and publish it for the globe: relay
-     * names first (the path line under the globe), coordinates hop
-     * by hop as geolocation answers. Safe to call repeatedly —
-     * circuits rotate, and a refresh simply replaces the hops.
+     * names first (the path line under the globe), then the exit
+     * hop's coordinates when geolocation answers. Safe to call
+     * repeatedly — circuits rotate, and a refresh simply replaces
+     * the hops.
      */
     fun refreshCircuit() {
         thread(name = "tor-circuit") {
             try {
                 Socket().use { socket ->
-                    socket.connect(InetSocketAddress("127.0.0.1", CONTROL_PORT), 3_000)
+                    socket.connect(InetSocketAddress("127.0.0.1", controlPort), 3_000)
                     socket.soTimeout = 6_000
                     val writer = socket.getOutputStream().bufferedWriter()
                     val reader = socket.getInputStream().bufferedReader()
@@ -1157,7 +1197,7 @@ object TorManager {
                         return readControlReply(reader)
                     }
 
-                    if (!send("AUTHENTICATE").ok) {
+                    if (!authenticateControl(writer, reader)) {
                         appendLog("[线路] 控制口认证失败")
                         return@thread
                     }
@@ -1182,31 +1222,31 @@ object TorManager {
                         )
                     }
 
-                    // Resolve each relay's IP on this connection;
-                    // a failure only costs that relay its address.
-                    val ips = relays.map { relay ->
-                        try {
-                            relayIp(::send, relay)
-                        } catch (e: Exception) {
-                            appendLog("[线路] ${relay.nickname ?: relay.fingerprint.take(8)} 的地址没查到: ${e.message}")
-                            null
-                        }
+                    // 1.7.26 #13: only the exit relay's IP is
+                    // resolved, and only it is geolocated. Guard
+                    // and middle keep their nicknames with no
+                    // coordinates — their IPs never leave the
+                    // device (they are not even looked up).
+                    val exitIndex = relays.lastIndex
+                    val exitIp = try {
+                        relayIp(::send, relays[exitIndex])
+                    } catch (e: Exception) {
+                        appendLog("[线路] 出口中继的地址没查到: ${e.message}")
+                        null
                     }
                     try {
                         send("QUIT")
                     } catch (_: Exception) {
                     }
 
-                    // Geolocate in parallel; publish per hop.
-                    relays.forEachIndexed { index, relay ->
-                        val ip = ips.getOrNull(index) ?: return@forEachIndexed
+                    if (exitIp != null) {
                         thread(name = "tor-circuit-geo") {
-                            val geo = lookupLocation(ip)
+                            val geo = lookupLocation(exitIp)
                             if (geo != null) {
                                 _state.update { current ->
                                     val hops = current.hops.toMutableList()
-                                    if (index < hops.size) {
-                                        hops[index] = hops[index].copy(
+                                    if (exitIndex < hops.size) {
+                                        hops[exitIndex] = hops[exitIndex].copy(
                                             place = geo.country,
                                             lat = geo.lat,
                                             lon = geo.lon

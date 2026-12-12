@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/metacubex/mihomo/config"
+	C "github.com/metacubex/mihomo/constant"
 	"github.com/metacubex/mihomo/log"
 	T "github.com/metacubex/mihomo/tunnel"
 )
@@ -21,6 +22,15 @@ import (
 //     the profile defines GLOBAL, appended when it does not), so
 //     the selector's default and every remembered selection can
 //     only ever resolve to Tor while armed.
+//
+// DNS is rewritten too (1.7.26 #11): fake-ip answers already ride
+// the SOCKS connection to Tor, but everything the core resolves
+// itself — fake-ip-filter hits, non-A/AAAA queries, redir-host /
+// normal mode, a respect-rules preset pointing at DIRECT or a
+// subscription node — used to go to whatever plaintext or system
+// resolver the profile carried, outside Tor. While armed, every
+// resolver list becomes DoH and respect-rules routes the dial
+// through GLOBAL, which at that moment contains TUXUN-TOR alone.
 //
 // The profile on disk is never touched: the rewrite happens on the
 // in-memory RawConfig of each load, so disarming the marker and
@@ -102,7 +112,95 @@ func patchTorEgress(cfg *config.RawConfig, _ string) error {
 
 	cfg.Mode = T.Global
 
+	patchTorDns(cfg)
+
 	log.Infoln("Tor egress armed: tunnel exits via %s (socks5 127.0.0.1:%d)", torProxyName, port)
 
 	return nil
+}
+
+// DoH endpoints by IP literal: no hostname means the bootstrap
+// (default-nameserver) resolver is never queried for them, so no
+// plaintext query leaves the device even to find the DoH server.
+// Both certificates carry the IP as a SAN.
+var torDoHServers = []string{
+	"https://8.8.8.8/dns-query",
+	"https://1.1.1.1/dns-query",
+}
+
+func patchTorDns(cfg *config.RawConfig) {
+	wasEnabled := cfg.DNS.Enable
+
+	// Rewrite through the JSON form (the same keys the override
+	// pipeline already round-trips) so every resolver list —
+	// including ones this package never touches elsewhere, like
+	// direct-nameserver — is covered without depending on struct
+	// field spellings.
+	raw, err := json.Marshal(cfg.DNS)
+	if err != nil {
+		log.Warnln("Tor DNS rewrite: marshal: %s", err.Error())
+		return
+	}
+	var dns map[string]any
+	if err := json.Unmarshal(raw, &dns); err != nil {
+		log.Warnln("Tor DNS rewrite: unmarshal: %s", err.Error())
+		return
+	}
+
+	dns["enable"] = true
+	dns["nameserver"] = torDoHServers
+	dns["fallback"] = torDoHServers
+	// proxy-server-nameserver must be non-empty under
+	// respect-rules; DoH keeps node-hostname queries encrypted
+	// (the only proxy dialed while armed is 127.0.0.1 anyway).
+	dns["proxy-server-nameserver"] = torDoHServers
+	dns["direct-nameserver"] = torDoHServers
+	// Bootstrap only: never queried while armed (every list
+	// above is IP-literal DoH), but pinned so a profile's
+	// plaintext defaults cannot be picked up by any path.
+	dns["default-nameserver"] = []string{"8.8.8.8", "1.1.1.1"}
+	// Per-domain policy could pin a domain to a plaintext or
+	// direct resolver; while armed there is exactly one way out.
+	delete(dns, "nameserver-policy")
+	delete(dns, "proxy-server-nameserver-policy")
+	delete(dns, "direct-nameserver-follow-policy")
+	// DNS dials follow the tunnel: Global mode + GLOBAL reduced
+	// to TUXUN-TOR means they exit through Tor.
+	dns["respect-rules"] = true
+	// HTTP/3 is UDP/QUIC; Tor carries TCP only.
+	dns["prefer-h3"] = false
+
+	out, err := json.Marshal(dns)
+	if err != nil {
+		log.Warnln("Tor DNS rewrite: remarshal: %s", err.Error())
+		return
+	}
+	// Zero first: unmarshalling only sets keys that are present,
+	// so the policy lists deleted above would otherwise survive
+	// in the struct.
+	cfg.DNS = config.RawDNS{}
+	if err := json.Unmarshal(out, &cfg.DNS); err != nil {
+		log.Warnln("Tor DNS rewrite: apply: %s", err.Error())
+		return
+	}
+
+	// patchDns runs after this and would append system:// —
+	// the system resolver must not be consulted while armed.
+	// (Enabling DNS above also keeps patchDns from resetting
+	// the whole block to the plaintext defaults.)
+	cfg.ClashForAndroid.AppendSystemDNS = false
+
+	// A profile with DNS off would have received patchDns's
+	// fake-ip defaults; replicate them so enabling DNS here
+	// does not silently change the enhanced mode. An enabled
+	// profile keeps its own mode (fake-ip included) untouched.
+	if !wasEnabled {
+		cfg.DNS.EnhancedMode = C.DNSFakeIP
+		if cfg.DNS.FakeIPRange == "" {
+			cfg.DNS.FakeIPRange = defaultFakeIPRange
+		}
+		if len(cfg.DNS.FakeIPFilter) == 0 {
+			cfg.DNS.FakeIPFilter = defaultFakeIPFilter
+		}
+	}
 }
