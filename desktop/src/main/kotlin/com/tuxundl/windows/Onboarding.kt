@@ -78,6 +78,14 @@ private val DISCLAIMER_BODY = """
 @Composable
 internal fun OnboardingScreen(onFinish: () -> Unit, onExit: () -> Unit) {
     var step by remember { mutableStateOf(0) }
+    // Ids of subscriptions created during this wizard run. If the
+    // user walks back to the disclaimer and rejects it, exactly
+    // these are removed again: a rejected first run must not
+    // leave a live subscription (or current profile) behind.
+    // Held here, not in the step, so it survives step switches.
+    var addedSubscriptionIds by remember {
+        mutableStateOf<List<String>>(emptyList())
+    }
     // Hoisted so the footer can gate "同意并继续" on the disclaimer
     // actually having been scrolled to the end.
     val disclaimerScroll = rememberScrollState()
@@ -120,7 +128,11 @@ internal fun OnboardingScreen(onFinish: () -> Unit, onExit: () -> Unit) {
             when (step) {
                 0 -> WelcomeStep()
                 1 -> DisclaimerStep(disclaimerScroll, disclaimerRead)
-                2 -> SubscriptionStep()
+                2 -> SubscriptionStep(
+                    onSubscriptionAdded = { id ->
+                        addedSubscriptionIds = addedSubscriptionIds + id
+                    },
+                )
                 3 -> DataDirStep()
                 else -> ThemeStep()
             }
@@ -137,7 +149,25 @@ internal fun OnboardingScreen(onFinish: () -> Unit, onExit: () -> Unit) {
             }
             if (step == 1) {
                 Spacer(Modifier.width(8.dp))
-                WizardTextButton("不同意，退出") { onExit() }
+                WizardTextButton("不同意，退出") {
+                    if (addedSubscriptionIds.isNotEmpty()) {
+                        // Remove only what this wizard added;
+                        // delete also clears current.yaml when
+                        // the removed subscription is active.
+                        var remaining = SubscriptionStore.load()
+                        addedSubscriptionIds.forEach { id ->
+                            remaining.firstOrNull { it.id == id }
+                                ?.let { sub ->
+                                    remaining = SubscriptionStore.delete(
+                                        sub,
+                                        remaining,
+                                    )
+                                }
+                        }
+                        SubscriptionStore.save(remaining)
+                    }
+                    onExit()
+                }
             }
             Spacer(Modifier.weight(1f))
             when (step) {
@@ -252,7 +282,7 @@ private fun DisclaimerStep(
  * changes the status line — the wizard never gets stuck here.
  */
 @Composable
-private fun SubscriptionStep() {
+private fun SubscriptionStep(onSubscriptionAdded: (String) -> Unit) {
     var name by remember { mutableStateOf("") }
     var url by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
@@ -313,6 +343,13 @@ private fun SubscriptionStep() {
                 unfocusedLabelColor = TextDim,
             ),
         )
+        // Plain-http / private-network links get a warning line,
+        // but adding is not blocked: a self-hosted subscription
+        // on the LAN is a legitimate setup.
+        subscriptionUrlWarning(url)?.let { warning ->
+            Spacer(Modifier.height(6.dp))
+            Text(text = warning, color = WarnRed, fontSize = 13.sp)
+        }
         Spacer(Modifier.height(12.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Button(
@@ -329,6 +366,7 @@ private fun SubscriptionStep() {
                             .onSuccess { fetched ->
                                 val list = SubscriptionStore.load() + fetched
                                 SubscriptionStore.save(list)
+                                onSubscriptionAdded(fetched.id)
                                 SubscriptionStore.activate(fetched)
                                 addedNames = list.map { it.name }
                                 name = ""
