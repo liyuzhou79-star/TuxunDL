@@ -324,6 +324,13 @@
     <string name="privacy_ipv6_summary">Tắt sẽ ép dùng IPv4 và giảm rủi ro rò rỉ IPv6. Dùng chung cấu hình ghi đè — áp dụng khi kết nối lần sau.</string>
     <string name="privacy_sniffer">Nghe lén lưu lượng</string>
     <string name="privacy_sniffer_summary">Xác định tên miền thực đằng sau các kết nối để quy tắc định tuyến khớp chính xác hơn. Dùng chung cấu hình ghi đè — áp dụng khi kết nối lần sau.</string>
+    <string name="hide_icon_confirm_title">Ẩn biểu tượng ứng dụng?</string>
+    <string name="hide_icon_confirm_body">Biểu tượng TuxunDL sẽ biến mất khỏi màn hình chính.\n\nĐể quay lại, hãy bấm *#*#8898635#*#* trong ứng dụng Điện thoại: biểu tượng sẽ hiện lại và một thông báo sẽ xuất hiện — chạm vào thông báo để mở TuxunDL.\n\nNếu bấm số không có phản ứng, hãy vào Cài đặt → Ứng dụng → TuxunDL → Mở.</string>
+    <string name="hide_icon_confirm_action">Ẩn</string>
+    <string name="dialer_recovery_channel_name">Khôi phục biểu tượng</string>
+    <string name="dialer_recovery_title">Đã khôi phục biểu tượng TuxunDL</string>
+    <string name="dialer_recovery_text">Chạm để mở TuxunDL</string>
+    <string name="dialer_recovery_open">Mở</string>
     <string name="app_lock">Khóa ứng dụng</string>
     <string name="app_lock_off">Chưa đặt</string>
     <string name="app_lock_type_pattern">Hình vẽ</string>
