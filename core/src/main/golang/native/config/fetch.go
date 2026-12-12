@@ -3,8 +3,10 @@ package config
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	U "net/url"
 	"os"
@@ -36,9 +38,97 @@ type Status struct {
 type fetchHeader struct {
 	SubscriptionUserInfo  string
 	ProfileUpdateInterval string
+	// PrivateDirect is set when a proxy fetch was requested but the
+	// target host is a private/loopback IP literal, so it went
+	// direct on purpose (1.7.22): a LAN address never reaches the
+	// ISP, and routing it through the proxy would just fail.
+	PrivateDirect bool
 }
 
-func openUrl(ctx context.Context, url string) (io.ReadCloser, fetchHeader, error) {
+// isPrivateIpHost reports whether host is an IP literal in a
+// private, loopback or link-local range. Hostnames are never
+// resolved here: resolving would leak the name to DNS and race the
+// actual dial, so only literals qualify (1.7.22).
+func isPrivateIpHost(host string) bool {
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return false
+	}
+
+	return ip.IsPrivate() || ip.IsLoopback() ||
+		ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
+		ip.IsUnspecified()
+}
+
+// openUrl fetches url. proxyPort > 0 dials through
+// http://127.0.0.1:<proxyPort> (the running core's mixed listener,
+// 1.7.22) and any proxy failure is returned as an error — it never
+// falls back to a direct dial. proxyPort == 0 is the historical
+// direct path. A private-IP host goes direct even with a proxy
+// port set, flagged via fetchHeader.PrivateDirect.
+func openUrl(ctx context.Context, url string, proxyPort int, proxyAuth string) (io.ReadCloser, fetchHeader, error) {
+	parsed, err := U.Parse(url)
+	if err != nil {
+		return nil, fetchHeader{}, err
+	}
+
+	privateDirect := proxyPort > 0 && isPrivateIpHost(parsed.Hostname())
+
+	if proxyPort > 0 && !privateDirect {
+		proxyUrl := &U.URL{
+			Scheme: "http",
+			Host:   net.JoinHostPort("127.0.0.1", strconv.Itoa(proxyPort)),
+		}
+		if proxyAuth != "" {
+			user, password, found := strings.Cut(proxyAuth, ":")
+			if found {
+				proxyUrl.User = U.UserPassword(user, password)
+			} else {
+				proxyUrl.User = U.User(user)
+			}
+		}
+
+		client := &http.Client{
+			Transport: &http.Transport{
+				Proxy: http.ProxyURL(proxyUrl),
+				DialContext: (&net.Dialer{
+					Timeout: 30 * time.Second,
+				}).DialContext,
+				TLSHandshakeTimeout:   30 * time.Second,
+				ResponseHeaderTimeout: 60 * time.Second,
+			},
+		}
+
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+		if err != nil {
+			return nil, fetchHeader{}, err
+		}
+		request.Header.Set("User-Agent", "ClashMetaForAndroid/"+app.VersionName())
+
+		response, err := client.Do(request)
+		if err != nil {
+			// http.Client wraps the failure in *url.Error carrying
+			// the full subscription URL (token included, #12):
+			// unwrap to the dial/proxy cause only.
+			var urlErr *U.Error
+			if errors.As(err, &urlErr) {
+				err = urlErr.Err
+			}
+			return nil, fetchHeader{}, fmt.Errorf("经代理拉取订阅失败：%w", err)
+		}
+
+		if response.StatusCode != http.StatusOK {
+			_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
+			_ = response.Body.Close()
+			return nil, fetchHeader{}, fmt.Errorf("经代理拉取订阅失败：HTTP %d", response.StatusCode)
+		}
+
+		return response.Body, fetchHeader{
+			SubscriptionUserInfo:  response.Header.Get("subscription-userinfo"),
+			ProfileUpdateInterval: response.Header.Get("profile-update-interval"),
+		}, nil
+	}
+
 	response, err := clashHttp.HttpRequest(ctx, url, http.MethodGet, http.Header{"User-Agent": {"ClashMetaForAndroid/" + app.VersionName()}}, nil)
 
 	if err != nil {
@@ -48,6 +138,7 @@ func openUrl(ctx context.Context, url string) (io.ReadCloser, fetchHeader, error
 	return response.Body, fetchHeader{
 		SubscriptionUserInfo:  response.Header.Get("subscription-userinfo"),
 		ProfileUpdateInterval: response.Header.Get("profile-update-interval"),
+		PrivateDirect:         privateDirect,
 	}, nil
 }
 
@@ -55,7 +146,7 @@ func openContent(url string) (io.ReadCloser, error) {
 	return app.OpenContent(url)
 }
 
-func fetch(url *U.URL, file string) (fetchHeader, error) {
+func fetch(url *U.URL, file string, proxyPort int, proxyAuth string) (fetchHeader, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
@@ -65,7 +156,7 @@ func fetch(url *U.URL, file string) (fetchHeader, error) {
 
 	switch url.Scheme {
 	case "http", "https":
-		reader, header, err = openUrl(ctx, url.String())
+		reader, header, err = openUrl(ctx, url.String(), proxyPort, proxyAuth)
 	case "content":
 		reader, err = openContent(url.String())
 	default:
@@ -148,10 +239,17 @@ func reportSubscriptionInfo(header fetchHeader, reportStatus func(string)) {
 	reportStatus(string(bytes))
 }
 
+// FetchAndValid fetches (when needed) and validates a profile.
+// proxyPort > 0 routes every HTTP fetch in here — the config and
+// its providers — through http://127.0.0.1:<proxyPort> with no
+// direct fallback (1.7.22); private-IP hosts go direct and are
+// flagged "private-direct" in the status args.
 func FetchAndValid(
 	path string,
 	url string,
 	force bool,
+	proxyPort int,
+	proxyAuth string,
 	reportStatus func(string),
 ) error {
 	configPath := P.Join(path, "config.yaml")
@@ -162,16 +260,23 @@ func FetchAndValid(
 			return err
 		}
 
+		args := []string{url.Host}
+		if proxyPort > 0 && isPrivateIpHost(url.Hostname()) {
+			// Note it in the result: this one went direct on
+			// purpose (LAN address, nothing leaks to the ISP).
+			args = append(args, "private-direct")
+		}
+
 		bytes, _ := json.Marshal(&Status{
 			Action:      "FetchConfiguration",
-			Args:        []string{url.Host},
+			Args:        args,
 			Progress:    -1,
 			MaxProgress: -1,
 		})
 
 		reportStatus(string(bytes))
 
-		header, err := fetch(url, configPath)
+		header, err := fetch(url, configPath, proxyPort, proxyAuth)
 		if err != nil {
 			return err
 		}
@@ -194,9 +299,16 @@ func FetchAndValid(
 	var failed []string
 
 	forEachProviders(rawCfg, func(index int, total int, name string, provider map[string]any, prefix string) {
+		providerArgs := []string{name}
+		if rawUrl, ok := provider["url"].(string); ok && proxyPort > 0 {
+			if parsed, err := U.Parse(rawUrl); err == nil && isPrivateIpHost(parsed.Hostname()) {
+				providerArgs = append(providerArgs, "private-direct")
+			}
+		}
+
 		bytes, _ := json.Marshal(&Status{
 			Action:      "FetchProviders",
-			Args:        []string{name},
+			Args:        providerArgs,
 			Progress:    index,
 			MaxProgress: total,
 		})
@@ -242,7 +354,7 @@ func FetchAndValid(
 			}
 		}
 
-		if _, err := fetch(url, ps); err != nil {
+		if _, err := fetch(url, ps, proxyPort, proxyAuth); err != nil {
 			// #11: record the provider name (and its kind) and keep
 			// fetching the rest; the error text must never contain the
 			// URL (it may carry a token, #12).

@@ -21,6 +21,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.net.InetAddress
 import java.util.*
 import java.util.concurrent.TimeUnit
 
@@ -28,8 +29,14 @@ object ProfileProcessor {
     private val profileLock = Mutex()
     private val processLock = Mutex()
 
-    suspend fun apply(context: Context, uuid: UUID, callback: IFetchObserver? = null) {
-        withContext(NonCancellable) {
+    /**
+     * Apply a pending profile. Returns true when the fetch went
+     * direct because the target host is a private IP while
+     * fetch-via-proxy is on (1.7.22), so callers can note it in
+     * the result.
+     */
+    suspend fun apply(context: Context, uuid: UUID, callback: IFetchObserver? = null): Boolean {
+        return withContext(NonCancellable) {
             processLock.withLock {
                 val snapshot = profileLock.withLock {
                     val pending =
@@ -56,7 +63,8 @@ object ProfileProcessor {
                 )
 
                 val force = snapshot.type != Profile.Type.File
-                val subscriptionInfo = fetchProfile(context, snapshot.source, force, callback)
+                val fetched = fetchProfile(context, snapshot.uuid, snapshot.source, force, callback)
+                val subscriptionInfo = fetched.subscriptionInfo
 
                 profileLock.withLock {
                     if (PendingDao().queryByUUID(snapshot.uuid) == snapshot) {
@@ -110,12 +118,15 @@ object ProfileProcessor {
                         throw IllegalStateException(context.getString(R.string.profile_save_interrupted))
                     }
                 }
+
+                fetched.privateDirect
             }
         }
     }
 
-    suspend fun update(context: Context, uuid: UUID, callback: IFetchObserver?) {
-        withContext(NonCancellable) {
+    /** Update an imported profile; see [apply] for the return value. */
+    suspend fun update(context: Context, uuid: UUID, callback: IFetchObserver?): Boolean {
+        return withContext(NonCancellable) {
             processLock.withLock {
                 val snapshot = profileLock.withLock {
                     val imported =
@@ -138,7 +149,8 @@ object ProfileProcessor {
                         ?.takeIf { it.isNotBlank() }
                 )
 
-                val subscriptionInfo = fetchProfile(context, snapshot.source, true, callback)
+                val fetched = fetchProfile(context, snapshot.uuid, snapshot.source, true, callback)
+                val subscriptionInfo = fetched.subscriptionInfo
 
                 profileLock.withLock {
                     val imported = ImportedDao().queryByUUID(snapshot.uuid)
@@ -161,20 +173,45 @@ object ProfileProcessor {
                         context.sendProfileChanged(snapshot.uuid)
                     }
                 }
+
+                fetched.privateDirect
             }
         }
     }
 
+    private class Fetched(
+        val subscriptionInfo: FetchStatus?,
+        val privateDirect: Boolean,
+    )
+
     private suspend fun fetchProfile(
         context: Context,
+        uuid: UUID,
         source: String,
         force: Boolean,
         callback: IFetchObserver?,
-    ): FetchStatus? {
+    ): Fetched {
         var subscriptionInfo: FetchStatus? = null
         var cb = callback
 
-        Clash.fetchAndValid(context.processingDir, source, force) {
+        // 1.7.22: decide direct vs via-proxy here, in the process
+        // that actually fetches, so no caller can silently direct
+        // while the switch is on. Throws when offline without a
+        // one-shot direct grant.
+        val route = resolveFetchRoute(context, uuid, source)
+        var privateDirect = route.privateDirect
+
+        Clash.fetchAndValid(
+            context.processingDir,
+            source,
+            force,
+            proxyPort = route.proxyPort,
+            proxyAuth = route.proxyAuth,
+        ) {
+            if (it.args.contains(PRIVATE_DIRECT_ARG)) {
+                privateDirect = true
+            }
+
             if (it.action == FetchStatus.Action.SubscriptionInfo) {
                 subscriptionInfo = it
                 return@fetchAndValid
@@ -189,8 +226,174 @@ object ProfileProcessor {
             }
         }.await()
 
-        return subscriptionInfo
+        // A completed fetch settles any deferred auto-update mark.
+        clearFetchWaiting(context, uuid)
+
+        return Fetched(subscriptionInfo, privateDirect)
     }
+
+    private class FetchRoute(
+        val proxyPort: Int,
+        val proxyAuth: String?,
+        val privateDirect: Boolean,
+    )
+
+    /**
+     * The fetch route for one profile (1.7.22):
+     * - switch off, non-HTTP source, or a private-IP host: direct
+     *   (private-IP is noted in the result);
+     * - switch on + connected: via the local mixed port, and a
+     *   failed proxy dial errors in the core — never direct;
+     * - switch on + offline + a one-shot grant for this uuid (the
+     *   user picked "direct this once"): direct, grant consumed;
+     * - switch on + offline without a grant: throw. The UI asks
+     *   first and the auto-update worker defers, so reaching this
+     *   is a race or an unguarded caller — either way it must not
+     *   silently go direct.
+     */
+    private fun resolveFetchRoute(context: Context, uuid: UUID, source: String): FetchRoute {
+        val store = ServiceStore(context)
+
+        // A grant is single-use whatever happens next: consume it
+        // now so it cannot leak into a later fetch.
+        val directOnce = uuid.toString() in store.privacyFetchDirectOnceUuids
+        if (directOnce) {
+            store.privacyFetchDirectOnceUuids =
+                store.privacyFetchDirectOnceUuids - uuid.toString()
+        }
+
+        if (!store.privacyFetchViaProxy) {
+            return FetchRoute(0, null, privateDirect = false)
+        }
+
+        if (!isHttpSource(source)) {
+            // File/content profile: the config itself is local,
+            // but providers inside it may still fetch over HTTP.
+            // Route those through the proxy when connected; when
+            // offline a local import must not be blocked, so it
+            // proceeds (provider hosts are the stated boundary).
+            if (!StatusProvider.serviceRunning) {
+                return FetchRoute(0, null, privateDirect = false)
+            }
+
+            return try {
+                val (port, auth) = resolveMixedPort(context)
+                FetchRoute(port, auth, privateDirect = false)
+            } catch (e: IllegalStateException) {
+                Log.w("Fetch via proxy unavailable for local profile: ${e.message}")
+                FetchRoute(0, null, privateDirect = false)
+            }
+        }
+
+        if (isPrivateIpHost(source)) {
+            return FetchRoute(0, null, privateDirect = true)
+        }
+
+        if (!StatusProvider.serviceRunning) {
+            if (directOnce) {
+                return FetchRoute(0, null, privateDirect = false)
+            }
+
+            throw IllegalStateException(
+                "订阅更新走代理已开启，但代理未连接，已取消更新（不会直连）"
+            )
+        }
+
+        val (port, auth) = resolveMixedPort(context)
+        return FetchRoute(port, auth, privateDirect = false)
+    }
+
+    /**
+     * The running core's mixed port: session override first, then
+     * the persisted override (the override store is the source of
+     * truth, never a hardcoded 7890), then the active profile's
+     * own mixed-port, which is what the core actually loaded when
+     * no override is set. No usable port is an error, not a reason
+     * to go direct.
+     */
+    private fun resolveMixedPort(context: Context): Pair<Int, String?> {
+        val session = Clash.queryOverride(Clash.OverrideSlot.Session)
+        val persist = Clash.queryOverride(Clash.OverrideSlot.Persist)
+
+        val auth = (session.authentication ?: persist.authentication)
+            ?.firstOrNull { it.isNotBlank() }
+
+        val port = session.mixedPort?.takeIf { it > 0 }
+            ?: persist.mixedPort?.takeIf { it > 0 }
+            ?: activeProfileMixedPort(context)
+
+        if (port == null || port !in 1..65535) {
+            throw IllegalStateException(
+                "订阅更新走代理已开启，但找不到混合端口：" +
+                    "请在覆写设置里填写混合端口后重试（不会直连）"
+            )
+        }
+
+        return port to auth
+    }
+
+    private fun activeProfileMixedPort(context: Context): Int? {
+        val active = ServiceStore(context).activeProfile ?: return null
+        val config = context.importedDir.resolve(active.toString()).resolve("config.yaml")
+        if (!config.isFile) return null
+
+        // Top-level "mixed-port: 7890" only; a nested key of the
+        // same name is indented and does not match.
+        val match = Regex("""(?m)^mixed-port:\s*(\d+)""")
+            .find(runCatching { config.readText() }.getOrNull() ?: return null)
+
+        return match?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 }
+    }
+
+    private fun clearFetchWaiting(context: Context, uuid: UUID) {
+        val store = ServiceStore(context)
+        if (uuid.toString() in store.privacyFetchWaitingUuids) {
+            store.privacyFetchWaitingUuids =
+                store.privacyFetchWaitingUuids - uuid.toString()
+        }
+    }
+
+    /** True for http/https sources (content/file never fetch). */
+    fun isHttpSource(source: String): Boolean {
+        val scheme = Uri.parse(source)?.scheme?.lowercase(Locale.getDefault())
+        return scheme == "http" || scheme == "https"
+    }
+
+    /**
+     * True when the source host is a private/loopback/link-local
+     * IP literal (1.7.22): those fetch direct even with
+     * fetch-via-proxy on. Hostnames are never resolved — that
+     * would leak the name to DNS and race the dial.
+     */
+    fun isPrivateIpHost(source: String): Boolean {
+        val host = Uri.parse(source)?.host ?: return false
+
+        // IP literal only: dotted-quad or anything with a colon
+        // (IPv6, Uri strips the brackets). getByName on a literal
+        // never touches DNS.
+        val literal = host.contains(':') ||
+            host.matches(Regex("""\d{1,3}(\.\d{1,3}){3}"""))
+        if (!literal) return false
+
+        val address = runCatching { InetAddress.getByName(host) }.getOrNull()
+            ?: return false
+
+        if (address.isLoopbackAddress || address.isLinkLocalAddress ||
+            address.isSiteLocalAddress || address.isMulticastAddress ||
+            address.isAnyLocalAddress
+        ) {
+            return true
+        }
+
+        // CGNAT 100.64.0.0/10 counts as private in the core's
+        // net.IP.IsPrivate but is not site-local to Java.
+        val bytes = address.address
+        return bytes.size == 4 &&
+            (bytes[0].toInt() and 0xff) == 100 &&
+            (bytes[1].toInt() and 0xc0) == 64
+    }
+
+    private const val PRIVATE_DIRECT_ARG = "private-direct"
 
     suspend fun delete(context: Context, uuid: UUID) {
         withContext(NonCancellable) {

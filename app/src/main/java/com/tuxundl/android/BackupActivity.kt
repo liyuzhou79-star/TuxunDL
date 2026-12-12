@@ -8,6 +8,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.lifecycle.lifecycleScope
+import com.tuxundl.android.common.util.intent
 import com.tuxundl.android.design.AppSettingsDesign
 import com.tuxundl.android.design.model.DarkMode
 import com.tuxundl.android.ui.BackupScreen
@@ -15,9 +16,11 @@ import com.tuxundl.android.ui.BackupUiState
 import com.tuxundl.android.ui.theme.TuxunDLTheme
 import com.tuxundl.android.ui.theme.customSeedColor
 import com.tuxundl.android.util.AutoBackupFile
+import com.tuxundl.android.service.model.Profile
 import com.tuxundl.android.util.autoBackupDir
 import com.tuxundl.android.util.buildBackupJson
 import com.tuxundl.android.util.deleteAutoBackup
+import com.tuxundl.android.util.fetchNeedsOfflineDialog
 import com.tuxundl.android.util.listAutoBackups
 import com.tuxundl.android.util.restoreBackupJson
 import com.tuxundl.android.util.withProfile
@@ -46,6 +49,9 @@ class BackupActivity : BaseActivity<AppSettingsDesign>() {
 
     /** Bytes of the backup waiting to be written by the file picker. */
     private var pendingExport: ByteArray? = null
+
+    /** Backup text held back by the offline dialog (1.7.22). */
+    private var pendingRestoreText: String? = null
 
     private val exportLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/json"),
@@ -88,45 +94,122 @@ class BackupActivity : BaseActivity<AppSettingsDesign>() {
                     } ?: throw IllegalStateException("Cannot open input")
                 }
 
-                val result = withProfile {
-                    restoreBackupJson(
-                        this@BackupActivity,
-                        uiStore,
-                        JSONObject(text),
-                        this,
-                    )
+                // 1.7.22: rebuilding subscriptions fetches them.
+                // Fetch-via-proxy on + offline asks once for the
+                // whole restore before anything is fetched.
+                if (restoreNeedsOfflineDialog(text)) {
+                    pendingRestoreText = text
+                    uiState.showFetchOfflineDialog = true
+                    uiState.working = false
+                    return@launch
                 }
 
-                uiState.resultLines = listOf(
-                    getString(
-                        R.string.backup_result_profiles,
-                        result.restoredProfiles,
-                        result.skippedProfiles,
-                        result.failedProfiles,
-                    ),
-                    getString(R.string.backup_result_rules, result.rulesRestored),
-                    getString(
-                        if (result.dnsRestored) {
-                            R.string.backup_result_dns_yes
-                        } else {
-                            R.string.backup_result_dns_no
-                        },
-                    ),
-                    getString(
-                        if (result.prefsRestored) {
-                            R.string.backup_result_prefs_yes
-                        } else {
-                            R.string.backup_result_prefs_no
-                        },
-                    ),
-                    getString(
-                        if (result.serviceRestored) {
-                            R.string.backup_result_service_yes
-                        } else {
-                            R.string.backup_result_service_no
-                        },
-                    ),
+                doRestore(text, directOnce = false)
+            } catch (e: Exception) {
+                uiState.snackbarHostState.showSnackbar(
+                    message = getString(R.string.backup_invalid),
                 )
+            } finally {
+                uiState.working = false
+            }
+        }
+    }
+
+    /**
+     * True when this backup would rebuild at least one HTTP
+     * subscription that the offline dialog must cover (1.7.22).
+     * Unparseable backups return false and fail in doRestore with
+     * the usual invalid-backup message.
+     */
+    private fun restoreNeedsOfflineDialog(text: String): Boolean {
+        val profiles = runCatching {
+            JSONObject(text).optJSONArray("profiles")
+        }.getOrNull() ?: return false
+
+        for (i in 0 until profiles.length()) {
+            val item = profiles.optJSONObject(i) ?: continue
+            if (item.optString("type", "") != Profile.Type.Url.name) continue
+
+            val source = item.optString("source", "").trim()
+            if (source.isNotEmpty() && fetchNeedsOfflineDialog(source, clashRunning)) {
+                return true
+            }
+        }
+
+        return false
+    }
+
+    private suspend fun doRestore(text: String, directOnce: Boolean) {
+        val result = withProfile {
+            restoreBackupJson(
+                this@BackupActivity,
+                uiStore,
+                JSONObject(text),
+                this,
+                directOnce = directOnce,
+            )
+        }
+
+        val lines = mutableListOf(
+            getString(
+                R.string.backup_result_profiles,
+                result.restoredProfiles,
+                result.skippedProfiles,
+                result.failedProfiles,
+            ),
+            getString(R.string.backup_result_rules, result.rulesRestored),
+            getString(
+                if (result.dnsRestored) {
+                    R.string.backup_result_dns_yes
+                } else {
+                    R.string.backup_result_dns_no
+                },
+            ),
+            getString(
+                if (result.prefsRestored) {
+                    R.string.backup_result_prefs_yes
+                } else {
+                    R.string.backup_result_prefs_no
+                },
+            ),
+            getString(
+                if (result.serviceRestored) {
+                    R.string.backup_result_service_yes
+                } else {
+                    R.string.backup_result_service_no
+                },
+            ),
+        )
+
+        // 1.7.22: private-IP subscriptions fetched direct on
+        // purpose; note it in the result.
+        if (result.privateDirectProfiles > 0) {
+            lines += "局域网订阅已直连：${result.privateDirectProfiles} 个"
+        }
+
+        uiState.resultLines = lines
+    }
+
+    private fun onFetchConnectFirst() {
+        pendingRestoreText = null
+        uiState.showFetchOfflineDialog = false
+
+        // Home is where connecting happens; the restore is cancelled.
+        startActivity(MainActivity::class.intent)
+    }
+
+    private fun onFetchDirectOnce() {
+        val text = pendingRestoreText
+        pendingRestoreText = null
+        uiState.showFetchOfflineDialog = false
+
+        if (text == null) return
+
+        lifecycleScope.launch {
+            uiState.working = true
+
+            try {
+                doRestore(text, directOnce = true)
             } catch (e: Exception) {
                 uiState.snackbarHostState.showSnackbar(
                     message = getString(R.string.backup_invalid),
@@ -254,6 +337,12 @@ class BackupActivity : BaseActivity<AppSettingsDesign>() {
                         onExportAutoBackup = { file -> onExportAutoBackup(file) },
                         onDeleteAutoBackup = { file -> onDeleteAutoBackup(file) },
                         onBack = { finish() },
+                        onFetchConnectFirst = { onFetchConnectFirst() },
+                        onFetchDirectOnce = { onFetchDirectOnce() },
+                        onFetchOfflineDismiss = {
+                            pendingRestoreText = null
+                            uiState.showFetchOfflineDialog = false
+                        },
                     )
                 }
             }

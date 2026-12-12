@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
@@ -80,6 +81,16 @@ class ProfilesUiState {
     /** Profile whose bottom-sheet menu is open, if any. */
     var menuProfile by mutableStateOf<Profile?>(null)
 
+    /**
+     * Profiles whose auto-update is deferred until the proxy
+     * connects (1.7.22 fetch-via-proxy); their cards show the
+     * waiting line.
+     */
+    var waitingUuids by mutableStateOf<Set<UUID>>(emptySet())
+
+    /** Offline fetch-via-proxy dialog is showing (1.7.22). */
+    var showFetchOfflineDialog by mutableStateOf(false)
+
     val snackbarHostState = SnackbarHostState()
 }
 
@@ -90,6 +101,9 @@ fun ProfilesScreen(
     onRequest: (ProfilesDesign.Request) -> Unit,
     onTogglePin: (Profile) -> Unit,
     onBack: () -> Unit,
+    onFetchConnectFirst: () -> Unit = {},
+    onFetchDirectOnce: () -> Unit = {},
+    onFetchOfflineDismiss: () -> Unit = {},
 ) {
     Scaffold(
         snackbarHost = { SnackbarHost(state.snackbarHostState) },
@@ -207,12 +221,21 @@ fun ProfilesScreen(
                     profile = profile,
                     now = state.now,
                     updating = profile.uuid in state.updatingUuids,
+                    waitingForProxy = profile.uuid in state.waitingUuids,
                     pinned = profile.uuid.toString() in state.pinnedUuids,
                     onClick = { onRequest(ProfilesDesign.Request.Active(profile)) },
                     onMenu = { state.menuProfile = profile },
                 )
             }
         }
+    }
+
+    if (state.showFetchOfflineDialog) {
+        FetchOfflineDialog(
+            onConnectFirst = onFetchConnectFirst,
+            onDirectOnce = onFetchDirectOnce,
+            onDismiss = onFetchOfflineDismiss,
+        )
     }
 
     val menuProfile = state.menuProfile
@@ -239,6 +262,7 @@ private fun ProfileCard(
     profile: Profile,
     now: Long,
     updating: Boolean,
+    waitingForProxy: Boolean,
     pinned: Boolean,
     onClick: () -> Unit,
     onMenu: () -> Unit,
@@ -327,6 +351,17 @@ private fun ProfileCard(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                // Deferred auto-update (1.7.22): fetch-via-proxy is
+                // on and the proxy was offline at the scheduled
+                // time; it catches up on connect.
+                if (waitingForProxy && !updating) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = stringResource(R.string.privacy_fetch_waiting),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.tertiary,
+                    )
+                }
                 // Expiry reminder, mirroring the home subscription
                 // card: red once expired, highlighted within the
                 // last 3 days. Shown whenever the profile carries
@@ -458,4 +493,39 @@ private fun daysUntilProfileExpiry(expireMillis: Long, nowMillis: Long): Long {
 private fun Long.toMonthDayTimeStr(): String {
     val format = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
     return format.format(Date(this))
+}
+
+/**
+ * Offline fetch-via-proxy choice (1.7.22), shared by the profiles,
+ * properties and backup screens: connect first (the update is
+ * cancelled) or fetch direct exactly once. There is deliberately
+ * no "remember this" and dismissing counts as cancelling — a
+ * silent direct fetch is the one outcome this dialog exists to
+ * prevent.
+ */
+@Composable
+internal fun FetchOfflineDialog(
+    onConnectFirst: () -> Unit,
+    onDirectOnce: () -> Unit,
+    onDismiss: () -> Unit = {},
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(text = stringResource(R.string.privacy_fetch_offline_title))
+        },
+        text = {
+            Text(text = stringResource(R.string.privacy_fetch_offline_body))
+        },
+        confirmButton = {
+            TextButton(onClick = onConnectFirst) {
+                Text(text = stringResource(R.string.privacy_fetch_connect_first))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDirectOnce) {
+                Text(text = stringResource(R.string.privacy_fetch_direct_once))
+            }
+        },
+    )
 }
