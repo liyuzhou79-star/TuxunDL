@@ -1146,6 +1146,14 @@ object TorManager {
             appendLine("ControlPort 127.0.0.1:$controlPort")
             appendLine("CookieAuthentication 1")
             appendLine("CookieAuthFile ${cookie.absolutePath}")
+            // #170: if this (UI) process is killed while tor runs,
+            // tor must not linger as an orphan holding the
+            // DataDirectory lock (the random ports already make a
+            // port clash a non-issue; the lock is what would block
+            // the next start). __OwningControllerProcess makes tor
+            // poll for this pid and exit on its own once it is gone
+            // (option verified present in the shipped libtor.so).
+            appendLine("__OwningControllerProcess ${android.os.Process.myPid()}")
             appendLine("Log notice stdout")
             appendLine("AvoidDiskWrites 1")
             appendLine("DormantCanceledByStartup 1")

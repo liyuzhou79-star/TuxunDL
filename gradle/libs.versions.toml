@@ -5,7 +5,11 @@ ksp = "2.1.0-1.0.29"
 golang = "1.0.4"
 coroutine = "1.10.1"
 coreKtx = "1.8.0"
-activity = "1.5.0"
+# activity / activity-ktx / activity-compose share this one version
+# (audit #240: they were declared 1.5.0 / 1.9.0 / 1.9.3, so the
+# catalog was not the single source of truth; 1.9.3 is what
+# activity-compose already pulled in transitively).
+activity = "1.9.3"
 fragment = "1.5.0"
 appcompat = "1.4.2"
 coordinator = "1.2.0"
@@ -23,10 +27,8 @@ multiprocess = "1.0.0"
 quickie = "1.11.0"
 mlkit-barcode = "17.3.0"
 zxing = "3.5.3"
-androidx-activity-ktx = "1.9.0"
 biometric = "1.1.0"
 composeBom = "2025.01.00"
-androidx-activity-compose = "1.9.3"
 lifecycle = "2.8.7"
 
 [libraries]
@@ -56,7 +58,7 @@ rikkax-multiprocess = { module = "dev.rikka.rikkax.preference:multiprocess", ver
 quickie-bundled = { group = "io.github.g00fy2.quickie", name = "quickie-bundled", version.ref = "quickie" }
 mlkit-barcode-scanning = { group = "com.google.mlkit", name = "barcode-scanning", version.ref = "mlkit-barcode" }
 zxing-core = { module = "com.google.zxing:core", version.ref = "zxing" }
-androidx-activity-ktx = { group = "androidx.activity", name = "activity-ktx", version.ref = "androidx-activity-ktx" }
+androidx-activity-ktx = { group = "androidx.activity", name = "activity-ktx", version.ref = "activity" }
 androidx-biometric = { module = "androidx.biometric:biometric", version.ref = "biometric" }
 androidx-compose-bom = { module = "androidx.compose:compose-bom", version.ref = "composeBom" }
 androidx-compose-ui = { module = "androidx.compose.ui:ui" }
@@ -64,7 +66,7 @@ androidx-compose-ui-graphics = { module = "androidx.compose.ui:ui-graphics" }
 androidx-compose-ui-tooling = { module = "androidx.compose.ui:ui-tooling" }
 androidx-compose-ui-tooling-preview = { module = "androidx.compose.ui:ui-tooling-preview" }
 androidx-compose-material3 = { module = "androidx.compose.material3:material3" }
-androidx-activity-compose = { module = "androidx.activity:activity-compose", version.ref = "androidx-activity-compose" }
+androidx-activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activity" }
 androidx-lifecycle-viewmodel-compose = { module = "androidx.lifecycle:lifecycle-viewmodel-compose", version.ref = "lifecycle" }
 androidx-lifecycle-runtime-compose = { module = "androidx.lifecycle:lifecycle-runtime-compose", version.ref = "lifecycle" }
 

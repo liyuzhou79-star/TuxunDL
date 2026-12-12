@@ -15,6 +15,25 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       
+      # Same signing story as Build Release (audit #239): restore the
+      # release keystore from the KEYSTORE_BASE64 secret for this run
+      # only, overwriting the checkout's keystore on disk, and fail
+      # loudly when the secret is missing so a pre-release can never
+      # be signed with whatever key happens to be in the checkout.
+      - name: Restore release keystore from secret
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::error::KEYSTORE_BASE64 secret is not set; refusing to build a release that would be signed with the wrong key."
+            exit 1
+          fi
+          echo "$KEYSTORE_BASE64" | base64 -d > release.keystore
+          keytool -list -keystore release.keystore -storepass "$SIGNING_STORE_PASSWORD" > /dev/null \
+            && echo "Keystore restored and readable." \
+            || { echo "::error::Restored keystore cannot be opened with SIGNING_STORE_PASSWORD."; exit 1; }
+      
       - name: Checkout submodules
         run: git submodule update --init --recursive --force
 
