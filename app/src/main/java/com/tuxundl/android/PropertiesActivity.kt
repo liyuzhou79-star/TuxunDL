@@ -246,11 +246,11 @@ class PropertiesActivity : BaseActivity<PropertiesDesign>() {
                     ""
                 }
                 uiState.progressText =
-                    getString(R.string.format_fetching_configuration, status.args[0]) + note
+                    getString(R.string.format_fetching_configuration, status.args.firstOrNull() ?: "") + note
                 uiState.progressIndeterminate = true
             }
             FetchStatus.Action.FetchProviders -> {
-                uiState.progressText = getString(R.string.format_fetching_provider, status.args[0])
+                uiState.progressText = getString(R.string.format_fetching_provider, status.args.firstOrNull() ?: "")
                 uiState.progressIndeterminate = false
                 uiState.progressMax = status.max
                 uiState.progressValue = status.progress

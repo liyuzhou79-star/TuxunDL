@@ -13,6 +13,7 @@ import com.tuxundl.android.common.constants.Intents
 import com.tuxundl.android.common.log.Log
 import com.tuxundl.android.common.util.componentName
 import com.tuxundl.android.common.util.setUUID
+import com.tuxundl.android.common.util.uuid
 import com.tuxundl.android.service.data.Imported
 import com.tuxundl.android.service.data.ImportedDao
 import com.tuxundl.android.service.model.Profile
@@ -35,13 +36,58 @@ class ProfileReceiver : BroadcastReceiver() {
                     val service = Intent(Intents.ACTION_PROFILE_SCHEDULE_UPDATES)
                         .setComponent(ProfileWorker::class.componentName)
 
-                    context.startForegroundServiceCompat(service)
+                    // #168: Android 12+ restricts starting a
+                    // foreground service from the background.
+                    // TIME_SET/TIMEZONE_CHANGED (and boot) can
+                    // arrive with no exemption, and the resulting
+                    // ForegroundServiceStartNotAllowedException
+                    // must not take the :background process (and
+                    // the VPN with it) down. The worker's job on
+                    // this path is only rescheduleAll(), so run
+                    // that directly here as the degradation.
+                    runCatching {
+                        context.startForegroundServiceCompat(service)
+                    }.onFailure {
+                        Log.w("Profile schedule service start refused, rescheduling inline: $it")
+                        runCatching { rescheduleAll(context) }
+                            .onFailure { e -> Log.w("Inline profile reschedule failed: $e") }
+                    }
                 }
             }
             Intents.ACTION_PROFILE_REQUEST_UPDATE -> {
                 val redirect = intent.setComponent(ProfileWorker::class.componentName)
 
-                context.startForegroundServiceCompat(redirect)
+                // #168: same background-FGS restriction as above
+                // on the alarm path. A refused start must not
+                // crash the receiver; a scheduled update is
+                // re-armed through the retry alarm so it is not
+                // silently lost, a manual one is only logged
+                // (the user is in the app and can retry).
+                runCatching {
+                    context.startForegroundServiceCompat(redirect)
+                }.onFailure {
+                    Log.w("Profile update service start refused: $it")
+
+                    val scheduled = intent.getBooleanExtra(EXTRA_SCHEDULED, false)
+                    val uuid = intent.uuid
+                    if (scheduled && uuid != null) {
+                        val attempt = intent.getIntExtra(EXTRA_RETRY_ATTEMPT, 0)
+                        Global.launch {
+                            runCatching {
+                                val imported = ImportedDao().queryByUUID(uuid)
+                                if (imported != null) {
+                                    scheduleRetry(
+                                        context,
+                                        imported,
+                                        (attempt + 1).coerceAtMost(MAX_RETRY_ATTEMPTS)
+                                    )
+                                }
+                            }.onFailure { e ->
+                                Log.w("Re-arming refused profile update failed: $e")
+                            }
+                        }
+                    }
+                }
             }
         }
     }
