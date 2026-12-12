@@ -506,4 +506,43 @@
     <string name="cn_direct_not_effective">중국 국내 직접 연결이 적용되지 않았습니다: %1$s</string>
     <string name="rule_invalid_input">잘못된 규칙: %1$s</string>
     <string name="rule_invalid_input_index">%1$d번째 규칙이 잘못되었습니다: %2$s</string>
+    <string name="tor_bootstrapped_verifying">Tor에 연결됨, 출구를 확인 중…</string>
+    <string name="tor_connected_via_verifying">Tor에 연결됨(%1$s 경유), 출구를 확인 중…</string>
+    <string name="tor_bootstrapped_not_active">Tor에 연결됐지만 전체 트래픽이 아직 Tor로 전환되지 않았습니다</string>
+    <string name="tor_not_connected_failed">이번에는 연결되지 않았습니다</string>
+    <string name="tor_exit_confirmed">출구가 Tor 경유로 확인됨, 출구 IP = %1$s</string>
+    <string name="tor_exit_not_confirmed">출구가 Tor 경유로 확인되지 않음(IsTor = false), 전체 트래픽이 Tor로 전환되지 않았습니다</string>
+    <string name="tor_exit_test_failed">출구 테스트 실패: %1$s</string>
+    <string name="tor_exit_testing">출구를 테스트 중…</string>
+    <string name="tor_exit_location_unknown">연결됨, 출구 위치를 알 수 없음</string>
+    <string name="tor_transport_failed">전송 프록시가 시작되지 않았습니다(%1$s). 이번 연결을 중단했습니다. 다른 모드나 브리지를 시도하세요</string>
+    <string name="tor_restarting_new_settings">새 설정으로 Tor를 다시 시작 중…</string>
+    <string name="tor_stopping">Tor를 중지 중…</string>
+    <string name="tor_interrupted_recheck">Tor 출구가 원래 출구로 되돌아갔습니다(표시 또는 프로세스 상태 불일치). 트래픽이 더 이상 Tor를 거치지 않습니다</string>
+    <string name="hide_icon_summary_custom">사용자 지정 복구 코드가 설정됨. 다이얼에서 *#*#코드#*#*를 입력하면 앱이 열립니다</string>
+    <string name="hide_icon_summary_default">기본 복구 코드 사용 중. 다이얼에서 *#*#코드#*#*를 입력하면 앱이 열립니다</string>
+    <string name="privacy_clear_auto_backups">자동 백업(구독 링크 포함)</string>
+    <string name="privacy_clear_webview">내장 브라우저 데이터(쿠키, 캐시 및 저장소)</string>
+    <string name="privacy_clear_widget_cache">위젯 캐시(노드 이름 및 속도)</string>
+    <string name="privacy_clear_tor_cache">Tor 캐시(브리지 설정 유지)</string>
+    <string name="privacy_credential_storage_note">Age 키는 암호화되어 저장됩니다. 구독 링크와 노드 설정(config.yaml)은 앱 개인 디렉터리에 평문으로 저장되어 루팅되거나 디렉터리가 복사되면 유출될 수 있습니다.</string>
+    <string name="backup_preview_title">백업 가져오기 미리보기</string>
+    <string name="backup_preview_profiles">구독(%1$d개)</string>
+    <string name="backup_preview_no_profiles">이 백업에는 구독이 없습니다</string>
+    <string name="backup_preview_active_suffix">(백업의 현재 구독)</string>
+    <string name="backup_preview_overwrite_title">다음 항목이 덮어써집니다</string>
+    <string name="backup_preview_dns">사용자 지정 DNS</string>
+    <string name="backup_preview_rules">사용자 지정 규칙(%1$d개 파일)</string>
+    <string name="backup_preview_service">네트워크 및 앱별 설정</string>
+    <string name="backup_preview_favorites">즐겨찾기 노드(%1$d개)</string>
+    <string name="backup_preview_prefs">인터페이스 환경설정</string>
+    <string name="backup_preview_privacy">개인정보 설정</string>
+    <string name="backup_preview_switch_active">백업의 현재 구독으로 전환</string>
+    <string name="backup_preview_confirm">가져오기</string>
+    <string name="backup_result_privacy_yes">개인정보 설정: 복원됨(복구 코드와 앱 잠금은 백업에 없음).</string>
+    <string name="backup_result_privacy_no">개인정보 설정: 백업에 없어 변경되지 않음.</string>
+    <string name="backup_result_private_direct">LAN 구독 직접 연결: %1$d개.</string>
+    <string name="age_key_unreadable">Age 키를 지금 읽을 수 없습니다(암호화 저장소 사용 불가). 키 필드가 잠겼으며 이번 저장으로 저장된 키가 바뀌지 않습니다.</string>
+    <string name="test_all_some_groups_failed">%1$d개 그룹이 시간 초과 또는 실패하여 건너뛰었습니다</string>
+    <string name="proxy_delay_stale">오래됨</string>
 </resources>

@@ -507,4 +507,43 @@
     <string name="cn_direct_not_effective">中國大陸直連未生效：%1$s</string>
     <string name="rule_invalid_input">規則無效：%1$s</string>
     <string name="rule_invalid_input_index">第 %1$d 條規則無效：%2$s</string>
+    <string name="tor_bootstrapped_verifying">Tor 已連通，正在驗證出口…</string>
+    <string name="tor_connected_via_verifying">Tor 已連通（經 %1$s），正在驗證出口…</string>
+    <string name="tor_bootstrapped_not_active">Tor 已連通，但全機流量還沒有切到 Tor</string>
+    <string name="tor_not_connected_failed">這次沒連上</string>
+    <string name="tor_exit_confirmed">出口已確認經 Tor，出口 IP = %1$s</string>
+    <string name="tor_exit_not_confirmed">出口未確認經 Tor（IsTor = false），全機流量沒有切到 Tor</string>
+    <string name="tor_exit_test_failed">出口測試失敗：%1$s</string>
+    <string name="tor_exit_testing">正在測試出口…</string>
+    <string name="tor_exit_location_unknown">已連接，出口位置未知</string>
+    <string name="tor_transport_failed">傳輸代理沒起來（%1$s），已中止本次連接，換個模式或網橋再試試</string>
+    <string name="tor_restarting_new_settings">正在按新設定重啟 Tor…</string>
+    <string name="tor_stopping">正在停止 Tor…</string>
+    <string name="tor_interrupted_recheck">Tor 出口已被切回原來的出口（標記或進程狀態不一致），全機流量不再經 Tor</string>
+    <string name="hide_icon_summary_custom">已設定自訂恢復碼，在撥號盤輸入 *#*#恢復碼#*#* 開啟應用</string>
+    <string name="hide_icon_summary_default">使用預設恢復碼，在撥號盤輸入 *#*#恢復碼#*#* 開啟應用</string>
+    <string name="privacy_clear_auto_backups">自動備份（含訂閱連結）</string>
+    <string name="privacy_clear_webview">內置瀏覽器資料（Cookie、快取與儲存）</string>
+    <string name="privacy_clear_widget_cache">小部件快取（節點名與速率）</string>
+    <string name="privacy_clear_tor_cache">Tor 快取（不含網橋設定）</string>
+    <string name="privacy_credential_storage_note">Age 金鑰已加密儲存；訂閱連結與節點設定（config.yaml）仍以明文保存在應用私有目錄中，手機被 root 或私有目錄被拷出時仍可能洩漏。</string>
+    <string name="backup_preview_title">匯入備份預覽</string>
+    <string name="backup_preview_profiles">訂閱（%1$d 個）</string>
+    <string name="backup_preview_no_profiles">備份中沒有訂閱</string>
+    <string name="backup_preview_active_suffix">（備份中的目前訂閱）</string>
+    <string name="backup_preview_overwrite_title">將覆蓋以下內容</string>
+    <string name="backup_preview_dns">自訂 DNS</string>
+    <string name="backup_preview_rules">自訂規則（%1$d 個檔案）</string>
+    <string name="backup_preview_service">網路與分應用設定</string>
+    <string name="backup_preview_favorites">收藏節點（%1$d 個）</string>
+    <string name="backup_preview_prefs">介面偏好設定</string>
+    <string name="backup_preview_privacy">隱私設定</string>
+    <string name="backup_preview_switch_active">切換到備份中的目前訂閱</string>
+    <string name="backup_preview_confirm">匯入</string>
+    <string name="backup_result_privacy_yes">隱私設定：已還原（恢復碼與應用鎖不在備份中）。</string>
+    <string name="backup_result_privacy_no">隱私設定：備份中沒有，未改動。</string>
+    <string name="backup_result_private_direct">區域網路訂閱已直連：%1$d 個。</string>
+    <string name="age_key_unreadable">Age 金鑰暫時讀不到（加密儲存不可用），金鑰欄位已鎖定，本次儲存不會改動已存的金鑰。</string>
+    <string name="test_all_some_groups_failed">%1$d 個組測速逾時或失敗，已略過</string>
+    <string name="proxy_delay_stale">舊</string>
 </resources>

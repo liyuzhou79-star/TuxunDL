@@ -506,4 +506,43 @@
     <string name="cn_direct_not_effective">Прямое подключение для Китая не действует: %1$s</string>
     <string name="rule_invalid_input">Недопустимое правило: %1$s</string>
     <string name="rule_invalid_input_index">Правило %1$d недопустимо: %2$s</string>
+    <string name="tor_bootstrapped_verifying">Tor подключён, проверка выхода…</string>
+    <string name="tor_connected_via_verifying">Tor подключён (через %1$s), проверка выхода…</string>
+    <string name="tor_bootstrapped_not_active">Tor подключён, но весь трафик ещё не переключён на Tor</string>
+    <string name="tor_not_connected_failed">В этот раз подключиться не удалось</string>
+    <string name="tor_exit_confirmed">Выход подтверждён через Tor, IP выхода = %1$s</string>
+    <string name="tor_exit_not_confirmed">Выход не подтверждён через Tor (IsTor = false); весь трафик не переключён на Tor</string>
+    <string name="tor_exit_test_failed">Проверка выхода не удалась: %1$s</string>
+    <string name="tor_exit_testing">Проверка выхода…</string>
+    <string name="tor_exit_location_unknown">Подключено, местоположение выхода неизвестно</string>
+    <string name="tor_transport_failed">Транспортный прокси не запустился (%1$s); подключение прервано. Попробуйте другой режим или мост</string>
+    <string name="tor_restarting_new_settings">Перезапуск Tor с новыми настройками…</string>
+    <string name="tor_stopping">Остановка Tor…</string>
+    <string name="tor_interrupted_recheck">Выход Tor переключён обратно на исходный (несоответствие маркера или состояния процесса); трафик больше не идёт через Tor</string>
+    <string name="hide_icon_summary_custom">Задан свой код восстановления. Наберите *#*#код#*#*, чтобы открыть приложение</string>
+    <string name="hide_icon_summary_default">Используется код восстановления по умолчанию. Наберите *#*#код#*#*, чтобы открыть приложение</string>
+    <string name="privacy_clear_auto_backups">Автобэкапы (содержат ссылки подписок)</string>
+    <string name="privacy_clear_webview">Данные встроенного браузера (cookie, кэш и хранилище)</string>
+    <string name="privacy_clear_widget_cache">Кэш виджета (имя узла и скорость)</string>
+    <string name="privacy_clear_tor_cache">Кэш Tor (настройки мостов сохраняются)</string>
+    <string name="privacy_credential_storage_note">Ключ Age хранится зашифрованным; ссылки подписок и конфиги узлов (config.yaml) по-прежнему лежат открытым текстом в приватном каталоге приложения и могут утечь при руте или копировании каталога.</string>
+    <string name="backup_preview_title">Предпросмотр импорта бэкапа</string>
+    <string name="backup_preview_profiles">Подписки (%1$d)</string>
+    <string name="backup_preview_no_profiles">В бэкапе нет подписок</string>
+    <string name="backup_preview_active_suffix">(текущая подписка в бэкапе)</string>
+    <string name="backup_preview_overwrite_title">Будет перезаписано следующее</string>
+    <string name="backup_preview_dns">Пользовательский DNS</string>
+    <string name="backup_preview_rules">Пользовательские правила (файлов: %1$d)</string>
+    <string name="backup_preview_service">Сеть и настройки по приложениям</string>
+    <string name="backup_preview_favorites">Избранные узлы (%1$d)</string>
+    <string name="backup_preview_prefs">Настройки интерфейса</string>
+    <string name="backup_preview_privacy">Настройки приватности</string>
+    <string name="backup_preview_switch_active">Переключиться на текущую подписку из бэкапа</string>
+    <string name="backup_preview_confirm">Импорт</string>
+    <string name="backup_result_privacy_yes">Настройки приватности: восстановлены (код восстановления и блокировка приложения в бэкап не входят).</string>
+    <string name="backup_result_privacy_no">Настройки приватности: в бэкапе отсутствуют, без изменений.</string>
+    <string name="backup_result_private_direct">Подписки в локальной сети подключены напрямую: %1$d.</string>
+    <string name="age_key_unreadable">Ключ Age сейчас недоступен (зашифрованное хранилище не работает). Поле ключа заблокировано, это сохранение не изменит сохранённый ключ.</string>
+    <string name="test_all_some_groups_failed">Групп с тайм-аутом или ошибкой пропущено: %1$d</string>
+    <string name="proxy_delay_stale">устар.</string>
 </resources>

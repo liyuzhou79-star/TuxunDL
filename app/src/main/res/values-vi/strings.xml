@@ -506,4 +506,43 @@
     <string name="cn_direct_not_effective">Kết nối trực tiếp trong Trung Quốc chưa có hiệu lực: %1$s</string>
     <string name="rule_invalid_input">Quy tắc không hợp lệ: %1$s</string>
     <string name="rule_invalid_input_index">Quy tắc %1$d không hợp lệ: %2$s</string>
+    <string name="tor_bootstrapped_verifying">Đã kết nối Tor, đang xác minh lối ra…</string>
+    <string name="tor_connected_via_verifying">Đã kết nối Tor (qua %1$s), đang xác minh lối ra…</string>
+    <string name="tor_bootstrapped_not_active">Đã kết nối Tor nhưng toàn bộ lưu lượng chưa chuyển sang Tor</string>
+    <string name="tor_not_connected_failed">Lần này không kết nối được</string>
+    <string name="tor_exit_confirmed">Đã xác nhận lối ra qua Tor, IP lối ra = %1$s</string>
+    <string name="tor_exit_not_confirmed">Lối ra chưa được xác nhận qua Tor (IsTor = false); toàn bộ lưu lượng chưa chuyển sang Tor</string>
+    <string name="tor_exit_test_failed">Kiểm tra lối ra thất bại: %1$s</string>
+    <string name="tor_exit_testing">Đang kiểm tra lối ra…</string>
+    <string name="tor_exit_location_unknown">Đã kết nối, không rõ vị trí lối ra</string>
+    <string name="tor_transport_failed">Proxy vận chuyển không khởi động được (%1$s); đã hủy kết nối này. Hãy thử chế độ hoặc cầu nối khác</string>
+    <string name="tor_restarting_new_settings">Đang khởi động lại Tor với cài đặt mới…</string>
+    <string name="tor_stopping">Đang dừng Tor…</string>
+    <string name="tor_interrupted_recheck">Lối ra Tor đã chuyển về lối ra gốc (dấu hiệu hoặc trạng thái tiến trình không khớp); lưu lượng không còn qua Tor</string>
+    <string name="hide_icon_summary_custom">Đã đặt mã khôi phục tùy chỉnh. Quay số *#*#mã#*#* để mở ứng dụng</string>
+    <string name="hide_icon_summary_default">Đang dùng mã khôi phục mặc định. Quay số *#*#mã#*#* để mở ứng dụng</string>
+    <string name="privacy_clear_auto_backups">Sao lưu tự động (chứa liên kết đăng ký)</string>
+    <string name="privacy_clear_webview">Dữ liệu trình duyệt tích hợp (cookie, bộ nhớ đệm và lưu trữ)</string>
+    <string name="privacy_clear_widget_cache">Bộ nhớ đệm widget (tên nút và tốc độ)</string>
+    <string name="privacy_clear_tor_cache">Bộ nhớ đệm Tor (giữ cài đặt cầu nối)</string>
+    <string name="privacy_credential_storage_note">Khóa Age được lưu mã hóa; liên kết đăng ký và cấu hình nút (config.yaml) vẫn lưu dạng văn bản thuần trong thư mục riêng của ứng dụng và có thể rò rỉ nếu máy bị root hoặc thư mục bị sao chép ra ngoài.</string>
+    <string name="backup_preview_title">Xem trước nhập bản sao lưu</string>
+    <string name="backup_preview_profiles">Đăng ký (%1$d)</string>
+    <string name="backup_preview_no_profiles">Bản sao lưu không có đăng ký</string>
+    <string name="backup_preview_active_suffix">(đăng ký hiện tại trong bản sao lưu)</string>
+    <string name="backup_preview_overwrite_title">Các mục sau sẽ bị ghi đè</string>
+    <string name="backup_preview_dns">DNS tùy chỉnh</string>
+    <string name="backup_preview_rules">Quy tắc tùy chỉnh (%1$d tệp)</string>
+    <string name="backup_preview_service">Mạng và cài đặt theo ứng dụng</string>
+    <string name="backup_preview_favorites">Nút yêu thích (%1$d)</string>
+    <string name="backup_preview_prefs">Tùy chọn giao diện</string>
+    <string name="backup_preview_privacy">Cài đặt quyền riêng tư</string>
+    <string name="backup_preview_switch_active">Chuyển sang đăng ký hiện tại trong bản sao lưu</string>
+    <string name="backup_preview_confirm">Nhập</string>
+    <string name="backup_result_privacy_yes">Cài đặt quyền riêng tư: đã khôi phục (mã khôi phục và khóa ứng dụng không có trong bản sao lưu).</string>
+    <string name="backup_result_privacy_no">Cài đặt quyền riêng tư: không có trong bản sao lưu, không thay đổi.</string>
+    <string name="backup_result_private_direct">Đăng ký LAN đã kết nối trực tiếp: %1$d.</string>
+    <string name="age_key_unreadable">Không đọc được khóa Age lúc này (bộ nhớ mã hóa không khả dụng). Trường khóa đã bị khóa và lần lưu này sẽ không thay đổi khóa đã lưu.</string>
+    <string name="test_all_some_groups_failed">%1$d nhóm hết thời gian hoặc thất bại và đã bị bỏ qua</string>
+    <string name="proxy_delay_stale">cũ</string>
 </resources>

@@ -506,4 +506,43 @@
     <string name="cn_direct_not_effective">中国国内の直接接続が有効になっていません: %1$s</string>
     <string name="rule_invalid_input">無効なルール: %1$s</string>
     <string name="rule_invalid_input_index">ルール %1$d は無効です: %2$s</string>
+    <string name="tor_bootstrapped_verifying">Tor に接続しました。出口を確認中…</string>
+    <string name="tor_connected_via_verifying">Tor に接続しました（%1$s 経由）。出口を確認中…</string>
+    <string name="tor_bootstrapped_not_active">Tor に接続しましたが、全トラフィックはまだ Tor に切り替わっていません</string>
+    <string name="tor_not_connected_failed">今回は接続できませんでした</string>
+    <string name="tor_exit_confirmed">出口が Tor 経由であることを確認しました。出口 IP = %1$s</string>
+    <string name="tor_exit_not_confirmed">出口が Tor 経由と確認できません（IsTor = false）。全トラフィックは Tor に切り替わっていません</string>
+    <string name="tor_exit_test_failed">出口テストに失敗しました: %1$s</string>
+    <string name="tor_exit_testing">出口をテスト中…</string>
+    <string name="tor_exit_location_unknown">接続済み、出口の場所は不明です</string>
+    <string name="tor_transport_failed">トランスポートプロキシが起動しませんでした（%1$s）。この接続を中止しました。別のモードやブリッジを試してください</string>
+    <string name="tor_restarting_new_settings">新しい設定で Tor を再起動中…</string>
+    <string name="tor_stopping">Tor を停止中…</string>
+    <string name="tor_interrupted_recheck">Tor の出口が元の出口に戻されました（マーカーまたはプロセス状態の不一致）。トラフィックはもう Tor を経由しません</string>
+    <string name="hide_icon_summary_custom">カスタム復旧コードを設定済み。ダイヤルで *#*#コード#*#* と入力するとアプリが開きます</string>
+    <string name="hide_icon_summary_default">デフォルトの復旧コードを使用中。ダイヤルで *#*#コード#*#* と入力するとアプリが開きます</string>
+    <string name="privacy_clear_auto_backups">自動バックアップ（購読リンクを含む）</string>
+    <string name="privacy_clear_webview">内蔵ブラウザのデータ（Cookie、キャッシュ、ストレージ）</string>
+    <string name="privacy_clear_widget_cache">ウィジェットのキャッシュ（ノード名と速度）</string>
+    <string name="privacy_clear_tor_cache">Tor のキャッシュ（ブリッジ設定は保持）</string>
+    <string name="privacy_credential_storage_note">Age キーは暗号化して保存されます。購読リンクとノード設定（config.yaml）はアプリのプライベートディレクトリに平文で保存されており、root 化やディレクトリの持ち出しで漏れる可能性があります。</string>
+    <string name="backup_preview_title">バックアップのインポートプレビュー</string>
+    <string name="backup_preview_profiles">購読（%1$d 件）</string>
+    <string name="backup_preview_no_profiles">このバックアップに購読はありません</string>
+    <string name="backup_preview_active_suffix">（バックアップ内の現在の購読）</string>
+    <string name="backup_preview_overwrite_title">以下が上書きされます</string>
+    <string name="backup_preview_dns">カスタム DNS</string>
+    <string name="backup_preview_rules">カスタムルール（%1$d ファイル）</string>
+    <string name="backup_preview_service">ネットワークとアプリ別設定</string>
+    <string name="backup_preview_favorites">お気に入りノード（%1$d 件）</string>
+    <string name="backup_preview_prefs">インターフェース設定</string>
+    <string name="backup_preview_privacy">プライバシー設定</string>
+    <string name="backup_preview_switch_active">バックアップ内の現在の購読に切り替える</string>
+    <string name="backup_preview_confirm">インポート</string>
+    <string name="backup_result_privacy_yes">プライバシー設定: 復元しました（復旧コードとアプリロックはバックアップに含まれません）。</string>
+    <string name="backup_result_privacy_no">プライバシー設定: バックアップにないため変更なし。</string>
+    <string name="backup_result_private_direct">LAN 購読を直接接続しました: %1$d 件。</string>
+    <string name="age_key_unreadable">Age キーを現在読み取れません（暗号化ストレージが利用不可）。キーフィールドはロックされ、今回の保存で保存済みキーは変更されません。</string>
+    <string name="test_all_some_groups_failed">%1$d グループがタイムアウトまたは失敗し、スキップされました</string>
+    <string name="proxy_delay_stale">古い</string>
 </resources>
