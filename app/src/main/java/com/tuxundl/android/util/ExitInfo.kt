@@ -33,6 +33,10 @@ data class ExitInfo(
 object ExitInfoLookup {
     private const val TIMEOUT_MS = 8_000
 
+    /** A geolocation reply is a few hundred bytes; anything past
+     *  this is a broken or hostile endpoint, not data to buffer. */
+    private const val MAX_BODY_BYTES = 64 * 1024
+
     fun fetch(): ExitInfo? = fetchIpwho() ?: fetchIpapi()
 
     private fun fetchIpwho(): ExitInfo? = try {
@@ -88,8 +92,32 @@ object ExitInfoLookup {
 
             if (connection.responseCode != HttpURLConnection.HTTP_OK) {
                 null
+            } else if (connection.contentLength > MAX_BODY_BYTES) {
+                // Declared oversize: do not read the body at all.
+                null
             } else {
-                JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
+                // Bounded read: stop one byte past the cap so an
+                // endpoint streaming forever (or lying about its
+                // length) cannot grow memory without limit. An
+                // over-cap body is rejected whole rather than
+                // truncated into unparseable JSON.
+                val body = connection.inputStream.use { input ->
+                    val buffer = ByteArray(MAX_BODY_BYTES + 1)
+                    var total = 0
+
+                    while (total < buffer.size) {
+                        val read = input.read(buffer, total, buffer.size - total)
+
+                        if (read < 0) break
+
+                        total += read
+                    }
+
+                    if (total > MAX_BODY_BYTES) null
+                    else String(buffer, 0, total, Charsets.UTF_8)
+                }
+
+                body?.let { JSONObject(it) }
             }
         } finally {
             connection.disconnect()
