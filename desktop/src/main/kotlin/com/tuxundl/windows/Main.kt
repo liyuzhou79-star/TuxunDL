@@ -130,15 +130,11 @@ private fun logCrash(error: Throwable) {
 }
 
 /**
- * Append one line to app.log (same file and plain-line format as
- * CoreBridge.log, which is private there — SettingsStore keeps a
- * copy of this helper for the same reason).
+ * #61: append one line to app.log through CoreBridge.log, so it
+ * carries the same timestamp prefix as every other app.log line.
  */
 private fun logApp(message: String) {
-    runCatching {
-        CoreBridge.workDir.mkdirs()
-        File(CoreBridge.workDir, "app.log").appendText("$message\n")
-    }
+    CoreBridge.log(message)
 }
 
 /** #3: tell the user visibly instead of vanishing silently. */

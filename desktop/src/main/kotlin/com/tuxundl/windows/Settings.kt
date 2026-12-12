@@ -73,12 +73,9 @@ object SettingsStore {
         }
     }
 
-    /** Same app.log line format as CoreBridge.log (private there). */
+    /** #61: go through CoreBridge.log so the line carries a timestamp. */
     private fun log(message: String) {
-        runCatching {
-            CoreBridge.workDir.mkdirs()
-            File(CoreBridge.workDir, "app.log").appendText("$message\n")
-        }
+        CoreBridge.log(message)
     }
 
     private fun write(values: Map<String, kotlinx.serialization.json.JsonElement>) {

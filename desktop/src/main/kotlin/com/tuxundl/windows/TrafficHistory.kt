@@ -36,12 +36,9 @@ object TrafficHistory {
     private fun currentHour(): Long =
         System.currentTimeMillis() / 1000 / 3600 * 3600
 
-    /** Same app.log line format as CoreBridge.log (private there). */
+    /** #61: go through CoreBridge.log so the line carries a timestamp. */
     private fun log(message: String) {
-        runCatching {
-            CoreBridge.workDir.mkdirs()
-            File(CoreBridge.workDir, "app.log").appendText("$message\n")
-        }
+        CoreBridge.log(message)
     }
 
     /**

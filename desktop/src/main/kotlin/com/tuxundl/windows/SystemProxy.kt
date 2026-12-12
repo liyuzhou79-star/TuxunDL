@@ -651,12 +651,9 @@ object SystemProxy {
         savedEnabledPort = null
     }
 
-    /** Append one line to app.log, best-effort (same file CoreBridge uses). */
+    /** #61: append via CoreBridge.log (timestamped, best-effort). */
     private fun log(message: String) {
-        runCatching {
-            CoreBridge.workDir.mkdirs()
-            File(CoreBridge.workDir, "app.log").appendText("$message\n")
-        }
+        CoreBridge.log(message)
     }
 
     // ---- Linux (GNOME gsettings) ----
