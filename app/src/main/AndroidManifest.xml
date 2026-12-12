@@ -177,6 +177,11 @@
             android:exported="false"
             android:label="@string/profiles" />
         <activity
+            android:name=".SubscriptionTrafficActivity"
+            android:configChanges="uiMode"
+            android:exported="false"
+            android:label="@string/subscription_traffic_title" />
+        <activity
             android:name=".NewProfileActivity"
             android:configChanges="uiMode"
             android:exported="false"

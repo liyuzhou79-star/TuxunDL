@@ -329,6 +329,30 @@ class UiStore(context: Context) {
         return editor.commit()
     }
 
+    /**
+     * Whether the subscription traffic trend page's first-visit
+     * privacy intro has been seen (1.7.30). A plain boolean, not
+     * tied to the app version, so updating never shows it again;
+     * clearing records does not reset it either.
+     */
+    var subscriptionTrafficIntroSeen: Boolean by store.boolean(
+        key = "subscription_traffic_intro_seen",
+        defaultValue = false
+    )
+
+    /**
+     * Mark the trend-page intro seen in one synchronous commit
+     * (same pattern as [finishOnboarding]): killing the app right
+     * after "Got it" must not lose the flag. True only when
+     * commit() reports the write landed; callers retry once and
+     * let the user through either way.
+     */
+    fun markSubscriptionTrafficIntroSeen(): Boolean {
+        val editor = preferences.edit()
+        editor.putBoolean("subscription_traffic_intro_seen", true)
+        return editor.commit()
+    }
+
     var showTrafficMonitorCard: Boolean by store.boolean(
         key = "show_traffic_monitor_card",
         defaultValue = true
