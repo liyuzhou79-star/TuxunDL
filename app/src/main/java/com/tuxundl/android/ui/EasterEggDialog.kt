@@ -57,7 +57,10 @@ fun EasterEggDialog(
     // Entrance: spring scale + fade on the dialog surface (fade only
     // in the Reduced style).
     val enter = remember { Animatable(0f) }
-    LaunchedEffect(Unit) {
+    // #152: keyed on style so switching animation style while the
+    // dialog is open replays the entrance in the new style.
+    LaunchedEffect(style) {
+        enter.snapTo(0f)
         enter.animateTo(
             targetValue = 1f,
             animationSpec = when (style) {

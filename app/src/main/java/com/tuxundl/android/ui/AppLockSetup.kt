@@ -139,6 +139,14 @@ fun AppLockSetupDialog(
             LockStep.ConfirmNew -> {
                 if (secret == firstSecret) {
                     AppLock.setSecret(uiStore, pendingType, secret)
+                    // #143: keep the stored PIN length in step, or
+                    // the lock screen would judge guesses against
+                    // the previous secret's length.
+                    if (pendingType == AppLock.TYPE_PIN) {
+                        AppLock.recordPinLength(context, secret.length)
+                    } else {
+                        AppLock.clearPinLength(context)
+                    }
                     AppLockManager.onSecretChanged()
                     AppLockManager.refreshSecureFlags()
                     configured = true
@@ -167,6 +175,7 @@ fun AppLockSetupDialog(
                 if (AppLock.verify(uiStore, secret)) {
                     AppLock.recordSuccess(uiStore)
                     AppLock.clear(uiStore)
+                    AppLock.clearPinLength(context)
                     AppLockManager.onLockDisabled()
                     AppLockManager.refreshSecureFlags()
                     configured = false

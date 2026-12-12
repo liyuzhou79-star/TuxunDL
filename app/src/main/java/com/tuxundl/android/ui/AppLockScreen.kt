@@ -7,16 +7,20 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.compose.material3.Button
@@ -95,6 +99,11 @@ fun AppLockScreen(
         }
     }
     var pin by remember { mutableStateOf("") }
+
+    // #143: the set PIN's length (0 = not recorded yet, for locks
+    // set before lengths were kept). A wrong guess that reaches
+    // this length gets the normal fail feedback immediately.
+    val storedPinLength = remember { AppLock.pinLength(context) }
     var password by remember { mutableStateOf("") }
     var patternReset by remember { mutableStateOf(0) }
 
@@ -249,175 +258,192 @@ fun AppLockScreen(
         else -> R.string.app_lock_prompt_pin
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .tuxunPageEnter()
-            .padding(horizontal = 24.dp, vertical = 24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Spacer(modifier = Modifier.weight(1f))
-
-        Mascot(size = 84.dp, animated = false)
-        Spacer(modifier = Modifier.height(16.dp))
-        Text(
-            text = stringResource(R.string.app_lock_locked_title),
-            style = MaterialTheme.typography.headlineSmall,
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-
-        // Prompt and error share one slot so the layout never jumps.
-        AnimatedContent(
-            targetState = when {
-                coolingDown -> 2
-                error -> 1
-                biometricNotice != null -> 3
-                else -> 0
-            },
-            transitionSpec = {
-                fadeIn(tuxunFadeSpec(style, entering = true)) togetherWith
-                    fadeOut(tuxunFadeSpec(style, entering = false))
-            },
-            label = "lockPrompt",
-        ) { promptState ->
-            Text(
-                text = when (promptState) {
-                    2 -> stringResource(
-                        R.string.app_lock_cooldown,
-                        cooldownSeconds,
-                    )
-                    1 -> stringResource(R.string.app_lock_wrong)
-                    3 -> stringResource(
-                        biometricNotice ?: promptRes,
-                    )
-                    else -> stringResource(promptRes)
-                },
-                style = MaterialTheme.typography.bodyMedium,
-                color = if (promptState == 1 || promptState == 2) {
-                    MaterialTheme.colorScheme.error
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-            )
-        }
-
-        Spacer(modifier = Modifier.height(28.dp))
-
+    // #144: scrollable, so landscape / small screens can still
+    // reach the pattern pad and PIN keys. The min-height column
+    // with centred arrangement keeps the exact centred layout on
+    // screens tall enough not to scroll.
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         Column(
-            modifier = Modifier.offset {
-                IntOffset(shake.value.roundToInt(), 0)
-            },
+            modifier = Modifier
+                .fillMaxSize()
+                .tuxunPageEnter()
+                .verticalScroll(rememberScrollState())
+                .heightIn(min = maxHeight)
+                .padding(horizontal = 24.dp, vertical = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(22.dp),
+            verticalArrangement = Arrangement.Center,
         ) {
-            when (type) {
-                AppLock.TYPE_PATTERN -> {
-                    PatternPad(
-                        onPatternComplete = { dots ->
-                            if (coolingDown) return@PatternPad
-                            if (dots.size >= 4) {
-                                trySecret(dots.joinToString(","))
-                            } else {
-                                // Too short to be a secret at all:
-                                // shake, but do not count it.
-                                fail(countFailure = false)
-                            }
-                        },
-                        onDotAdded = {
-                            Haptics.buzz(context, uiStore, Haptics.Kind.Tap)
-                        },
-                        error = error,
-                        resetSignal = patternReset,
-                        enabled = !coolingDown,
-                        modifier = Modifier.widthIn(max = 300.dp).fillMaxWidth(),
-                    )
-                }
+            Mascot(size = 84.dp, animated = false)
+            Spacer(modifier = Modifier.height(16.dp))
+            Text(
+                text = stringResource(R.string.app_lock_locked_title),
+                style = MaterialTheme.typography.headlineSmall,
+            )
+            Spacer(modifier = Modifier.height(8.dp))
 
-                AppLock.TYPE_PASSWORD -> {
-                    OutlinedTextField(
-                        value = password,
-                        onValueChange = { password = it },
-                        enabled = !coolingDown,
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Password,
-                            imeAction = ImeAction.Done,
-                        ),
-                        keyboardActions = KeyboardActions(
-                            onDone = {
+            // Prompt and error share one slot so the layout never jumps.
+            AnimatedContent(
+                targetState = when {
+                    coolingDown -> 2
+                    error -> 1
+                    biometricNotice != null -> 3
+                    else -> 0
+                },
+                transitionSpec = {
+                    fadeIn(tuxunFadeSpec(style, entering = true)) togetherWith
+                        fadeOut(tuxunFadeSpec(style, entering = false))
+                },
+                label = "lockPrompt",
+            ) { promptState ->
+                Text(
+                    text = when (promptState) {
+                        2 -> stringResource(
+                            R.string.app_lock_cooldown,
+                            cooldownSeconds,
+                        )
+                        1 -> stringResource(R.string.app_lock_wrong)
+                        3 -> stringResource(
+                            biometricNotice ?: promptRes,
+                        )
+                        else -> stringResource(promptRes)
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (promptState == 1 || promptState == 2) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+            }
+
+            Spacer(modifier = Modifier.height(28.dp))
+
+            Column(
+                modifier = Modifier.offset {
+                    IntOffset(shake.value.roundToInt(), 0)
+                },
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(22.dp),
+            ) {
+                when (type) {
+                    AppLock.TYPE_PATTERN -> {
+                        PatternPad(
+                            onPatternComplete = { dots ->
+                                if (coolingDown) return@PatternPad
+                                if (dots.size >= 4) {
+                                    trySecret(dots.joinToString(","))
+                                } else {
+                                    // Too short to be a secret at all:
+                                    // shake, but do not count it.
+                                    fail(countFailure = false)
+                                }
+                            },
+                            onDotAdded = {
+                                Haptics.buzz(context, uiStore, Haptics.Kind.Tap)
+                            },
+                            error = error,
+                            resetSignal = patternReset,
+                            enabled = !coolingDown,
+                            modifier = Modifier.widthIn(max = 300.dp).fillMaxWidth(),
+                        )
+                    }
+
+                    AppLock.TYPE_PASSWORD -> {
+                        OutlinedTextField(
+                            value = password,
+                            onValueChange = { password = it },
+                            enabled = !coolingDown,
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Password,
+                                imeAction = ImeAction.Done,
+                            ),
+                            keyboardActions = KeyboardActions(
+                                onDone = {
+                                    if (password.isNotEmpty()) trySecret(password)
+                                },
+                            ),
+                            modifier = Modifier.widthIn(max = 300.dp).fillMaxWidth(),
+                        )
+                        Button(
+                            enabled = !coolingDown,
+                            onClick = {
                                 if (password.isNotEmpty()) trySecret(password)
                             },
-                        ),
-                        modifier = Modifier.widthIn(max = 300.dp).fillMaxWidth(),
-                    )
-                    Button(
-                        enabled = !coolingDown,
-                        onClick = {
-                            if (password.isNotEmpty()) trySecret(password)
-                        },
-                    ) {
-                        Text(text = stringResource(R.string.app_lock_unlock))
+                        ) {
+                            Text(text = stringResource(R.string.app_lock_unlock))
+                        }
                     }
-                }
 
-                else -> {
-                    PinDots(count = pin.length, error = error)
-                    PinPad(
-                        enabled = !coolingDown,
-                        onDigit = { digit ->
-                            if (pin.length >= 6 || error || coolingDown) {
-                                return@PinPad
-                            }
+                    else -> {
+                        PinDots(count = pin.length, error = error)
+                        PinPad(
+                            enabled = !coolingDown,
+                            onDigit = { digit ->
+                                if (pin.length >= 6 || error || coolingDown) {
+                                    return@PinPad
+                                }
 
-                            val next = pin + digit.toString()
-                            pin = next
-                            Haptics.buzz(context, uiStore, Haptics.Kind.Tap)
+                                val next = pin + digit.toString()
+                                pin = next
+                                Haptics.buzz(context, uiStore, Haptics.Kind.Tap)
 
-                            // Codes are 4–6 digits: check every
-                            // length from 4 up, so the right code
-                            // opens the moment it is complete.
-                            if (next.length >= 4) {
-                                if (AppLock.verify(uiStore, next)) {
-                                    success(fromSecret = true)
-                                } else if (next.length == 6) {
-                                    fail()
-                                } else {
-                                    // A wrong check at 4–5 digits is
-                                    // a finished guess of a PIN that
-                                    // long; count it now, or a short
-                                    // PIN could be guessed forever by
-                                    // backspacing before the sixth
-                                    // digit. A correct longer PIN
-                                    // still opens and clears the
-                                    // count on success.
-                                    cooldownSeconds =
-                                        AppLock.recordFailure(uiStore)
-                                    if (cooldownSeconds > 0) {
-                                        pin = ""
+                                // Codes are 4–6 digits: check every
+                                // length from 4 up, so the right code
+                                // opens the moment it is complete.
+                                if (next.length >= 4) {
+                                    if (AppLock.verify(uiStore, next)) {
+                                        // #143: heal locks set before
+                                        // the length was recorded.
+                                        AppLock.recordPinLength(
+                                            context,
+                                            next.length,
+                                        )
+                                        success(fromSecret = true)
+                                    } else if (next.length == 6 ||
+                                        next.length == storedPinLength
+                                    ) {
+                                        // #143: a finished guess at the
+                                        // set length shakes and explains
+                                        // itself, like a wrong 6-digit
+                                        // guess always did.
+                                        fail()
+                                    } else {
+                                        // A wrong check at 4–5 digits is
+                                        // a finished guess of a PIN that
+                                        // long; count it now, or a short
+                                        // PIN could be guessed forever by
+                                        // backspacing before the sixth
+                                        // digit. A correct longer PIN
+                                        // still opens and clears the
+                                        // count on success.
+                                        cooldownSeconds =
+                                            AppLock.recordFailure(uiStore)
+                                        if (cooldownSeconds > 0) {
+                                            pin = ""
+                                        }
                                     }
                                 }
-                            }
-                        },
-                        onBackspace = {
-                            if (coolingDown) return@PinPad
-                            if (pin.isNotEmpty()) {
-                                pin = pin.dropLast(1)
-                                Haptics.buzz(context, uiStore, Haptics.Kind.Tap)
-                            }
-                        },
-                    )
+                            },
+                            onBackspace = {
+                                if (coolingDown) return@PinPad
+                                if (pin.isNotEmpty()) {
+                                    pin = pin.dropLast(1)
+                                    Haptics.buzz(context, uiStore, Haptics.Kind.Tap)
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+
+            if (biometricOffered) {
+                Spacer(modifier = Modifier.height(20.dp))
+                TextButton(onClick = { launchBiometric() }) {
+                    Text(text = stringResource(R.string.app_lock_use_biometric))
                 }
             }
         }
-
-        if (biometricOffered) {
-            Spacer(modifier = Modifier.height(20.dp))
-            TextButton(onClick = { launchBiometric() }) {
-                Text(text = stringResource(R.string.app_lock_use_biometric))
-            }
-        }
-
-        Spacer(modifier = Modifier.weight(1f))
     }
 }

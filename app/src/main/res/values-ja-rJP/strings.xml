@@ -822,4 +822,5 @@
     <string name="a11y_back">戻る</string>
     <string name="a11y_clear_search">検索をクリア</string>
     <string name="a11y_reset_to_auto">自動に戻す</string>
+    <string name="no_browser_available">この端末にはブラウザアプリがありません</string>
 </resources>

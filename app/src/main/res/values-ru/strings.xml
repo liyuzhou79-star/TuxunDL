@@ -822,4 +822,5 @@
     <string name="a11y_back">Назад</string>
     <string name="a11y_clear_search">Очистить поиск</string>
     <string name="a11y_reset_to_auto">Вернуть авто</string>
+    <string name="no_browser_available">На этом устройстве нет браузера</string>
 </resources>

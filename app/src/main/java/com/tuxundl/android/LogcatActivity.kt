@@ -198,7 +198,15 @@ class LogcatActivity : BaseActivity<LogcatDesign>() {
                         when (it) {
                             LogcatDesign.Request.Close -> {
                                 stopService(LogcatService::class.intent)
-                                startActivity(LogsActivity::class.intent)
+                                // #150: the list page stays on the
+                                // stack now; clear back to it instead
+                                // of stacking a second copy.
+                                startActivity(
+                                    LogsActivity::class.intent.addFlags(
+                                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                                            Intent.FLAG_ACTIVITY_SINGLE_TOP,
+                                    ),
+                                )
                                 finish()
                             }
                             LogcatDesign.Request.Share -> {
@@ -394,6 +402,8 @@ class LogcatActivity : BaseActivity<LogcatDesign>() {
 
     private fun showInvalid() {
         Toast.makeText(this, R.string.invalid_log_file, Toast.LENGTH_LONG).show()
+        // #147: do not strand the user on a blank log page.
+        finish()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

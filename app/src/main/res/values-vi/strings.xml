@@ -822,4 +822,5 @@
     <string name="a11y_back">Quay lại</string>
     <string name="a11y_clear_search">Xóa tìm kiếm</string>
     <string name="a11y_reset_to_auto">Đặt lại về tự động</string>
+    <string name="no_browser_available">Thiết bị này không có trình duyệt</string>
 </resources>

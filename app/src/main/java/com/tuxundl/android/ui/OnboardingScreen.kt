@@ -41,6 +41,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -84,7 +85,8 @@ fun OnboardingScreen(
     onFinish: () -> Unit,
 ) {
     val style = animStyle()
-    var page by remember { mutableStateOf(0) }
+    // #146: survive rotation / process recreation mid-flow.
+    var page by rememberSaveable { mutableStateOf(0) }
     var disclaimerRead by remember { mutableStateOf(false) }
     var finishing by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
