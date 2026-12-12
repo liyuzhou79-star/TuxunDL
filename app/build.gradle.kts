@@ -210,12 +210,15 @@ afterEvaluate {
     val downloadGeoFilesTask = tasks["downloadGeoFiles"]
 
     tasks.forEach {
-        // merge*Assets reads src/main/assets, which downloadGeoFiles
-        // writes: Gradle needs the dependency declared on the
-        // consuming task itself, assemble alone is not enough.
-        if (it.name.startsWith("assemble") ||
-            (it.name.startsWith("merge") && it.name.endsWith("Assets"))
-        ) {
+        // src/main/assets is downloadGeoFiles' declared output, so
+        // every task that reads the assets dir (merge*Assets, lint
+        // model writers, ...) needs the dependency declared on
+        // itself; Gradle's implicit-dependency validation rejects
+        // anything less. The task is up-to-date checkable, so
+        // depending on it from everywhere costs nothing once the
+        // pinned files are present and verified. clean must not
+        // depend on it (it deletes the geo files).
+        if (it.name != "downloadGeoFiles" && it.name != "clean") {
             it.dependsOn(downloadGeoFilesTask)
         }
     }
