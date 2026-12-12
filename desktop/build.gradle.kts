@@ -1,4 +1,5 @@
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
+import java.net.HttpURLConnection
 import java.net.URI
 import java.security.MessageDigest
 import java.util.zip.GZIPInputStream
@@ -16,7 +17,7 @@ plugins {
 // of the machine running it: Windows CI builds the Windows edition,
 // Linux CI builds the Linux edition, Mac CI builds the Mac edition.
 // Versions are independent from here on — the Windows edition is at
-// 1.6.23, Linux at 1.1.2, Mac at 1.0.2 — and each
+// 1.6.23, Linux at 1.1.3, Mac at 1.0.2 — and each
 // edition's update checker only follows its own release tags
 // (win-v* / linux-v* / mac-v*). editionVersion below is the single
 // source of truth for the running version: the generateBuildInfo
@@ -26,8 +27,28 @@ plugins {
 val hostOsName = System.getProperty("os.name").lowercase()
 val linuxBuild = hostOsName.contains("linux")
 val macBuild = hostOsName.contains("mac")
+val windowsBuild = hostOsName.contains("windows")
+// An unknown OS must fail loudly instead of silently producing a
+// Windows-labelled package with the wrong core inside; the else
+// branches below are Windows only because this check guarantees it.
+check(linuxBuild || macBuild || windowsBuild) {
+    "Unsupported build OS '$hostOsName': the desktop editions build " +
+        "on Windows, Linux or macOS only."
+}
+// The Linux and Windows packages bundle the amd64 mihomo core (and
+// wintun on Windows), so building them on another architecture
+// would silently ship a package whose core cannot run. Fail
+// instead. (The Mac edition is the arm64 one and is exempt.)
+val hostArch = System.getProperty("os.arch").lowercase()
+if (linuxBuild || windowsBuild) {
+    check(hostArch == "amd64" || hostArch == "x86_64") {
+        "Unsupported build architecture '$hostArch': the Linux and " +
+            "Windows editions ship an x86_64 core only — build on an " +
+            "x86_64 machine."
+    }
+}
 val editionVersion = when {
-    linuxBuild -> "1.1.2"
+    linuxBuild -> "1.1.3"
     macBuild -> "1.0.2"
     else -> "1.6.23"
 }
@@ -108,6 +129,14 @@ compose.desktop {
                 else -> "TuxunDL for Windows"
             }
             vendor = "TuxunDL"
+            if (linuxBuild) {
+                // Ship the GPLv3 text inside the Linux package.
+                // Scoped to Linux so the Windows/Mac installers
+                // keep their current shape; the file is the
+                // repository-root LICENSE, one level up.
+                licenseFile =
+                    layout.projectDirectory.file("../LICENSE").asFile
+            }
 
             if (macBuild) {
                 targetFormats(TargetFormat.Dmg)
@@ -125,6 +154,20 @@ compose.desktop {
                     // package name, mirroring how the Windows
                     // edition is identified by com.tuxundl.windows.
                     packageName = "com.tuxundl.linux"
+                    debMaintainer =
+                        "TuxunDL <liyuzhou79-star@users.noreply.github.com>"
+                    // Debian section for network tools.
+                    appCategory = "net"
+                    appRelease = "1"
+                    // Install a launcher entry in the desktop menu.
+                    shortcut = true
+                    // Brand icon instead of the packager default.
+                    // tray-icon.png is the desktop mascot at
+                    // 64x64 — a standard hicolor size, though it
+                    // will look soft on high-DPI launchers until a
+                    // larger rendering exists.
+                    iconFile = layout.projectDirectory
+                        .file("src/main/resources/tray-icon.png").asFile
                 }
             } else {
                 targetFormats(TargetFormat.Msi, TargetFormat.Exe)
@@ -163,6 +206,26 @@ val mihomoDarwinSha256 =
     "3cf103abd22495520979b51b9f09b8087ae56eb03722c93b9a2bbb6296f21038"
 val wintunSha256 =
     "07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51"
+
+/**
+ * Download [url] to [target] with connect/read timeouts, so a
+ * stalled connection fails the build instead of hanging CI until
+ * the job timeout. A non-200 answer also fails here rather than
+ * saving an error page for the SHA-256 check to reject.
+ */
+fun downloadWithTimeout(url: String, target: File) {
+    val connection =
+        URI(url).toURL().openConnection() as HttpURLConnection
+    connection.connectTimeout = 30_000
+    connection.readTimeout = 120_000
+    connection.instanceFollowRedirects = true
+    check(connection.responseCode == HttpURLConnection.HTTP_OK) {
+        "Download of $url failed with HTTP ${connection.responseCode}"
+    }
+    connection.inputStream.use { input ->
+        target.outputStream().use { output -> input.copyTo(output) }
+    }
+}
 
 fun sha256Hex(file: File): String {
     val digest = MessageDigest.getInstance("SHA-256")
@@ -216,12 +279,11 @@ tasks.register("fetchCore") {
             // Silicon, so this is the arm64 core; Intel Macs are
             // not covered by Mac 1.0.0 (see the release notes).
             val gz = File(temporaryDir, "mihomo.gz")
-            URI(
+            downloadWithTimeout(
                 "https://github.com/MetaCubeX/mihomo/releases/download/" +
                     "$mihomoVersion/mihomo-darwin-arm64-$mihomoVersion.gz",
-            ).toURL().openStream().use { input ->
-                gz.outputStream().use { output -> input.copyTo(output) }
-            }
+                gz,
+            )
             requireSha256(gz, mihomoDarwinSha256, "mihomo darwin gz")
             GZIPInputStream(gz.inputStream()).use { input ->
                 binFile.outputStream().use { output -> input.copyTo(output) }
@@ -236,12 +298,11 @@ tasks.register("fetchCore") {
             // Linux ships a single gzipped binary; there is no
             // wintun — the kernel provides /dev/net/tun natively.
             val gz = File(temporaryDir, "mihomo.gz")
-            URI(
+            downloadWithTimeout(
                 "https://github.com/MetaCubeX/mihomo/releases/download/" +
                     "$mihomoVersion/mihomo-linux-amd64-compatible-$mihomoVersion.gz",
-            ).toURL().openStream().use { input ->
-                gz.outputStream().use { output -> input.copyTo(output) }
-            }
+                gz,
+            )
             requireSha256(gz, mihomoLinuxSha256, "mihomo linux gz")
             GZIPInputStream(gz.inputStream()).use { input ->
                 binFile.outputStream().use { output -> input.copyTo(output) }
@@ -253,12 +314,11 @@ tasks.register("fetchCore") {
             return@doLast
         }
         val mihomoZip = File(temporaryDir, "mihomo.zip")
-        URI(
+        downloadWithTimeout(
             "https://github.com/MetaCubeX/mihomo/releases/download/" +
                 "$mihomoVersion/mihomo-windows-amd64-compatible-$mihomoVersion.zip",
-        ).toURL().openStream().use { input ->
-            mihomoZip.outputStream().use { output -> input.copyTo(output) }
-        }
+            mihomoZip,
+        )
         requireSha256(mihomoZip, mihomoWindowsSha256, "mihomo windows zip")
         copy {
             from(zipTree(mihomoZip))
@@ -271,10 +331,10 @@ tasks.register("fetchCore") {
             ?.renameTo(exeFile)
         check(exeFile.exists()) { "mihomo.exe missing after fetchCore" }
         val wintunZip = File(temporaryDir, "wintun.zip")
-        URI("https://www.wintun.net/builds/wintun-0.14.1.zip")
-            .toURL().openStream().use { input ->
-                wintunZip.outputStream().use { output -> input.copyTo(output) }
-            }
+        downloadWithTimeout(
+            "https://www.wintun.net/builds/wintun-0.14.1.zip",
+            wintunZip,
+        )
         requireSha256(wintunZip, wintunSha256, "wintun zip")
         copy {
             from(zipTree(wintunZip))

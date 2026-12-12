@@ -1,6 +1,8 @@
 package com.tuxundl.windows
 
 import java.io.File
+import java.net.URI
+import java.util.concurrent.TimeUnit
 
 /**
  * Which desktop edition this build is, decided once from the OS the
@@ -35,15 +37,63 @@ object Platform {
      * xdg-open on Linux, open on macOS. False when neither route
      * worked, so the caller can fall back to just showing the path.
      */
-    fun openInFileManager(dir: File): Boolean = runCatching {
-        if (isLinux) {
-            ProcessBuilder("xdg-open", dir.absolutePath).start()
-        } else if (isMac) {
-            ProcessBuilder("open", dir.absolutePath).start()
-        } else {
-            java.awt.Desktop.getDesktop().open(dir)
+    fun openInFileManager(dir: File): Boolean = when {
+        isLinux -> runHelper("xdg-open", dir.absolutePath)
+        isMac -> runHelper("open", dir.absolutePath)
+        else -> runCatching {
+            val desktop = java.awt.Desktop.getDesktop()
+            check(
+                desktop.isSupported(java.awt.Desktop.Action.OPEN),
+            )
+            desktop.open(dir)
+        }.isSuccess
+    }
+
+    /**
+     * Open a web link in the default browser. AWT's Desktop is
+     * unreliable on Linux desktops, so Linux goes through xdg-open
+     * and macOS through open; Windows keeps Desktop.browse. Only
+     * http/https links are opened. False when the helper is
+     * missing, exits non-zero, or Desktop refuses — the caller can
+     * then show the link for manual copying instead of failing
+     * silently.
+     */
+    fun openUrl(url: String): Boolean {
+        val uri = runCatching { URI(url) }.getOrNull() ?: return false
+        if (uri.scheme != "http" && uri.scheme != "https") return false
+        return when {
+            isLinux -> runHelper("xdg-open", url)
+            isMac -> runHelper("open", url)
+            else -> runCatching {
+                val desktop = java.awt.Desktop.getDesktop()
+                check(
+                    desktop.isSupported(java.awt.Desktop.Action.BROWSE),
+                )
+                desktop.browse(uri)
+            }.isSuccess
         }
-    }.isSuccess
+    }
+
+    /**
+     * Run a desktop helper (xdg-open / open) and briefly wait for
+     * its exit code: these helpers report a missing browser or
+     * file manager by exiting non-zero almost immediately, and
+     * ignoring that made failures silent. One still running after
+     * the short wait has handed off to the real application, so
+     * that counts as success and the process is left alone.
+     */
+    private fun runHelper(vararg command: String): Boolean =
+        runCatching {
+            val process = ProcessBuilder(*command)
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                .redirectError(ProcessBuilder.Redirect.DISCARD)
+                .start()
+            if (process.waitFor(3, TimeUnit.SECONDS)) {
+                process.exitValue() == 0
+            } else {
+                true
+            }
+        }.getOrDefault(false)
 
     /**
      * Directory chooser for the data-dir pickers (onboarding and

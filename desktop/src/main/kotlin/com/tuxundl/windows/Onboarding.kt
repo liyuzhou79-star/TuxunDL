@@ -5,12 +5,14 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -209,32 +211,46 @@ private fun WizardTextButton(label: String, onClick: () -> Unit) {
 
 @Composable
 private fun WelcomeStep() {
-    Column(
-        modifier = Modifier.fillMaxSize(),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        WindowMascot(size = 84)
-        Spacer(Modifier.height(20.dp))
-        Text(
-            text = "TuxunDL",
-            color = Color.White,
-            fontSize = 28.sp,
-            fontWeight = FontWeight.Bold,
-        )
-        Spacer(Modifier.height(10.dp))
-        Text(
-            text = "开源免费的代理工具。节点和订阅都由你自己提供，程序只负责连接。\n接下来用五步把第一次设置走完，随时能跳过订阅那步。",
-            color = TextDim,
-            fontSize = 15.sp,
-            textAlign = TextAlign.Center,
-        )
-        Spacer(Modifier.height(14.dp))
-        Text(
-            text = "${Platform.editionName} 版 v${DesktopUpdateCheck.CURRENT_VERSION}",
-            color = TextDim,
-            fontSize = 13.sp,
-        )
+    // Scrollable like every other step, so a short window can
+    // still reach everything; the inner column is at least one
+    // viewport tall, which keeps the content centred when it fits.
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val viewportHeight = maxHeight
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState()),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = viewportHeight),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                WindowMascot(size = 84)
+                Spacer(Modifier.height(20.dp))
+                Text(
+                    text = "TuxunDL",
+                    color = Color.White,
+                    fontSize = 28.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = "开源免费的代理工具。节点和订阅都由你自己提供，程序只负责连接。\n接下来用五步把第一次设置走完，随时能跳过订阅那步。",
+                    color = TextDim,
+                    fontSize = 15.sp,
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(Modifier.height(14.dp))
+                Text(
+                    text = "${Platform.editionName} 版 v${DesktopUpdateCheck.CURRENT_VERSION}",
+                    color = TextDim,
+                    fontSize = 13.sp,
+                )
+            }
+        }
     }
 }
 
@@ -295,7 +311,11 @@ private fun SubscriptionStep(onSubscriptionAdded: (String) -> Unit) {
     }
     val scope = rememberCoroutineScope()
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+    ) {
         Text(
             text = "添加订阅",
             color = Color.White,
@@ -437,7 +457,11 @@ private fun DataDirStep() {
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+    ) {
         Text(
             text = "安装与数据目录",
             color = Color.White,
@@ -498,7 +522,11 @@ private fun DataDirStep() {
 /** Theme pick (the same presets and store as the settings page). */
 @Composable
 private fun ThemeStep() {
-    Column(modifier = Modifier.fillMaxSize()) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+    ) {
         Text(
             text = "主题与完成",
             color = Color.White,

@@ -15,9 +15,19 @@ on:
 permissions:
   contents: read
 
+# A newer push supersedes a still-running build of the same ref.
+concurrency:
+  group: build-linux-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   BuildLinux:
-    runs-on: ubuntu-latest
+    # Pinned, not ubuntu-latest: the runner's glibc becomes the
+    # floor for the shipped binaries, and a floating image would
+    # raise that floor silently. 22.04 (glibc 2.35) is the baseline
+    # the release notes promise.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
     steps:
       - name: Checkout Repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -51,19 +61,26 @@ jobs:
         if: ${{ success() }}
         with:
           name: TuxunDL Linux app image
+          if-no-files-found: error
           path: desktop/build/compose/binaries/main/app/**
 
-      - name: Package installers
+      # Only the .deb comes from Gradle packaging. There is no
+      # packageAppImage step: Compose's AppImage target merely
+      # re-lays-out the app directory createDistributable already
+      # produced, and the single-file AppImage is packed from that
+      # directory by appimagetool below.
+      - name: Package deb
         if: success()
-        run: ./gradlew -p desktop packageDeb packageAppImage --no-daemon --stacktrace --dependency-verification=strict
+        run: ./gradlew -p desktop packageDeb --no-daemon --stacktrace --dependency-verification=strict
 
       - name: Assemble AppImage
         if: success()
-        # Compose's AppImage target only lays out the app directory
-        # (bin/ + lib/); the single-file AppImage users download is
-        # packed from that directory with appimagetool. The output
-        # file name follows the Linux edition version in
-        # desktop/build.gradle.kts — bump both together.
+        # The single-file AppImage users download is packed from
+        # the createDistributable app directory with appimagetool.
+        # The output file name carries the Linux edition version
+        # read from desktop/build.gradle.kts (editionVersion's
+        # linuxBuild branch is the single source of truth), so a
+        # version bump there needs no matching edit here.
         run: |
           set -e
           appdir="$RUNNER_TEMP/TuxunDL.AppDir"
@@ -87,10 +104,22 @@ jobs:
           Categories=Network;
           Terminal=false
           EOF
-          curl -sSL -o "$RUNNER_TEMP/appimagetool" https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage
+          # appimagetool is pinned to a fixed upstream release and
+          # verified before it runs: it executes with the build's
+          # privileges and produces a shipped artifact, so the old
+          # floating "continuous" download with no checksum was a
+          # supply-chain hole. The hash is the digest GitHub
+          # publishes for the 1.9.1 asset, confirmed against two
+          # independent downloads of the same URL.
+          appimagetool_version="1.9.1"
+          appimagetool_sha256="ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/appimagetool" "https://github.com/AppImage/appimagetool/releases/download/$appimagetool_version/appimagetool-x86_64.AppImage"
+          echo "$appimagetool_sha256  $RUNNER_TEMP/appimagetool" | sha256sum -c -
           chmod +x "$RUNNER_TEMP/appimagetool"
+          version="$(sed -nE 's/^[[:space:]]*linuxBuild -> "([0-9]+\.[0-9]+\.[0-9]+)".*/\1/p' desktop/build.gradle.kts | head -n 1)"
+          test -n "$version"
           mkdir -p desktop/build/compose/binaries/main/appimage
-          ARCH=x86_64 "$RUNNER_TEMP/appimagetool" --appimage-extract-and-run "$appdir" desktop/build/compose/binaries/main/appimage/TuxunDL-1.1.2.AppImage
+          ARCH=x86_64 "$RUNNER_TEMP/appimagetool" --appimage-extract-and-run "$appdir" "desktop/build/compose/binaries/main/appimage/TuxunDL-$version.AppImage"
 
       - name: Upload installers
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

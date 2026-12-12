@@ -63,6 +63,15 @@ object DesktopUpdateCheck {
     private const val RELEASES_URL =
         "https://api.github.com/repos/liyuzhou79-star/TuxunDL/releases?per_page=100"
 
+    /**
+     * How many release-list pages the API check will walk. The list
+     * mixes every edition (Android releases are frequent), so this
+     * edition's current tag can sit far beyond the first page;
+     * paging stops as soon as that tag is seen, and this cap only
+     * bounds the walk when it never appears.
+     */
+    private const val MAX_RELEASE_PAGES = 5
+
     private const val ATOM_URL =
         "https://github.com/liyuzhou79-star/TuxunDL/releases.atom"
 
@@ -105,8 +114,15 @@ object DesktopUpdateCheck {
         /** The source named this edition's newest release. */
         data class Found(val result: Result) : SourceOutcome
 
-        /** The source answered and parsed, but has no release of this edition. */
-        object NoRelease : SourceOutcome
+        /**
+         * The source answered and parsed, but holds no release of
+         * this edition. [windowExhausted] separates "looked at the
+         * whole list, there is none" from "the paging cap cut the
+         * window short, so an older release may still exist
+         * beyond it" — the user-facing wording differs, and
+         * neither may be reported as "already up to date".
+         */
+        data class NoRelease(val windowExhausted: Boolean) : SourceOutcome
 
         /** Network error, bad status, or an unparsable answer. */
         object Failed : SourceOutcome
@@ -121,56 +137,101 @@ object DesktopUpdateCheck {
         // edition means the network worked — say that, not
         // "network down". Only two outright failures are a
         // network / rate-limit problem.
-        if (api is SourceOutcome.NoRelease || atom is SourceOutcome.NoRelease) {
-            Result.Failed("没找到本版的发布记录，可能还没发布新版")
+        val noRelease = listOf(api, atom)
+            .filterIsInstance<SourceOutcome.NoRelease>()
+        if (noRelease.isNotEmpty()) {
+            if (noRelease.all { it.windowExhausted }) {
+                Result.Failed(
+                    "最近的发布记录里没找到本版，翻到上限也没找到，" +
+                        "暂时判断不了有没有新版",
+                )
+            } else {
+                Result.Failed("没找到本版的发布记录，可能还没发布")
+            }
         } else {
             Result.Failed("网络不通或接口限流")
         }
     }
 
-    /** Primary source: the REST release list. */
+    /**
+     * Primary source: the REST release list, paged. The list mixes
+     * every edition newest-first and Android releases are frequent,
+     * so one page can hold no release of this edition at all even
+     * though newer ones exist further back. Walk pages until this
+     * edition's current tag turns up (anything newer must sit
+     * before it), a short page ends the list, or
+     * [MAX_RELEASE_PAGES] caps the walk.
+     */
     private fun checkViaApi(): SourceOutcome {
-        val body = httpGet(RELEASES_URL, "application/vnd.github+json")
-            ?: return SourceOutcome.Failed
+        val currentTag = TAG_PREFIX + CURRENT_VERSION
+        var best: Triple<Int, Int, Int>? = null
+        var bestText: String? = null
+        var bestUrl: String? = null
+        var seenCurrent = false
+        var windowExhausted = false
 
-        // Parse and scan as one step: a malformed entry anywhere
-        // makes the whole answer unparsable, not "no release".
-        val found = runCatching {
-            val releases = Json.parseToJsonElement(body).jsonArray
-            var best: Triple<Int, Int, Int>? = null
-            var bestText: String? = null
-            var bestUrl: String? = null
-            for (release in releases) {
-                val obj = release.jsonObject
-                // #103: drafts and prereleases are not updates a
-                // user should be offered.
-                if (obj["draft"]?.jsonPrimitive?.content == "true") continue
-                if (obj["prerelease"]?.jsonPrimitive?.content == "true") {
-                    continue
-                }
-                val tag = obj["tag_name"]?.jsonPrimitive?.content ?: continue
-                val match = tagPattern.matchEntire(tag) ?: continue
-                val version = Triple(
-                    match.groupValues[1].toInt(),
-                    match.groupValues[2].toInt(),
-                    match.groupValues[3].toInt(),
-                )
-                if (best == null || compare(version, best!!) > 0) {
-                    best = version
-                    bestText = "${version.first}.${version.second}.${version.third}"
-                    bestUrl = obj["html_url"]?.jsonPrimitive?.content
-                }
+        for (page in 1..MAX_RELEASE_PAGES) {
+            val body = httpGet(
+                "$RELEASES_URL&page=$page",
+                "application/vnd.github+json",
+            ) ?: return if (best != null) {
+                // A newer release would sort before the ones
+                // already seen, so the verdict stands even though
+                // a later page failed to load.
+                SourceOutcome.Found(verdict(best!!, bestText!!, bestUrl))
+            } else {
+                SourceOutcome.Failed
             }
-            if (best == null) null else verdict(best!!, bestText!!, bestUrl)
-        }.getOrElse { return SourceOutcome.Failed }
 
-        // A parsed list without a single release of this edition is
-        // not a trustworthy "up to date" — let the fallback source
-        // try, and remember the parse itself succeeded.
-        return if (found == null) {
-            SourceOutcome.NoRelease
+            // Parse and scan as one step: a malformed entry
+            // anywhere makes the whole answer unparsable, not
+            // "no release".
+            val pageSize = runCatching {
+                val releases = Json.parseToJsonElement(body).jsonArray
+                for (release in releases) {
+                    val obj = release.jsonObject
+                    val tag = obj["tag_name"]?.jsonPrimitive?.content
+                        ?: continue
+                    if (tag == currentTag) seenCurrent = true
+                    // #103: drafts and prereleases are not updates
+                    // a user should be offered.
+                    if (obj["draft"]?.jsonPrimitive?.content == "true") {
+                        continue
+                    }
+                    if (obj["prerelease"]?.jsonPrimitive?.content ==
+                        "true"
+                    ) {
+                        continue
+                    }
+                    val match = tagPattern.matchEntire(tag) ?: continue
+                    val version = Triple(
+                        match.groupValues[1].toInt(),
+                        match.groupValues[2].toInt(),
+                        match.groupValues[3].toInt(),
+                    )
+                    if (best == null || compare(version, best!!) > 0) {
+                        best = version
+                        bestText =
+                            "${version.first}.${version.second}." +
+                                "${version.third}"
+                        bestUrl = obj["html_url"]?.jsonPrimitive?.content
+                    }
+                }
+                releases.size
+            }.getOrElse { return SourceOutcome.Failed }
+
+            if (seenCurrent || pageSize < 100) break
+            if (page == MAX_RELEASE_PAGES) windowExhausted = true
+        }
+
+        // A parsed window without a single release of this edition
+        // is not a trustworthy "up to date" — let the fallback
+        // source try, and remember whether the window was cut
+        // short by the paging cap.
+        return if (best == null) {
+            SourceOutcome.NoRelease(windowExhausted)
         } else {
-            SourceOutcome.Found(found)
+            SourceOutcome.Found(verdict(best!!, bestText!!, bestUrl))
         }
     }
 
@@ -216,7 +277,9 @@ object DesktopUpdateCheck {
         }.getOrElse { return SourceOutcome.Failed }
 
         return if (found == null) {
-            SourceOutcome.NoRelease
+            // The Atom feed is a fixed recent window with no
+            // paging, so an absent tag may just be crowded out.
+            SourceOutcome.NoRelease(windowExhausted = true)
         } else {
             SourceOutcome.Found(found)
         }
