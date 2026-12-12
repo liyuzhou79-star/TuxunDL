@@ -107,6 +107,130 @@ internal fun normalizedSubscriptionUrl(raw: String): String? {
     }
 }
 
+/**
+ * Warning for a subscription URL that is plaintext http and/or
+ * points at a private, loopback or link-local literal address
+ * (or `localhost`), or null when there is nothing to warn about.
+ * Only the literal host is classified — no DNS resolution — so a
+ * public name that resolves to a private address is not caught.
+ * Callers show this under the URL field and still allow saving:
+ * a self-hosted subscription on the LAN is a legitimate setup,
+ * the user just should know the link is not going to a public
+ * https server. Unparseable input returns null; the format error
+ * is reported by the existing validation instead.
+ */
+internal fun subscriptionUrlWarning(raw: String): String? {
+    val uri = runCatching { URI.create(raw.trim()) }.getOrNull()
+        ?: return null
+    val scheme = uri.scheme?.lowercase() ?: return null
+    if (scheme != "http" && scheme != "https") return null
+    val host = uri.host
+        ?.removePrefix("[")?.removeSuffix("]")
+        ?.lowercase()
+        ?.takeIf { it.isNotBlank() }
+        ?: return null
+    val local = isPrivateOrLocalHost(host)
+    return when {
+        scheme == "http" && local ->
+            "链接是 http 明文且指向本机／局域网地址，订阅内容可能被窃听，请确认来源可信"
+        local ->
+            "链接指向本机／局域网地址，请确认这是你自己的订阅服务"
+        scheme == "http" ->
+            "链接是 http 明文，订阅内容可能被窃听，建议改用 https 链接"
+        else -> null
+    }
+}
+
+/** The four octets of a dotted-quad IPv4 literal, or null. */
+private fun parseIpv4Literal(host: String): List<Int>? {
+    val parts = host.split('.')
+    if (parts.size != 4) return null
+    val octets = parts.map { part ->
+        if (part.isEmpty() || part.length > 3 ||
+            !part.all { it.isDigit() }
+        ) {
+            return null
+        }
+        part.toInt().takeIf { it in 0..255 } ?: return null
+    }
+    return octets
+}
+
+/** The eight groups of an IPv6 literal, or null when malformed. */
+private fun parseIpv6Literal(host: String): List<Int>? {
+    // Drop a zone id (`fe80::1%eth0`); it does not change the range.
+    val text = host.substringBefore('%')
+    if (!text.contains(':')) return null
+    val halves = text.split("::")
+    if (halves.size > 2) return null
+
+    fun groupsOf(part: String): List<Int>? {
+        if (part.isEmpty()) return emptyList()
+        val groups = mutableListOf<Int>()
+        val pieces = part.split(':')
+        for ((index, piece) in pieces.withIndex()) {
+            if (piece.contains('.')) {
+                // Embedded IPv4 tail (`::ffff:192.0.2.1`) counts as
+                // two groups and is only legal at the very end.
+                if (index != pieces.lastIndex) return null
+                val octets = parseIpv4Literal(piece) ?: return null
+                groups.add((octets[0] shl 8) or octets[1])
+                groups.add((octets[2] shl 8) or octets[3])
+            } else {
+                if (piece.isEmpty() || piece.length > 4) return null
+                groups.add(piece.toIntOrNull(16) ?: return null)
+            }
+        }
+        return groups
+    }
+
+    val head = groupsOf(halves[0]) ?: return null
+    if (halves.size == 1) return head.takeIf { it.size == 8 }
+    val tail = groupsOf(halves[1]) ?: return null
+    val missing = 8 - head.size - tail.size
+    if (missing < 1) return null
+    return head + List(missing) { 0 } + tail
+}
+
+/**
+ * True when [host] (already lower-cased, brackets stripped) is a
+ * loopback literal: `localhost`, 127/8, `::1` or `0.0.0.0`.
+ * Literal only, no DNS resolution.
+ */
+private fun isLoopbackHost(host: String): Boolean {
+    val name = host.trimEnd('.')
+    if (name == "localhost") return true
+    parseIpv4Literal(name)?.let { octets ->
+        return octets[0] == 127 || octets.all { it == 0 }
+    }
+    parseIpv6Literal(name)?.let { groups ->
+        return groups.dropLast(1).all { it == 0 } && groups.last() == 1
+    }
+    return false
+}
+
+/**
+ * True when [host] is loopback (see [isLoopbackHost]) or a
+ * private / link-local / unique-local literal: 10/8, 172.16/12,
+ * 192.168/16, 169.254/16, fe80::/10 or fc00::/7. Literal only,
+ * no DNS resolution.
+ */
+private fun isPrivateOrLocalHost(host: String): Boolean {
+    if (isLoopbackHost(host)) return true
+    val name = host.trimEnd('.')
+    parseIpv4Literal(name)?.let { octets ->
+        return octets[0] == 10 ||
+            (octets[0] == 172 && octets[1] in 16..31) ||
+            (octets[0] == 192 && octets[1] == 168) ||
+            (octets[0] == 169 && octets[1] == 254)
+    }
+    parseIpv6Literal(name)?.let { groups ->
+        val first = groups[0]
+        return first in 0xfe80..0xfebf || first in 0xfc00..0xfdff
+    }
+    return false
+}
+
 /** Largest subscription body fetch() will read (10 MB); larger fails. */
 private const val MAX_FETCH_BYTES = 10L * 1024 * 1024
 
@@ -223,31 +347,49 @@ object SubscriptionStore {
     /** Body of [save]; callers must already hold [lock]. */
     private fun saveLocked(list: List<Subscription>) {
         CoreBridge.workDir.mkdirs()
-        val target = listFile()
-        val tmp = File(CoreBridge.workDir, "subscriptions.json.tmp")
-        tmp.writeText(json.encodeToString(list))
-        runCatching {
-            Files.move(
-                tmp.toPath(),
-                target.toPath(),
-                StandardCopyOption.ATOMIC_MOVE,
-                StandardCopyOption.REPLACE_EXISTING,
-            )
-        }.onFailure {
-            // ATOMIC_MOVE is not guaranteed on every filesystem;
-            // fall back to a plain rename of the complete temp file.
+        writeTextAtomically(listFile(), json.encodeToString(list))
+        lastLoadError = null
+    }
+
+    /**
+     * Replace [target] with [text] atomically: write the whole
+     * content to a uniquely named temp file in the same directory
+     * first, then rename it over the target (ATOMIC_MOVE, with a
+     * plain rename as fallback). The unique temp name keeps two
+     * concurrent writers of the same target (an automatic and a
+     * manual update of one subscription) from tearing each
+     * other's temp file; whoever renames last wins with a
+     * complete file either way.
+     */
+    private fun writeTextAtomically(target: File, text: String) {
+        target.parentFile?.mkdirs()
+        val tmp = File(
+            target.parentFile,
+            "${target.name}.${UUID.randomUUID()}.tmp",
+        )
+        try {
+            tmp.writeText(text)
             runCatching {
+                Files.move(
+                    tmp.toPath(),
+                    target.toPath(),
+                    StandardCopyOption.ATOMIC_MOVE,
+                    StandardCopyOption.REPLACE_EXISTING,
+                )
+            }.onFailure {
+                // ATOMIC_MOVE is not guaranteed on every
+                // filesystem; fall back to a plain rename of the
+                // complete temp file.
                 Files.move(
                     tmp.toPath(),
                     target.toPath(),
                     StandardCopyOption.REPLACE_EXISTING,
                 )
-            }.onFailure { moveError ->
-                runCatching { tmp.delete() }
-                throw moveError
             }
+        } catch (e: Exception) {
+            runCatching { tmp.delete() }
+            throw e
         }
-        lastLoadError = null
     }
 
     /**
@@ -322,6 +464,18 @@ object SubscriptionStore {
             "只支持 http/https 订阅链接"
         }
         check(!uri.host.isNullOrBlank()) { "订阅链接缺少主机名" }
+        // The core's own controller listens on loopback port 9090
+        // by default; a "subscription" pointing there is never a
+        // provider config, so refuse it outright instead of
+        // fetching the controller API. When 9090 is taken the
+        // controller moves to another port (not exposed here), so
+        // other loopback ports only get the URL warning.
+        val host = uri.host
+            .removePrefix("[").removeSuffix("]")
+            .lowercase()
+        check(!(uri.port == 9090 && isLoopbackHost(host))) {
+            "订阅链接指向本机控制器端口（9090），已拒绝拉取"
+        }
         return uri
     }
 
@@ -415,7 +569,7 @@ object SubscriptionStore {
         }
 
         try {
-            profileFile(sub).writeText(body)
+            writeTextAtomically(profileFile(sub), body)
         } catch (e: IOException) {
             error("保存订阅配置失败，请重试")
         } catch (e: IllegalArgumentException) {
@@ -700,28 +854,83 @@ object SubscriptionStore {
                 null
             }
         }.toMap()
-        val total = fields["total"] ?: return null
-        val used = (fields["upload"] ?: 0L) + (fields["download"] ?: 0L)
-        return Triple(used, total, fields["expire"] ?: 0L)
+        // Clamp provider-supplied numbers to sane ranges: a
+        // negative or absurd header must not turn into negative
+        // traffic or an expiry date past 2100-01-01. A total that
+        // clamps to zero carries no usable quota, same as a
+        // missing total.
+        val total = (fields["total"] ?: return null).coerceAtLeast(0L)
+        if (total <= 0L) return null
+        val used = ((fields["upload"] ?: 0L) +
+            (fields["download"] ?: 0L)).coerceAtLeast(0L)
+        val expire = (fields["expire"] ?: 0L)
+            .coerceIn(0L, 4102444800L)
+        return Triple(used, total, expire)
     }
 
     /**
-     * The subscription whose fetched config is currently the active
-     * profile (the one the home page connects with), if any. The
-     * active profile is a copy of the subscription's own file, so
-     * this compares contents.
+     * File holding the id of the current subscription, next to
+     * `subscriptions.json` in the data dir. The id is the active
+     * mark: comparing `current.yaml` contents against each
+     * subscription's own file (the old way) loses the mark as
+     * soon as the current subscription is updated — its own file
+     * moves on while `current.yaml` still holds the old copy —
+     * and picks the wrong owner when two subscriptions happen to
+     * hold identical configs.
+     */
+    private fun currentIdFile(): File =
+        File(CoreBridge.workDir, "current-subscription-id.txt")
+
+    /** The persisted current subscription id, if a valid one. */
+    private fun readCurrentId(): String? = runCatching {
+        val file = currentIdFile()
+        if (!file.exists()) {
+            null
+        } else {
+            file.readText().trim()
+                .takeIf { isValidSubscriptionId(it) }
+        }
+    }.getOrNull()
+
+    /** Persist [id] as the current subscription; best effort. */
+    private fun writeCurrentId(id: String) {
+        runCatching {
+            CoreBridge.workDir.mkdirs()
+            writeTextAtomically(currentIdFile(), id)
+        }
+    }
+
+    /** Forget the persisted current subscription id. */
+    private fun clearCurrentId() {
+        runCatching { currentIdFile().delete() }
+    }
+
+    /**
+     * The subscription whose config is currently the active
+     * profile (the one the home page connects with), if any.
+     * The persisted current id decides when it names a
+     * subscription still in the list. Without an id file (users
+     * from before the id was persisted) this falls back to
+     * comparing `current.yaml` contents, and a match writes the
+     * id down so later calls take the id path.
      */
     fun active(): Subscription? {
+        val list = load()
+        readCurrentId()?.let { currentId ->
+            list.firstOrNull { it.id == currentId }?.let { return it }
+        }
         val activeFile = CoreBridge.profileFile()
         if (!activeFile.exists()) return null
         val activeText = runCatching { activeFile.readText() }.getOrNull()
             ?: return null
-        return load().firstOrNull { sub ->
+        val matched = list.firstOrNull { sub ->
             isValidSubscriptionId(sub.id) && runCatching {
                 val file = profileFile(sub)
                 file.exists() && file.readText() == activeText
             }.getOrDefault(false)
         }
+        if (matched != null) writeCurrentId(matched.id)
+        return matched
     }
 
     /**
@@ -735,6 +944,7 @@ object SubscriptionStore {
         val file = profileFile(sub)
         check(file.exists()) { "请先更新该订阅" }
         file.copyTo(CoreBridge.profileFile(), overwrite = true)
+        writeCurrentId(sub.id)
     }
 
     /**
@@ -761,13 +971,11 @@ object SubscriptionStore {
             if (!stale) {
                 sub
             } else {
-                // A missing or unreadable active profile just means
-                // "not active" — one bad file must not abort the
-                // whole batch, same as the manual "update all".
-                val wasActive = runCatching {
-                    CoreBridge.profileFile().exists() &&
-                        CoreBridge.profileFile().readText() == file.readText()
-                }.getOrDefault(false)
+                // Same active check as the UI mark (persisted id,
+                // content comparison only as the legacy fallback);
+                // isActive never throws, so one bad file cannot
+                // abort the whole batch.
+                val wasActive = isActive(sub)
                 fetch(sub).getOrElse { return@map sub }.also { fresh ->
                     updated++
                     if (wasActive) activate(fresh)
@@ -779,24 +987,36 @@ object SubscriptionStore {
     }
 
     /**
-     * True when [sub]'s fetched config is the active profile (the
-     * `current.yaml` copy the home page connects with). The active
-     * mark is that file itself — there is no separate flag — so
-     * this compares contents, same as [active].
+     * True when [sub] is the current subscription (the one whose
+     * config the home page connects with). The persisted current
+     * id decides when it names a subscription still in the list,
+     * so updating the current subscription no longer drops the
+     * mark while `current.yaml` holds the older copy. Without an
+     * id file this falls back to comparing contents (the legacy
+     * mark), and a match writes the id down for next time — the
+     * same rule as [active], so the two never disagree.
      */
     fun isActive(sub: Subscription): Boolean {
         if (!isValidSubscriptionId(sub.id)) return false
-        return runCatching {
+        readCurrentId()?.let { currentId ->
+            if (load().any { it.id == currentId }) {
+                return currentId == sub.id
+            }
+        }
+        val matched = runCatching {
             val activeFile = CoreBridge.profileFile()
             val ownFile = profileFile(sub)
             activeFile.exists() && ownFile.exists() &&
                 activeFile.readText() == ownFile.readText()
         }.getOrDefault(false)
+        if (matched) writeCurrentId(sub.id)
+        return matched
     }
 
     /**
      * Delete a subscription and its fetched config. When it is the
-     * active one, `current.yaml` is cleared too: leaving it behind
+     * active one, `current.yaml` and the persisted current id are
+     * cleared too: leaving them behind
      * would keep the core connecting with a deleted subscription's
      * config while the UI shows no current subscription. Callers
      * check [isActive] first so they can tell the user the current
@@ -809,6 +1029,9 @@ object SubscriptionStore {
         }
         if (wasActive) {
             runCatching { CoreBridge.profileFile().delete() }
+        }
+        if (wasActive || readCurrentId() == sub.id) {
+            clearCurrentId()
         }
         return list.filterNot { it.id == sub.id }
     }
@@ -831,5 +1054,10 @@ object SubscriptionStore {
             }
         }
         save(sanitized)
+        // A current id that did not survive the restore must not
+        // keep marking a subscription that is no longer there.
+        readCurrentId()?.let { currentId ->
+            if (currentId !in keep) clearCurrentId()
+        }
     }
 }
