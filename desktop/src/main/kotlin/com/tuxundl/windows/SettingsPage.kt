@@ -39,8 +39,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.awt.Desktop
-import java.net.URI
 
 private val Indigo get() = ThemeState.accent
 private val PanelDark = Color(0xFF1E1E2A)
@@ -78,6 +76,10 @@ internal fun SettingsPage() {
     var portText by remember { mutableStateOf(SettingsStore.mixedPort().toString()) }
     var note by remember { mutableStateOf<String?>(null) }
     var updateText by remember { mutableStateOf<String?>(null) }
+    // Failure note for the "项目主页" link at the very bottom of
+    // the page, shown next to that button: the shared note near
+    // the top would be off-screen when the click happens.
+    var linkNote by remember { mutableStateOf<String?>(null) }
     var updateUrl by remember { mutableStateOf<String?>(null) }
     // Audit #104: one update check at a time; clicks while a check
     // is running do nothing (same shape as dataDirBusy below).
@@ -90,6 +92,34 @@ internal fun SettingsPage() {
     // successful change (CoreBridge.workDir itself is the truth).
     var dataDir by remember { mutableStateOf(CoreBridge.workDir) }
     var dataDirBusy by remember { mutableStateOf(false) }
+    // Whether this desktop has a system tray at all, probed the
+    // same way the main window probes it. On a Linux desktop
+    // without one (stock GNOME without an extension, for example)
+    // "close to tray" cannot work, so its switch is greyed out
+    // with an explanation instead of promising a tray that never
+    // appears. Windows/macOS keep the switch as it was.
+    val traySupported = remember {
+        runCatching { java.awt.SystemTray.isSupported() }
+            .getOrDefault(false)
+    }
+    val closeToTrayUnavailable = Platform.isLinux && !traySupported
+    // Proxy environment variables present in this process's
+    // environment (names only — values can carry credentials and
+    // are never shown). Terminals and many Linux programs follow
+    // these instead of the GNOME system proxy, so their presence
+    // is surfaced under "系统代理维护" below.
+    val envProxyVars = remember {
+        if (!Platform.isLinux) {
+            emptyList()
+        } else {
+            listOf(
+                "http_proxy", "https_proxy", "ftp_proxy",
+                "all_proxy", "no_proxy",
+                "HTTP_PROXY", "HTTPS_PROXY", "FTP_PROXY",
+                "ALL_PROXY", "NO_PROXY",
+            ).filter { !System.getenv(it).isNullOrBlank() }
+        }
+    }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
@@ -206,7 +236,7 @@ internal fun SettingsPage() {
         Text(
             text = when {
                 Platform.isMac -> "登录 macOS 时自动打开 TuxunDL（写入 ~/Library/LaunchAgents，只对当前用户生效，不需要管理员权限）。"
-                Platform.isLinux -> "登录桌面时自动打开 TuxunDL（写入 ~/.config/autostart，只对当前用户生效，不需要管理员权限）。"
+                Platform.isLinux -> "登录桌面时自动打开 TuxunDL（写入桌面环境的 XDG 自启目录，只对当前用户生效，不需要管理员权限）。如果在桌面环境的自启设置里关掉了它，这里会如实显示已关闭。"
                 else -> "登录 Windows 时自动打开 TuxunDL（只对当前用户生效，不需要管理员权限）。"
             },
             color = TextDim,
@@ -252,18 +282,31 @@ internal fun SettingsPage() {
         Text(text = "关闭时最小化到系统匣", color = Color.White, fontSize = 16.sp)
         Spacer(Modifier.height(4.dp))
         Text(
-            text = "开启时，点窗口的关闭按钮只是把窗口藏到系统匣，程序和连接继续在后台运行；从系统匣菜单可以重新打开主窗口或彻底退出。关掉后，点关闭会直接退出程序（退出前会先断开连接）。改动立刻生效，不用重启。",
+            text = "开启时，点窗口的关闭按钮只是把窗口藏到系统匣，程序和连接继续在后台运行；从系统匣菜单可以重新打开主窗口或彻底退出。关掉后，点关闭会直接退出程序（退出前会先断开连接）。改动立刻生效，不用重启。" +
+                if (closeToTrayUnavailable) {
+                    "当前桌面环境没有可用的系统匣，这个开关暂时不起作用：点关闭按钮会直接退出程序。装上系统匣扩展（或换到带系统匣的桌面）后重启程序，开关就能用了。"
+                } else {
+                    ""
+                },
             color = TextDim,
             fontSize = 13.sp,
         )
         Spacer(Modifier.height(10.dp))
-        ModeChip(if (closeToTray) "已开启" else "已关闭", closeToTray) {
-            closeToTray = !closeToTray
-            SettingsStore.setCloseToTray(closeToTray)
-            note = if (closeToTray) {
-                "关闭窗口时将最小化到系统匣"
+        ModeChip(
+            if (closeToTray) "已开启" else "已关闭",
+            closeToTray,
+            enabled = !closeToTrayUnavailable,
+        ) {
+            if (closeToTrayUnavailable) {
+                note = "当前桌面环境没有可用的系统匣，关闭窗口会直接退出程序，这个开关暂时改不了"
             } else {
-                "关闭窗口时将直接退出程序"
+                closeToTray = !closeToTray
+                SettingsStore.setCloseToTray(closeToTray)
+                note = if (closeToTray) {
+                    "关闭窗口时将最小化到系统匣"
+                } else {
+                    "关闭窗口时将直接退出程序"
+                }
             }
         }
 
@@ -658,13 +701,23 @@ internal fun SettingsPage() {
         Text(
             text = "如果程序异常退出（崩溃、被强制结束），系统代理可能还开着并指向本程序，浏览器会因此上不了网。首页检测到这种情况会提醒你一键清理；这里也可以随时手动重置一次，走的是和断开连接时同一条清理路径，只动本程序开的代理、恢复你原来的代理设置，别人的代理不会被碰。" +
                 when {
-                    Platform.isLinux -> "Linux 下自动管理的是 GNOME 系统代理；非 GNOME 桌面请在系统设置里手动填写 127.0.0.1 与上面的混合端口。"
+                    Platform.isLinux -> "Linux 下自动管理的是 GNOME 系桌面（GNOME、Unity、Budgie 等）的系统代理；其他桌面（KDE、Xfce 等）请在系统设置里手动填写 127.0.0.1 与上面的混合端口。"
                     Platform.isMac -> "Mac 下自动管理的是当前网络服务（一般是 Wi-Fi）的代理；非管理员账号请在系统设置里手动填写 127.0.0.1 与上面的混合端口。"
                     else -> ""
                 },
             color = TextDim,
             fontSize = 13.sp,
         )
+        if (envProxyVars.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "检测到代理环境变量（" +
+                    envProxyVars.joinToString("、") +
+                    "）已经设置：终端和不少 Linux 程序走的是环境变量代理，不看上面的系统代理开关，连接或断开都不会改变它们。如果这些程序上不了网或没走本程序的代理，请检查这些变量指向的地址（想走本程序就指向 127.0.0.1 与上面的混合端口），或在启动程序的终端里先 unset 掉它们再启动。",
+                color = WarnRed,
+                fontSize = 13.sp,
+            )
+        }
         Spacer(Modifier.height(10.dp))
         Text(
             text = "重置系统代理",
@@ -682,7 +735,7 @@ internal fun SettingsPage() {
                     val ok = SystemProxy.disable()
                     note = when {
                         !SystemProxy.isSupported() ->
-                            "当前桌面环境不支持自动管理系统代理（Linux 仅支持 GNOME），请在系统设置里手动处理"
+                            "当前桌面环境不支持自动管理系统代理（Linux 仅支持 GNOME 系桌面），请在系统设置里手动处理"
                         !wasOurs -> "当前系统代理不是本程序开的，没有改动"
                         ok -> "系统代理已重置（开关已关闭）"
                         else -> "重置没有成功，系统代理可能还开着"
@@ -750,8 +803,13 @@ internal fun SettingsPage() {
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
                         .clickable {
-                            runCatching {
-                                Desktop.getDesktop().browse(URI(updateUrl!!))
+                            val url = updateUrl!!
+                            if (Platform.openUrl(url)) {
+                                note = "已打开下载页"
+                            } else {
+                                // Adjacent to the button, so the
+                                // failure is actually visible.
+                                updateText = "没能打开浏览器，下载页地址是：$url"
                             }
                         }
                         .padding(horizontal = 8.dp, vertical = 6.dp),
@@ -854,14 +912,19 @@ internal fun SettingsPage() {
                 .clip(RoundedCornerShape(8.dp))
                 .background(PanelDark)
                 .clickable {
-                    runCatching {
-                        Desktop.getDesktop().browse(
-                            URI("https://github.com/liyuzhou79-star/TuxunDL"),
-                        )
+                    val url = "https://github.com/liyuzhou79-star/TuxunDL"
+                    linkNote = if (Platform.openUrl(url)) {
+                        null
+                    } else {
+                        "没能打开浏览器，项目主页地址是：$url"
                     }
                 }
                 .padding(horizontal = 16.dp, vertical = 10.dp),
         )
+        if (linkNote != null) {
+            Spacer(Modifier.height(8.dp))
+            Text(text = linkNote!!, color = WarnRed, fontSize = 13.sp)
+        }
     }
 }
 
@@ -874,14 +937,22 @@ private fun fmtFileSize(bytes: Long): String = when {
 }
 
 @Composable
-private fun ModeChip(label: String, active: Boolean, onClick: () -> Unit) {
+private fun ModeChip(
+    label: String,
+    active: Boolean,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    // A disabled chip (close-to-tray without a tray) is greyed
+    // out but stays clickable, so tapping it can explain why it
+    // cannot be changed instead of silently doing nothing.
     Text(
         text = label,
-        color = Color.White,
+        color = if (enabled) Color.White else TextDim,
         fontSize = 15.sp,
         modifier = Modifier
             .clip(RoundedCornerShape(10.dp))
-            .background(if (active) Indigo else PanelDark)
+            .background(if (active && enabled) Indigo else PanelDark)
             .clickable { onClick() }
             .padding(horizontal = 18.dp, vertical = 10.dp),
     )

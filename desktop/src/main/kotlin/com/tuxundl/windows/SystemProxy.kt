@@ -3,7 +3,17 @@ package com.tuxundl.windows
 import com.sun.jna.Library
 import com.sun.jna.Native
 import com.sun.jna.Pointer
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.PosixFilePermission
 import java.util.concurrent.TimeUnit
 
 /**
@@ -40,12 +50,16 @@ internal interface Win32WinInet : Library {
  *
  * Linux: the GNOME system proxy (`org.gnome.system.proxy`), driven
  * through `gsettings` — the settings GNOME apps and browsers on
- * GNOME follow. Desktops where that schema does not answer are
- * reported as unsupported by [isSupported], so callers can say so
- * honestly instead of pretending the proxy was set. Like Windows,
- * [enable] snapshots the user's mode and per-protocol host/port
- * first (#37) and [disable] puts them back, refusing to restore
- * over a proxy somebody else changed while connected.
+ * GNOME follow. Only GNOME-family desktops (see
+ * [isGnomeFamilyDesktop]) are supported: on KDE, Xfce and friends
+ * the schema may still answer through gsettings, but nothing on
+ * those desktops follows it, so writing it would pretend the proxy
+ * was set when it was not. [isSupported] says so honestly instead.
+ * Like Windows, [enable] snapshots the user's mode and every
+ * per-protocol field it overwrites first (#37) and [disable] puts
+ * them back, refusing to restore over a proxy somebody else changed
+ * while connected. The snapshot is also persisted in the data dir,
+ * so a crashed run's snapshot can still be restored after restart.
  *
  * macOS: the per-service proxy of the current network service
  * (usually Wi-Fi), driven through `networksetup`. No sudo is
@@ -118,15 +132,31 @@ object SystemProxy {
     @Volatile
     private var windowsRestorePending = false
 
-    /** GNOME snapshot (#37); null fields were unreadable. */
+    /**
+     * GNOME snapshot (#37): every field [enableGnome] overwrites —
+     * the mode, each protocol's host/port (ftp included),
+     * use-same-proxy, and http's enabled / use-authentication
+     * switches. The authentication credentials themselves are
+     * deliberately never read or stored; only the on/off switch is
+     * snapshotted, so restoring re-enables the user's own stored
+     * credentials without this app ever touching them. All fields
+     * are non-null: a field that cannot be read aborts the enable
+     * (the macOS rule), because a snapshot with holes cannot be
+     * restored honestly.
+     */
     private data class GnomeSnapshot(
         val mode: String,
-        val httpHost: String?,
-        val httpPort: String?,
-        val httpsHost: String?,
-        val httpsPort: String?,
-        val socksHost: String?,
-        val socksPort: String?,
+        val httpHost: String,
+        val httpPort: String,
+        val httpsHost: String,
+        val httpsPort: String,
+        val socksHost: String,
+        val socksPort: String,
+        val ftpHost: String,
+        val ftpPort: String,
+        val useSameProxy: String,
+        val httpEnabled: String,
+        val httpUseAuthentication: String,
     )
 
     @Volatile
@@ -163,9 +193,20 @@ object SystemProxy {
     @Volatile
     private var macRestorePending = false
 
-    /** Cached GNOME probe result; null until first checked. */
+    /**
+     * Cached GNOME probe result; null until first checked. A
+     * success is cached for the process (the desktop does not
+     * change under a running app); a failure is only cached for
+     * [GNOME_PROBE_FAILURE_TTL_MS], so a transient gsettings
+     * failure — or a session bus that was not up yet at first
+     * check — does not disable the system proxy until restart.
+     */
     @Volatile
     private var gnomeAvailable: Boolean? = null
+
+    /** When the cached failure above was recorded (epoch millis). */
+    @Volatile
+    private var gnomeAvailableCheckedAt: Long = 0L
 
     /** Cached macOS network service name; null until first checked. */
     @Volatile
@@ -177,9 +218,10 @@ object SystemProxy {
 
     /**
      * Whether this machine's system proxy can be switched from here
-     * at all: always true on Windows; on Linux only when the GNOME
-     * proxy schema answers through gsettings; on macOS only when
-     * networksetup finds a usable network service.
+     * at all: always true on Windows; on Linux only on a
+     * GNOME-family desktop whose proxy schema answers through
+     * gsettings; on macOS only when networksetup finds a usable
+     * network service.
      */
     fun isSupported(): Boolean = when {
         isWindows -> true
@@ -378,14 +420,24 @@ object SystemProxy {
         }
         if (isLinux) {
             if (!gnomeProxyAvailable()) return false
-            val mode = gsettingsGet("org.gnome.system.proxy", "mode")
-                ?.trim('\'') ?: return false
-            if (mode != "manual") return false
-            val host = gsettingsGet("org.gnome.system.proxy.http", "host")
-                ?.trim('\'') ?: return false
-            val proxyPort = gsettingsGet("org.gnome.system.proxy.http", "port")
-                ?.toIntOrNull() ?: return false
-            return isLoopbackHost(host) && proxyPort == port
+            // A snapshot persisted by a crashed run carries the
+            // port that run enabled; load it so the widened check
+            // below can recognise that leftover after a restart.
+            if (gnomeSnapshot == null) loadPersistedGnomeSnapshot()
+            val currentPort = gnomeManualLoopbackPort() ?: return false
+            if (currentPort == port) return true
+            // The port this process enabled, not just the current
+            // setting — same widening as Windows (#17): the user
+            // may have changed the mixed port after connecting,
+            // and the leftover still points at the enabled port.
+            if (currentPort == gnomeEnabledPort) return true
+            if (gnomeSnapshot == null) {
+                // No snapshot anywhere (a crashed run from before
+                // snapshots were persisted): also accept the port
+                // the app last started with, from config.yaml.
+                if (currentPort == lastStartedMixedPort()) return true
+            }
+            return false
         }
         if (isMac) {
             val service = macNetworkService() ?: return false
@@ -411,6 +463,52 @@ object SystemProxy {
         return exitValue() == 0
     }
 
+    /**
+     * Run a helper and capture its combined output, with the
+     * timeout actually in force: the output is drained on a side
+     * thread while [waitOrKill] bounds the wait, so a hung helper
+     * is killed after the timeout instead of blocking the caller
+     * forever in a read that only returns when the helper exits
+     * (the old read-then-wait order). Draining concurrently also
+     * keeps a chatty helper from deadlocking on a full pipe.
+     * Returns exit-success to output; null when the helper could
+     * not even be launched.
+     */
+    private fun runHelperCapture(args: List<String>): Pair<Boolean, String>? =
+        runCatching {
+            val process = ProcessBuilder(args)
+                .redirectErrorStream(true)
+                .start()
+            val captured = StringBuilder()
+            val drain = Thread {
+                runCatching {
+                    process.inputStream.bufferedReader().forEachLine { line ->
+                        synchronized(captured) { captured.appendLine(line) }
+                    }
+                }
+            }
+            drain.isDaemon = true
+            drain.start()
+            val ok = process.waitOrKill()
+            // The process has exited or been killed; give the
+            // drain a moment to deliver the tail, never block on it.
+            drain.join(1000)
+            ok to synchronized(captured) { captured.toString() }
+        }.getOrNull()
+
+    /**
+     * Run a helper whose output nobody reads, discarding it so a
+     * full pipe can never stall the helper until the timeout.
+     * True only on exit 0 within the timeout.
+     */
+    private fun runHelperDiscard(args: List<String>): Boolean = runCatching {
+        ProcessBuilder(args)
+            .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+            .redirectError(ProcessBuilder.Redirect.DISCARD)
+            .start()
+            .waitOrKill()
+    }.getOrDefault(false)
+
     // ---- Windows (reg.exe) ----
 
     /**
@@ -425,11 +523,10 @@ object SystemProxy {
     private fun queryValue(name: String): String? {
         if (!isWindows) return null
         return runCatching {
-            val process = ProcessBuilder("reg", "query", KEY, "/v", name)
-                .redirectErrorStream(true)
-                .start()
-            val output = process.inputStream.bufferedReader().readText()
-            if (!process.waitOrKill()) return@runCatching null
+            val (ok, output) = runHelperCapture(
+                listOf("reg", "query", KEY, "/v", name),
+            ) ?: return@runCatching null
+            if (!ok) return@runCatching null
             // First token must equal the name exactly (#82): a
             // prefix match could pick up a longer sibling entry.
             val line = output.lineSequence()
@@ -445,12 +542,8 @@ object SystemProxy {
         }.getOrNull()
     }
 
-    private fun reg(vararg args: String): Boolean = runCatching {
-        val process = ProcessBuilder(listOf("reg") + args)
-            .redirectErrorStream(true)
-            .start()
-        process.waitOrKill()
-    }.getOrDefault(false)
+    private fun reg(vararg args: String): Boolean =
+        runHelperDiscard(listOf("reg") + args)
 
     /**
      * Put the user's proxy values back from the snapshot taken by
@@ -685,17 +778,57 @@ object SystemProxy {
 
     // ---- Linux (GNOME gsettings) ----
 
-    /** Probe once: does the GNOME proxy schema answer at all? */
+    /** How long a failed GNOME probe stays cached before retrying. */
+    private const val GNOME_PROBE_FAILURE_TTL_MS = 30_000L
+
+    /**
+     * Desktops that actually follow `org.gnome.system.proxy`,
+     * matched against the colon-separated $XDG_CURRENT_DESKTOP
+     * tokens (e.g. "ubuntu:GNOME", "Budgie:GNOME"). Deliberately
+     * conservative: GNOME itself, Unity, Budgie, and the two
+     * GNOME-settings followers Pantheon (elementary) and Cinnamon.
+     * MATE is excluded on purpose — it has its own
+     * org.mate.system.proxy — as are KDE, Xfce, LXQt and Deepin,
+     * which ignore the GNOME schema even when gsettings answers
+     * for it. An unset variable (no graphical session identity)
+     * is not a GNOME desktop either.
+     */
+    private fun isGnomeFamilyDesktop(): Boolean {
+        val current = System.getenv("XDG_CURRENT_DESKTOP") ?: return false
+        val gnomeFamily = setOf(
+            "gnome", "gnome-classic", "gnome-flashback",
+            "unity", "budgie", "pantheon", "cinnamon",
+        )
+        return current.split(':')
+            .map { it.trim().lowercase() }
+            .any { it in gnomeFamily }
+    }
+
+    /**
+     * Probe: is this a GNOME-family desktop whose proxy schema
+     * answers through gsettings? Both halves must hold — the
+     * schema answering on KDE would only mean the write lands
+     * where nothing reads it. Success is cached for the process;
+     * failure only for [GNOME_PROBE_FAILURE_TTL_MS], so a
+     * transient failure does not disable the proxy until restart.
+     */
     private fun gnomeProxyAvailable(): Boolean {
-        gnomeAvailable?.let { return it }
-        val ok = runCatching {
-            val process = ProcessBuilder(
-                "gsettings", "get", "org.gnome.system.proxy", "mode",
-            ).redirectErrorStream(true).start()
-            process.inputStream.bufferedReader().readText()
-            process.waitOrKill()
+        val cached = gnomeAvailable
+        if (cached == true) return true
+        if (cached == false &&
+            System.currentTimeMillis() - gnomeAvailableCheckedAt <
+            GNOME_PROBE_FAILURE_TTL_MS
+        ) {
+            return false
+        }
+        val ok = isGnomeFamilyDesktop() && runCatching {
+            val (success, _) = runHelperCapture(
+                listOf("gsettings", "get", "org.gnome.system.proxy", "mode"),
+            ) ?: return@runCatching false
+            success
         }.getOrDefault(false)
         gnomeAvailable = ok
+        gnomeAvailableCheckedAt = System.currentTimeMillis()
         return ok
     }
 
@@ -703,69 +836,150 @@ object SystemProxy {
     private fun gsettingsGetString(schema: String, key: String): String? =
         gsettingsGet(schema, key)?.trim()?.trim('\'')
 
+    /**
+     * The http port of the current GNOME config when it is a
+     * manual loopback proxy, else null. One read of mode/host/port
+     * serves every candidate-port comparison in [pointsAtAppPort].
+     */
+    private fun gnomeManualLoopbackPort(): Int? {
+        val mode = gsettingsGetString("org.gnome.system.proxy", "mode")
+        if (mode != "manual") return null
+        val host = gsettingsGetString("org.gnome.system.proxy.http", "host")
+            ?: return null
+        if (!isLoopbackHost(host)) return null
+        return gsettingsGet("org.gnome.system.proxy.http", "port")
+            ?.trim()?.toIntOrNull()
+    }
+
+    /**
+     * Read every field [enableGnome] is about to overwrite. Null —
+     * aborting the enable, the macOS rule — when any field is
+     * unreadable or malformed: a snapshot with holes cannot be
+     * restored honestly, so nothing is written at all. When the
+     * current config is already a leftover of ours pointing at
+     * [port], the user's true values died with that crashed run,
+     * so the snapshot records "proxy was off" (mode none, empty
+     * hosts, GNOME's own defaults for the switches) instead of
+     * mistaking the leftover for the user's setup.
+     */
+    private fun readGnomeSnapshot(port: Int): GnomeSnapshot? {
+        fun boolField(schema: String, key: String): String? =
+            gsettingsGet(schema, key)?.trim()
+                ?.takeIf { it == "true" || it == "false" }
+        fun portField(schema: String): String? =
+            gsettingsGet(schema, "port")?.trim()
+                ?.takeIf { v -> v.toIntOrNull()?.let { it in 0..65535 } == true }
+        val mode = gsettingsGetString("org.gnome.system.proxy", "mode")
+            ?.takeIf { it in setOf("none", "manual", "auto") }
+        val snapshot = GnomeSnapshot(
+            mode = mode ?: return null,
+            httpHost = gsettingsGetString(
+                "org.gnome.system.proxy.http", "host",
+            ) ?: return null,
+            httpPort = portField("org.gnome.system.proxy.http")
+                ?: return null,
+            httpsHost = gsettingsGetString(
+                "org.gnome.system.proxy.https", "host",
+            ) ?: return null,
+            httpsPort = portField("org.gnome.system.proxy.https")
+                ?: return null,
+            socksHost = gsettingsGetString(
+                "org.gnome.system.proxy.socks", "host",
+            ) ?: return null,
+            socksPort = portField("org.gnome.system.proxy.socks")
+                ?: return null,
+            ftpHost = gsettingsGetString(
+                "org.gnome.system.proxy.ftp", "host",
+            ) ?: return null,
+            ftpPort = portField("org.gnome.system.proxy.ftp")
+                ?: return null,
+            useSameProxy = boolField(
+                "org.gnome.system.proxy", "use-same-proxy",
+            ) ?: return null,
+            httpEnabled = boolField(
+                "org.gnome.system.proxy.http", "enabled",
+            ) ?: return null,
+            httpUseAuthentication = boolField(
+                "org.gnome.system.proxy.http", "use-authentication",
+            ) ?: return null,
+        )
+        // Strict single-port test, not the widened
+        // pointsAtAppPort(): the last-started port in config.yaml
+        // may now belong to another tool, and mistaking it for a
+        // leftover would snapshot "proxy was off" and destroy that
+        // tool's proxy on disconnect. Only the port about to be
+        // enabled counts. The http entry just read is the test —
+        // no second round of gsettings calls.
+        val leftover = snapshot.mode == "manual" &&
+            isLoopbackHost(snapshot.httpHost) &&
+            snapshot.httpPort.toIntOrNull() == port
+        return if (leftover) {
+            GnomeSnapshot(
+                mode = "none",
+                httpHost = "", httpPort = "0",
+                httpsHost = "", httpsPort = "0",
+                socksHost = "", socksPort = "0",
+                ftpHost = "", ftpPort = "0",
+                useSameProxy = "true",
+                httpEnabled = "true",
+                httpUseAuthentication = "false",
+            )
+        } else {
+            snapshot
+        }
+    }
+
     private fun enableGnome(port: Int): Boolean {
         if (!gnomeProxyAvailable()) return false
-        // #37: snapshot the user's own mode and per-protocol
-        // host/port before overwriting them, once per connection —
-        // a repeated enable() must not snapshot our own values.
-        // Fields this app never writes (autoconfig-url,
-        // ignore-hosts) are deliberately not snapshotted or
+        // #37: snapshot the user's own values before overwriting
+        // them, once per connection — a repeated enable() must not
+        // snapshot our own values. A snapshot persisted by a
+        // crashed run is resumed as-is: it still holds the user's
+        // true values, which a fresh snapshot of the leftover
+        // could never recover. Fields this app never writes
+        // (autoconfig-url, ignore-hosts, the authentication
+        // credentials) are deliberately not snapshotted or
         // restored: they survive untouched, and restoring them
         // could only overwrite a change the user made meanwhile.
+        if (gnomeSnapshot == null) loadPersistedGnomeSnapshot()
         if (gnomeSnapshot == null) {
-            val mode = gsettingsGetString("org.gnome.system.proxy", "mode")
-            if (mode == null) {
-                // Cannot read the current mode, so there is
-                // nothing honest to restore later; fail instead of
-                // overwriting blind.
+            val snapshot = readGnomeSnapshot(port)
+            if (snapshot == null) {
                 log(
-                    "SystemProxy: could not read the GNOME proxy " +
-                        "mode, so the system proxy was not changed.",
+                    "SystemProxy: could not read the current " +
+                        "GNOME proxy settings, so the system " +
+                        "proxy was not changed.",
                 )
                 return false
             }
-            gnomeSnapshot = if (mode == "manual" && pointsAtAppPort(port)) {
-                // A leftover from a crashed run already points at
-                // our port; the user's true values died with that
-                // crash, so snapshot "proxy was off" (hosts/ports
-                // left as they are, mode none disables them)
-                // instead of mistaking the leftover for the user's
-                // own setup. Same rule as Windows.
-                GnomeSnapshot("none", null, null, null, null, null, null)
-            } else {
-                GnomeSnapshot(
-                    mode = mode,
-                    httpHost = gsettingsGetString(
-                        "org.gnome.system.proxy.http", "host",
-                    ),
-                    httpPort = gsettingsGet(
-                        "org.gnome.system.proxy.http", "port",
-                    )?.trim(),
-                    httpsHost = gsettingsGetString(
-                        "org.gnome.system.proxy.https", "host",
-                    ),
-                    httpsPort = gsettingsGet(
-                        "org.gnome.system.proxy.https", "port",
-                    )?.trim(),
-                    socksHost = gsettingsGetString(
-                        "org.gnome.system.proxy.socks", "host",
-                    ),
-                    socksPort = gsettingsGet(
-                        "org.gnome.system.proxy.socks", "port",
-                    )?.trim(),
-                )
-            }
+            gnomeSnapshot = snapshot
         }
         gnomeEnabledPort = port
+        // Persist before overwriting anything, so even a crash
+        // midway through the writes below leaves a snapshot the
+        // next run can restore from.
+        persistGnomeSnapshot()
         var ok = true
         // Hosts and ports first; the mode flips to manual last, so
         // nothing ever sees a half-written manual configuration.
+        // use-same-proxy goes off because each protocol is written
+        // explicitly; http authentication goes off because this
+        // app's core takes no credentials — left on, browsers would
+        // try to authenticate against it and fail. Both switches
+        // are in the snapshot and restored by disableGnome().
         ok = gsettingsSet("org.gnome.system.proxy.http", "host", "127.0.0.1") && ok
         ok = gsettingsSet("org.gnome.system.proxy.http", "port", port.toString()) && ok
+        ok = gsettingsSet("org.gnome.system.proxy.http", "enabled", "true") && ok
+        ok = gsettingsSet(
+            "org.gnome.system.proxy.http", "use-authentication", "false",
+        ) && ok
         ok = gsettingsSet("org.gnome.system.proxy.https", "host", "127.0.0.1") && ok
         ok = gsettingsSet("org.gnome.system.proxy.https", "port", port.toString()) && ok
         ok = gsettingsSet("org.gnome.system.proxy.socks", "host", "127.0.0.1") && ok
         ok = gsettingsSet("org.gnome.system.proxy.socks", "port", port.toString()) && ok
+        ok = gsettingsSet("org.gnome.system.proxy.ftp", "host", "127.0.0.1") && ok
+        ok = gsettingsSet("org.gnome.system.proxy.ftp", "port", port.toString()) && ok
+        ok = gsettingsSet("org.gnome.system.proxy", "use-same-proxy", "false") && ok
         ok = gsettingsSet("org.gnome.system.proxy", "mode", "manual") && ok
         if (ok) {
             linuxEnabledByUs = true
@@ -778,8 +992,7 @@ object SystemProxy {
         // a retry re-snapshots; a failed restore keeps it for
         // disable() to retry and says so in the log.
         if (restoreGnomeSnapshot()) {
-            gnomeSnapshot = null
-            gnomeEnabledPort = null
+            clearGnomeSnapshot()
         } else {
             log(
                 "SystemProxy: enabling the GNOME proxy failed " +
@@ -794,54 +1007,101 @@ object SystemProxy {
 
     /**
      * #18-style check for GNOME: true when the settings still hold
-     * what [enableGnome] wrote — mode manual and the http host/port
-     * on loopback at the enabled port. Only the http entry is
-     * compared, the same entry [pointsAtAppPort] reads; a change
-     * to https/socks alone is not detected here.
+     * exactly what [enableGnome] wrote — mode manual, every
+     * protocol (ftp included) on loopback at the enabled port,
+     * use-same-proxy off, http enabled with authentication off.
+     * Any field changed by somebody else, or unreadable, means
+     * the config is no longer provably ours.
      */
     private fun gnomeStillOurs(): Boolean {
         val port = gnomeEnabledPort ?: return false
-        val mode = gsettingsGetString("org.gnome.system.proxy", "mode")
-        if (mode != "manual") return false
-        val host = gsettingsGetString("org.gnome.system.proxy.http", "host")
-            ?: return false
-        val proxyPort = gsettingsGet("org.gnome.system.proxy.http", "port")
-            ?.trim()?.toIntOrNull() ?: return false
-        return isLoopbackHost(host) && proxyPort == port
+        if (gsettingsGetString("org.gnome.system.proxy", "mode") != "manual") {
+            return false
+        }
+        for (schema in listOf(
+            "org.gnome.system.proxy.http",
+            "org.gnome.system.proxy.https",
+            "org.gnome.system.proxy.socks",
+            "org.gnome.system.proxy.ftp",
+        )) {
+            val host = gsettingsGetString(schema, "host") ?: return false
+            val proxyPort = gsettingsGet(schema, "port")
+                ?.trim()?.toIntOrNull() ?: return false
+            if (!isLoopbackHost(host) || proxyPort != port) return false
+        }
+        if (gsettingsGet("org.gnome.system.proxy", "use-same-proxy")
+                ?.trim() != "false"
+        ) {
+            return false
+        }
+        if (gsettingsGet("org.gnome.system.proxy.http", "enabled")
+                ?.trim() != "true"
+        ) {
+            return false
+        }
+        if (gsettingsGet("org.gnome.system.proxy.http", "use-authentication")
+                ?.trim() != "false"
+        ) {
+            return false
+        }
+        return true
     }
 
     /**
-     * Write the GNOME snapshot back: hosts/ports first, mode last,
-     * so nothing sees a half-restored manual configuration. A null
-     * snapshot field was unreadable at snapshot time (or is the
-     * leftover "was off" form): it is left as it stands and logged,
-     * never invented. True when every attempted write succeeded.
+     * Write the GNOME snapshot back: hosts/ports and switches
+     * first, mode last, so nothing sees a half-restored manual
+     * configuration. True when every write succeeded.
      */
     private fun restoreGnomeSnapshot(): Boolean {
         val snapshot = gnomeSnapshot ?: return false
         var ok = true
-        fun restore(schema: String, key: String, value: String?) {
-            if (value == null) {
-                log(
-                    "SystemProxy: the saved GNOME $schema $key " +
-                        "was unreadable, so it was left as it is.",
-                )
-                return
-            }
-            ok = gsettingsSet(schema, key, value) && ok
-        }
-        restore("org.gnome.system.proxy.http", "host", snapshot.httpHost)
-        restore("org.gnome.system.proxy.http", "port", snapshot.httpPort)
-        restore("org.gnome.system.proxy.https", "host", snapshot.httpsHost)
-        restore("org.gnome.system.proxy.https", "port", snapshot.httpsPort)
-        restore("org.gnome.system.proxy.socks", "host", snapshot.socksHost)
-        restore("org.gnome.system.proxy.socks", "port", snapshot.socksPort)
-        ok = gsettingsSet("org.gnome.system.proxy", "mode", snapshot.mode) && ok
+        ok = gsettingsSet(
+            "org.gnome.system.proxy.http", "host", snapshot.httpHost,
+        ) && ok
+        ok = gsettingsSet(
+            "org.gnome.system.proxy.http", "port", snapshot.httpPort,
+        ) && ok
+        ok = gsettingsSet(
+            "org.gnome.system.proxy.http", "enabled", snapshot.httpEnabled,
+        ) && ok
+        ok = gsettingsSet(
+            "org.gnome.system.proxy.http", "use-authentication",
+            snapshot.httpUseAuthentication,
+        ) && ok
+        ok = gsettingsSet(
+            "org.gnome.system.proxy.https", "host", snapshot.httpsHost,
+        ) && ok
+        ok = gsettingsSet(
+            "org.gnome.system.proxy.https", "port", snapshot.httpsPort,
+        ) && ok
+        ok = gsettingsSet(
+            "org.gnome.system.proxy.socks", "host", snapshot.socksHost,
+        ) && ok
+        ok = gsettingsSet(
+            "org.gnome.system.proxy.socks", "port", snapshot.socksPort,
+        ) && ok
+        ok = gsettingsSet(
+            "org.gnome.system.proxy.ftp", "host", snapshot.ftpHost,
+        ) && ok
+        ok = gsettingsSet(
+            "org.gnome.system.proxy.ftp", "port", snapshot.ftpPort,
+        ) && ok
+        ok = gsettingsSet(
+            "org.gnome.system.proxy", "use-same-proxy",
+            snapshot.useSameProxy,
+        ) && ok
+        ok = gsettingsSet(
+            "org.gnome.system.proxy", "mode", snapshot.mode,
+        ) && ok
         return ok
     }
 
     private fun disableGnome(): Boolean {
         if (!gnomeProxyAvailable()) return false
+        // A snapshot persisted by a crashed run is resumed here,
+        // so cleanup after a restart restores the user's own
+        // values instead of just switching the mode off.
+        if (gnomeSnapshot == null) loadPersistedGnomeSnapshot()
         // Only switch off what is ours: enabled by this process, or
         // a manual config still pointing at this app's port (the
         // leftover of a crashed run). A proxy the user configured
@@ -849,7 +1109,22 @@ object SystemProxy {
         // the off state already holds, which counts as success.
         val ours = linuxEnabledByUs || gnomeRestorePending ||
             pointsAtAppPort(SettingsStore.mixedPort())
-        if (!ours) return true
+        if (!ours) {
+            if (gnomeSnapshot != null && !linuxEnabledByUs) {
+                // A resumed snapshot whose proxy no longer points
+                // at this app: the user already dealt with the
+                // leftover by hand, so the snapshot is stale.
+                // Dropping it keeps a later enable() from
+                // resurrecting values the user moved on from.
+                log(
+                    "SystemProxy: the saved GNOME proxy snapshot " +
+                        "no longer matches the current proxy, so " +
+                        "it was dropped without changing anything.",
+                )
+                clearGnomeSnapshot()
+            }
+            return true
+        }
         if (gnomeSnapshot != null) {
             // #37 + #18: restore the snapshot, but never over a
             // proxy somebody else changed while connected — leave
@@ -860,22 +1135,20 @@ object SystemProxy {
             if (!gnomeRestorePending && !gnomeStillOurs()) {
                 log(
                     "SystemProxy: the GNOME proxy was changed " +
-                        "while connected (mode/http host/port no " +
-                        "longer match what this app wrote), so the " +
-                        "saved proxy was left untouched instead of " +
+                        "while connected (the settings no longer " +
+                        "match what this app wrote), so the saved " +
+                        "proxy was left untouched instead of " +
                         "restoring the snapshot.",
                 )
                 linuxEnabledByUs = false
-                gnomeSnapshot = null
-                gnomeEnabledPort = null
+                clearGnomeSnapshot()
                 return false
             }
             val ok = restoreGnomeSnapshot()
             if (ok) {
                 linuxEnabledByUs = false
                 gnomeRestorePending = false
-                gnomeSnapshot = null
-                gnomeEnabledPort = null
+                clearGnomeSnapshot()
             } else {
                 log(
                     "SystemProxy: restoring the saved GNOME " +
@@ -886,31 +1159,175 @@ object SystemProxy {
             }
             return ok
         }
-        // No snapshot (a leftover cleaned up after a restart):
-        // there are no user values to restore, so switch the mode
-        // off and leave the host/port values standing, exactly as
-        // before snapshots existed.
+        // No snapshot (a leftover cleaned up after a restart, from
+        // before snapshots were persisted): there are no user
+        // values to restore, so switch the mode off and leave the
+        // host/port values standing, exactly as before snapshots
+        // existed.
         val ok = gsettingsSet("org.gnome.system.proxy", "mode", "none")
         if (ok) linuxEnabledByUs = false
         return ok
     }
 
-    private fun gsettingsSet(schema: String, key: String, value: String): Boolean =
-        runCatching {
-            ProcessBuilder("gsettings", "set", schema, key, value)
-                .redirectErrorStream(true)
-                .start()
-                .waitOrKill()
+    // ---- GNOME snapshot persistence ----
+
+    /** Where the GNOME snapshot survives a crash, in the data dir. */
+    private val gnomeSnapshotFile: File
+        get() = File(CoreBridge.workDir, "gnome-proxy-snapshot.json")
+
+    /**
+     * Persist the in-memory snapshot (with the enabled port) so
+     * the next run can restore the user's values after a crash.
+     * The file is owner-only (0600) even though it holds no
+     * credentials — it is still the user's proxy setup. Best
+     * effort: a failed write is logged and the in-memory snapshot
+     * keeps working for this process.
+     */
+    private fun persistGnomeSnapshot() {
+        val snapshot = gnomeSnapshot ?: return
+        val text = buildJsonObject {
+            put("mode", snapshot.mode)
+            put("httpHost", snapshot.httpHost)
+            put("httpPort", snapshot.httpPort)
+            put("httpsHost", snapshot.httpsHost)
+            put("httpsPort", snapshot.httpsPort)
+            put("socksHost", snapshot.socksHost)
+            put("socksPort", snapshot.socksPort)
+            put("ftpHost", snapshot.ftpHost)
+            put("ftpPort", snapshot.ftpPort)
+            put("useSameProxy", snapshot.useSameProxy)
+            put("httpEnabled", snapshot.httpEnabled)
+            put("httpUseAuthentication", snapshot.httpUseAuthentication)
+            gnomeEnabledPort?.let { put("enabledPort", it) }
+        }.toString()
+        val ok = runCatching {
+            CoreBridge.workDir.mkdirs()
+            val tmp = File(CoreBridge.workDir, "gnome-proxy-snapshot.json.tmp")
+            if (!tmp.exists()) tmp.createNewFile()
+            restrictToOwner(tmp)
+            tmp.writeText(text)
+            runCatching {
+                Files.move(
+                    tmp.toPath(), gnomeSnapshotFile.toPath(),
+                    StandardCopyOption.ATOMIC_MOVE,
+                    StandardCopyOption.REPLACE_EXISTING,
+                )
+            }.recoverCatching {
+                Files.move(
+                    tmp.toPath(), gnomeSnapshotFile.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                )
+            }.getOrThrow()
+            restrictToOwner(gnomeSnapshotFile)
+            true
         }.getOrDefault(false)
+        if (!ok) {
+            log(
+                "SystemProxy: could not persist the GNOME proxy " +
+                    "snapshot; it is kept in memory only, so a " +
+                    "crash would lose the saved proxy values.",
+            )
+        }
+    }
+
+    /** Owner read/write only (0600); a no-op off POSIX filesystems. */
+    private fun restrictToOwner(file: File) {
+        runCatching {
+            Files.setPosixFilePermissions(
+                file.toPath(),
+                setOf(
+                    PosixFilePermission.OWNER_READ,
+                    PosixFilePermission.OWNER_WRITE,
+                ),
+            )
+        }
+    }
+
+    /**
+     * Resume a snapshot persisted by an earlier run into memory.
+     * A file that does not parse, or whose fields fail the same
+     * validation as a fresh snapshot, is unusable: it is logged
+     * and deleted so it cannot block or mislead later runs.
+     */
+    private fun loadPersistedGnomeSnapshot() {
+        if (!isLinux || gnomeSnapshot != null) return
+        val file = gnomeSnapshotFile
+        if (!file.exists()) return
+        val loaded = runCatching {
+            val values = Json.parseToJsonElement(file.readText()).jsonObject
+            fun field(name: String): String? =
+                values[name]?.jsonPrimitive?.contentOrNull
+            fun boolField(name: String): String? =
+                field(name)?.takeIf { it == "true" || it == "false" }
+            fun portField(name: String): String? =
+                field(name)?.takeIf { v -> v.toIntOrNull()?.let { it in 0..65535 } == true }
+            val snapshot = GnomeSnapshot(
+                mode = field("mode")
+                    ?.takeIf { it in setOf("none", "manual", "auto") }
+                    ?: return@runCatching null,
+                httpHost = field("httpHost") ?: return@runCatching null,
+                httpPort = portField("httpPort") ?: return@runCatching null,
+                httpsHost = field("httpsHost") ?: return@runCatching null,
+                httpsPort = portField("httpsPort") ?: return@runCatching null,
+                socksHost = field("socksHost") ?: return@runCatching null,
+                socksPort = portField("socksPort") ?: return@runCatching null,
+                ftpHost = field("ftpHost") ?: return@runCatching null,
+                ftpPort = portField("ftpPort") ?: return@runCatching null,
+                useSameProxy = boolField("useSameProxy")
+                    ?: return@runCatching null,
+                httpEnabled = boolField("httpEnabled")
+                    ?: return@runCatching null,
+                httpUseAuthentication = boolField("httpUseAuthentication")
+                    ?: return@runCatching null,
+            )
+            val enabledPort = values["enabledPort"]
+                ?.jsonPrimitive?.intOrNull
+                ?.takeIf { it in 1..65535 }
+            snapshot to enabledPort
+        }.getOrNull()
+        if (loaded == null) {
+            log(
+                "SystemProxy: the persisted GNOME proxy snapshot " +
+                    "was unreadable, so it was deleted; the saved " +
+                    "proxy values in it could not be recovered.",
+            )
+            runCatching { file.delete() }
+            return
+        }
+        gnomeSnapshot = loaded.first
+        if (gnomeEnabledPort == null) gnomeEnabledPort = loaded.second
+        log(
+            "SystemProxy: resumed the GNOME proxy snapshot saved " +
+                "by an earlier run; disconnecting will restore " +
+                "the proxy values from before that run connected.",
+        )
+    }
+
+    /** Drop the snapshot from memory and disk (restored or stale). */
+    private fun clearGnomeSnapshot() {
+        gnomeSnapshot = null
+        gnomeEnabledPort = null
+        val file = gnomeSnapshotFile
+        if (file.exists() && !runCatching { file.delete() }.getOrDefault(false)) {
+            log(
+                "SystemProxy: could not delete the persisted " +
+                    "GNOME proxy snapshot; it will be checked " +
+                    "against the current proxy on the next run " +
+                    "and dropped if it no longer matches.",
+            )
+        }
+    }
+
+    private fun gsettingsSet(schema: String, key: String, value: String): Boolean =
+        runHelperDiscard(listOf("gsettings", "set", schema, key, value))
 
     /** Raw `gsettings get` output (strings come back single-quoted). */
-    private fun gsettingsGet(schema: String, key: String): String? = runCatching {
-        val process = ProcessBuilder("gsettings", "get", schema, key)
-            .redirectErrorStream(true)
-            .start()
-        val output = process.inputStream.bufferedReader().readText().trim()
-        if (process.waitOrKill()) output else null
-    }.getOrNull()
+    private fun gsettingsGet(schema: String, key: String): String? {
+        val (ok, output) = runHelperCapture(
+            listOf("gsettings", "get", schema, key),
+        ) ?: return null
+        return if (ok) output.trim() else null
+    }
 
     // ---- macOS (networksetup) ----
 
@@ -928,11 +1345,10 @@ object SystemProxy {
         if (macServiceLookedUp) return macService
         macServiceLookedUp = true
         macService = runCatching {
-            val process = ProcessBuilder("networksetup", "-listallnetworkservices")
-                .redirectErrorStream(true)
-                .start()
-            val output = process.inputStream.bufferedReader().readText()
-            if (!process.waitOrKill()) return@runCatching null
+            val (ok, output) = runHelperCapture(
+                listOf("networksetup", "-listallnetworkservices"),
+            ) ?: return@runCatching null
+            if (!ok) return@runCatching null
             val services = output.lineSequence()
                 .map { it.trim() }
                 .filter { it.isNotEmpty() && !it.startsWith("An asterisk") }
@@ -1167,11 +1583,10 @@ object SystemProxy {
      */
     private fun networksetupGetAutoconfig(service: String): MacAutoconfig? =
         runCatching {
-            val process = ProcessBuilder(
-                "networksetup", "-getautoproxyurl", service,
-            ).redirectErrorStream(true).start()
-            val output = process.inputStream.bufferedReader().readText()
-            if (!process.waitOrKill()) return@runCatching null
+            val (ok, output) = runHelperCapture(
+                listOf("networksetup", "-getautoproxyurl", service),
+            ) ?: return@runCatching null
+            if (!ok) return@runCatching null
             var enabled = false
             var url = ""
             for (line in output.lineSequence()) {
@@ -1192,11 +1607,10 @@ object SystemProxy {
      */
     private fun networksetupGetProxy(service: String, command: String): MacProxy? =
         runCatching {
-            val process = ProcessBuilder("networksetup", command, service)
-                .redirectErrorStream(true)
-                .start()
-            val output = process.inputStream.bufferedReader().readText()
-            if (!process.waitOrKill()) return@runCatching null
+            val (ok, output) = runHelperCapture(
+                listOf("networksetup", command, service),
+            ) ?: return@runCatching null
+            if (!ok) return@runCatching null
             var enabled = false
             var server = ""
             var port = -1
@@ -1212,10 +1626,6 @@ object SystemProxy {
             MacProxy(enabled, server, port)
         }.getOrNull()
 
-    private fun networksetup(vararg args: String): Boolean = runCatching {
-        ProcessBuilder(listOf("networksetup") + args)
-            .redirectErrorStream(true)
-            .start()
-            .waitOrKill()
-    }.getOrDefault(false)
+    private fun networksetup(vararg args: String): Boolean =
+        runHelperDiscard(listOf("networksetup") + args)
 }

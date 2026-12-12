@@ -123,8 +123,25 @@ object SettingsStore {
      * Launch at sign-in, per-user, no admin: the HKCU Run key on
      * Windows, an XDG autostart entry on Linux, a LaunchAgent plist
      * in ~/Library/LaunchAgents on macOS.
+     *
+     * On Linux the desktop entry itself is the truth, not the
+     * stored value: the user can disable or delete the entry in
+     * their desktop's autostart settings (Hidden=true,
+     * X-GNOME-Autostart-enabled=false) without this app knowing,
+     * and the switch must show what will actually happen at
+     * sign-in. A broken entry (Exec target gone) also reads as
+     * off; toggling it on rewrites the entry. Windows and macOS
+     * keep reading the stored value, as before.
      */
     fun autoStart(): Boolean =
+        if (Platform.isLinux) {
+            linuxAutoStartState() == LinuxAutoStartState.ENABLED
+        } else {
+            storedAutoStart()
+        }
+
+    /** The persisted autoStart value, without consulting the system. */
+    private fun storedAutoStart(): Boolean =
         read()["autoStart"]?.jsonPrimitive?.booleanOrNull ?: false
 
     /**
@@ -147,8 +164,66 @@ object SettingsStore {
      * instead of waiting for the user to toggle the switch.
      */
     fun refreshAutoStartEntry() {
-        if (autoStart() && !applyAutoStart(true)) {
+        if (Platform.isLinux) {
+            refreshAutoStartLinux()
+            return
+        }
+        if (storedAutoStart() && !applyAutoStart(true)) {
             log("开机自启条目刷新失败：系统条目没写成或回读校验没过")
+        }
+    }
+
+    /**
+     * Linux refresh (#24): rewrite the entry in the current form
+     * when autostart is on — but never over the user's own
+     * desktop-level decision. An entry the user disabled in their
+     * desktop settings (Hidden=true or
+     * X-GNOME-Autostart-enabled=false) is left exactly as it is
+     * and the stored value is synced to off, instead of the old
+     * behaviour of silently re-enabling it at every launch. An
+     * enabled or broken entry is rewritten to the current
+     * command and the stored value synced to on; a missing entry
+     * is only recreated when the stored value says on.
+     */
+    private fun refreshAutoStartLinux() {
+        when (linuxAutoStartState()) {
+            LinuxAutoStartState.DISABLED -> {
+                if (storedAutoStart()) {
+                    write(
+                        mapOf(
+                            "autoStart" to
+                                kotlinx.serialization.json.JsonPrimitive(false),
+                        ),
+                    )
+                    log(
+                        "开机自启条目已被桌面环境禁用（Hidden 或 " +
+                            "X-GNOME-Autostart-enabled=false），尊重该设置，" +
+                            "已同步为关闭、没有覆盖条目",
+                    )
+                }
+            }
+            LinuxAutoStartState.ENABLED,
+            LinuxAutoStartState.BROKEN,
+            -> {
+                if (applyAutoStartLinux(true)) {
+                    if (!storedAutoStart()) {
+                        write(
+                            mapOf(
+                                "autoStart" to
+                                    kotlinx.serialization.json
+                                        .JsonPrimitive(true),
+                            ),
+                        )
+                    }
+                } else {
+                    log("开机自启条目刷新失败：系统条目没写成或回读校验没过")
+                }
+            }
+            LinuxAutoStartState.MISSING -> {
+                if (storedAutoStart() && !applyAutoStartLinux(true)) {
+                    log("开机自启条目刷新失败：系统条目没写成或回读校验没过")
+                }
+            }
         }
     }
 
@@ -464,7 +539,10 @@ object SettingsStore {
             // setting; re-apply it so a restored value actually
             // takes hold. #66: a failure is logged, not fatal —
             // the restore itself still counts as done.
-            if (!applyAutoStart(autoStart())) {
+            // storedAutoStart(), not autoStart(): on Linux the
+            // latter reads the current entry, but the value just
+            // restored is the one that must take hold.
+            if (!applyAutoStart(storedAutoStart())) {
                 log("恢复备份后开机自启条目应用失败：系统条目与恢复的设置可能不一致")
             }
         }
@@ -504,7 +582,10 @@ object SettingsStore {
             // Autostart has a system side effect; re-apply it so
             // the default (off) removes any entry a previous value
             // created. #66: a failure is logged, not fatal.
-            if (!applyAutoStart(autoStart())) {
+            // storedAutoStart() for the same reason as restore():
+            // the default (off) must remove the entry, and on
+            // Linux autoStart() would still see that entry as on.
+            if (!applyAutoStart(storedAutoStart())) {
                 log("恢复默认设置后开机自启条目移除失败：系统条目可能还在")
             }
         }
@@ -570,32 +651,225 @@ object SettingsStore {
         }.getOrElse { -1 to "" }
 
     /**
-     * Linux autostart is an XDG desktop entry in ~/.config/autostart,
-     * honoured by GNOME, KDE and the other major desktops. For the
-     * AppImage build the entry must point at the AppImage file
-     * itself — the launcher path inside a mounted AppImage is
-     * temporary — which the AppImage runtime exposes as $APPIMAGE.
+     * The XDG autostart entry file: $XDG_CONFIG_HOME/autostart
+     * when that variable holds an absolute path (a relative value
+     * is invalid per the XDG base directory spec and ignored),
+     * otherwise ~/.config/autostart.
+     */
+    private fun linuxAutoStartEntryFile(): File {
+        val xdgConfigHome = System.getenv("XDG_CONFIG_HOME")
+            ?.takeIf { it.isNotBlank() }
+            ?.let { File(it) }
+            ?.takeIf { it.isAbsolute }
+        val configHome = xdgConfigHome
+            ?: File(System.getProperty("user.home"), ".config")
+        return File(File(configHome, "autostart"), "tuxundl.desktop")
+    }
+
+    /** What the Linux autostart entry on disk actually says. */
+    private enum class LinuxAutoStartState {
+        /** No entry file. */
+        MISSING,
+
+        /** Entry present, not disabled, Exec target executable. */
+        ENABLED,
+
+        /**
+         * Entry present but switched off by the user in their
+         * desktop settings: Hidden=true or
+         * X-GNOME-Autostart-enabled=false.
+         */
+        DISABLED,
+
+        /**
+         * Entry present and not disabled, but unusable: no Exec,
+         * a non-Application type, or an Exec target that is
+         * missing or not executable.
+         */
+        BROKEN,
+    }
+
+    /**
+     * Parse the [Desktop Entry] group of the autostart file into
+     * key/value pairs. Null when the file is missing or unreadable.
+     */
+    private fun readLinuxAutoStartEntry(): Map<String, String>? {
+        val entry = linuxAutoStartEntryFile()
+        if (!entry.isFile) return null
+        return runCatching {
+            val values = mutableMapOf<String, String>()
+            var inDesktopEntry = false
+            for (rawLine in entry.readLines()) {
+                val line = rawLine.trim()
+                if (line.startsWith("[")) {
+                    if (inDesktopEntry) break
+                    inDesktopEntry = line == "[Desktop Entry]"
+                    continue
+                }
+                if (!inDesktopEntry) continue
+                val eq = line.indexOf('=')
+                if (eq <= 0) continue
+                values[line.substring(0, eq).trim()] =
+                    line.substring(eq + 1).trim()
+            }
+            values
+        }.getOrNull()
+    }
+
+    private fun linuxAutoStartState(): LinuxAutoStartState {
+        val entry = linuxAutoStartEntryFile()
+        if (!entry.exists()) return LinuxAutoStartState.MISSING
+        val values = readLinuxAutoStartEntry()
+            ?: return LinuxAutoStartState.BROKEN
+        if (values["Hidden"].equals("true", ignoreCase = true) ||
+            values["X-GNOME-Autostart-enabled"]
+                .equals("false", ignoreCase = true)
+        ) {
+            return LinuxAutoStartState.DISABLED
+        }
+        if (values["Type"] != null && values["Type"] != "Application") {
+            return LinuxAutoStartState.BROKEN
+        }
+        val target = values["Exec"]
+            ?.let { desktopExecTokens(it).firstOrNull() }
+            ?: return LinuxAutoStartState.BROKEN
+        val targetFile = File(target)
+        return if (targetFile.isFile && targetFile.canExecute()) {
+            LinuxAutoStartState.ENABLED
+        } else {
+            LinuxAutoStartState.BROKEN
+        }
+    }
+
+    /**
+     * Quote one Exec argument per the Desktop Entry spec: wrap it
+     * in double quotes, backslash-escape the reserved characters
+     * " ` $ \ inside the quotes, and double every literal % (a
+     * single % would be read as a field code like %f). A path
+     * with spaces, quotes or a % in it then survives the round
+     * trip through the desktop's parser.
+     */
+    private fun desktopExecArg(value: String): String {
+        val escaped = value
+            .replace("%", "%%")
+            .replace("\\", "\\\\")
+            .replace("\"", "\\\"")
+            .replace("`", "\\`")
+            .replace("$", "\\$")
+        return "\"" + escaped + "\""
+    }
+
+    /**
+     * Split an Exec value back into arguments, undoing
+     * [desktopExecArg]: double-quoted arguments with backslash
+     * escapes, unquoted arguments ended by whitespace, and %%
+     * read as a literal % either way. Used to verify the entry
+     * this app wrote and to judge entries already on disk.
+     */
+    private fun desktopExecTokens(exec: String): List<String> {
+        val tokens = mutableListOf<String>()
+        var i = 0
+        while (i < exec.length) {
+            while (i < exec.length && exec[i].isWhitespace()) i++
+            if (i >= exec.length) break
+            val token = StringBuilder()
+            if (exec[i] == '"') {
+                i++
+                while (i < exec.length && exec[i] != '"') {
+                    when {
+                        exec[i] == '\\' && i + 1 < exec.length &&
+                            exec[i + 1] in "\"`$\\" -> {
+                            token.append(exec[i + 1])
+                            i += 2
+                        }
+                        exec[i] == '%' && i + 1 < exec.length &&
+                            exec[i + 1] == '%' -> {
+                            token.append('%')
+                            i += 2
+                        }
+                        else -> {
+                            token.append(exec[i])
+                            i++
+                        }
+                    }
+                }
+                if (i < exec.length) i++ // closing quote
+            } else {
+                while (i < exec.length && !exec[i].isWhitespace()) {
+                    when {
+                        exec[i] == '\\' && i + 1 < exec.length -> {
+                            token.append(exec[i + 1])
+                            i += 2
+                        }
+                        exec[i] == '%' && i + 1 < exec.length &&
+                            exec[i + 1] == '%' -> {
+                            token.append('%')
+                            i += 2
+                        }
+                        else -> {
+                            token.append(exec[i])
+                            i++
+                        }
+                    }
+                }
+            }
+            tokens += token.toString()
+        }
+        return tokens
+    }
+
+    /**
+     * Linux autostart is an XDG desktop entry in the autostart
+     * folder (see [linuxAutoStartEntryFile]), honoured by GNOME,
+     * KDE and the other major desktops. For the AppImage build
+     * the entry must point at the AppImage file itself — the
+     * launcher path inside a mounted AppImage is temporary —
+     * which the AppImage runtime exposes as $APPIMAGE. An
+     * explicit enable overwrites even a user-disabled entry:
+     * flipping the switch on in this app is the user changing
+     * their mind. Only the launch-time refresh respects the
+     * disabled markers (see [refreshAutoStartLinux]).
      */
     private fun applyAutoStartLinux(value: Boolean): Boolean {
-        val dir = File(System.getProperty("user.home"), ".config/autostart")
-        val entry = File(dir, "tuxundl.desktop")
+        val entry = linuxAutoStartEntryFile()
         return runCatching {
             if (value) {
                 val exe = System.getenv("APPIMAGE")?.takeIf { it.isNotBlank() }
                     ?: ProcessHandle.current().info().command().orElse("")
-                if (exe.isBlank()) return@runCatching false
-                dir.mkdirs()
+                // A newline in the path cannot be represented in a
+                // desktop entry; a non-executable target would
+                // write an entry that silently never launches.
+                // Fail honestly instead of writing either.
+                if (exe.isBlank() || exe.any { it == '\n' || it == '\r' } ||
+                    !File(exe).let { it.isFile && it.canExecute() }
+                ) {
+                    return@runCatching false
+                }
+                entry.parentFile?.mkdirs()
                 // #24: --minimized = start in the tray only.
                 entry.writeText(
                     "[Desktop Entry]\n" +
                         "Type=Application\n" +
                         "Name=TuxunDL\n" +
-                        "Exec=\"$exe\" --minimized\n" +
+                        "Exec=" + desktopExecArg(exe) + " --minimized\n" +
+                        "Icon=tuxundl\n" +
+                        "Terminal=false\n" +
+                        "Categories=Network;\n" +
                         "X-GNOME-Autostart-enabled=true\n",
                 )
-                // #66: read back — the entry must exist and carry
-                // the tray flag.
-                entry.exists() && entry.readText().contains("--minimized")
+                // #66: read back and verify — the entry must parse,
+                // its Exec target must be the executable just
+                // written (and still executable), and the tray
+                // flag must be there.
+                val values = readLinuxAutoStartEntry()
+                    ?: return@runCatching false
+                val tokens = values["Exec"]
+                    ?.let { desktopExecTokens(it) }
+                    ?: return@runCatching false
+                tokens.firstOrNull() == exe &&
+                    "--minimized" in tokens &&
+                    File(exe).canExecute() &&
+                    !values["Hidden"].equals("true", ignoreCase = true)
             } else {
                 entry.delete()
                 !entry.exists()
