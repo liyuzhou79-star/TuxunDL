@@ -10,6 +10,7 @@ import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
+import java.security.SecureRandom
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.Semaphore
@@ -231,6 +232,33 @@ object CoreBridge {
     private var activeControllerPort: Int = 9090
 
     /**
+     * #107: this start's random controller secret, recorded at
+     * launch time next to [activeControllerPort] for the same
+     * reason: the probes must authenticate as the core that is
+     * actually running, and a start that fails its pre-flight
+     * checks must not rotate the secret away from a retained core.
+     * Memory only — never written to settings, never logged, never
+     * put in an error message. (It necessarily appears in the
+     * generated config.yaml the core itself reads; that file is
+     * the core's own input, rewritten on every start.) Empty
+     * before the first start, when no core of ours exists; a
+     * leftover core from an earlier session then answers the
+     * probe with 401, which the orphan check reads as "occupied
+     * by a core that is not ours", never as a free port.
+     */
+    @Volatile
+    private var activeControllerSecret: String = ""
+
+    /** A fresh controller secret: 32 random bytes as hex (#107). */
+    private fun newControllerSecret(): String {
+        val bytes = ByteArray(32)
+        SecureRandom().nextBytes(bytes)
+        return bytes.joinToString("") {
+            "%02x".format(it.toInt() and 0xFF)
+        }
+    }
+
+    /**
      * Log rotation threshold: 5 MB. When app.log grows past this,
      * it is renamed to app.log.1 (only one old file is kept) and a
      * fresh app.log is started; core.log gets the same treatment at
@@ -450,11 +478,18 @@ object CoreBridge {
         // thrown up through the power button.
         workDir.mkdirs()
         val configFile = File(workDir, "config.yaml")
+        // #107: a fresh secret for every start, so a core left
+        // over from an earlier session (or any other local
+        // process) cannot be driven with, or impersonate, this
+        // session's credentials. Held in this local until launch,
+        // when it is recorded in activeControllerSecret.
+        val controllerSecret = newControllerSecret()
         val configWritten = runCatching {
             val text = ConfigFactory.build(
                 profileYaml, mixedPort, controllerPort, tunMode,
                 SettingsStore.logLevel(),
                 SettingsStore.coreMode(),
+                controllerSecret,
             )
             writeTextAtomic(configFile, text)
         }.getOrElse {
@@ -517,6 +552,7 @@ object CoreBridge {
         // only now keeps a start that failed its pre-flight checks
         // from repointing the probes away from a retained core.
         activeControllerPort = controllerPort
+        activeControllerSecret = controllerSecret
         val started = runCatching {
             ProcessBuilder(command)
                 .directory(workDir)
@@ -530,7 +566,10 @@ object CoreBridge {
         }
         process = started
 
-        val client = MihomoApi("http://127.0.0.1:$controllerPort")
+        val client = MihomoApi(
+            "http://127.0.0.1:$controllerPort",
+            controllerSecret,
+        )
         if (!client.waitReady()) {
             // #28/#29: kill with the same timed escalation as stop(),
             // and only drop the reference once death is confirmed.
@@ -837,7 +876,11 @@ object CoreBridge {
     fun isAlive(): Boolean {
         val proc = process ?: return false
         if (!proc.isAlive) return false
-        return probeVersionSync(activeControllerPort) != null
+        // #107: only a 200 to our own secret counts. A 401 means
+        // whatever answers on the port is not the core we started
+        // (its secret is not ours), so it must not read as alive.
+        return probeControllerSync(activeControllerPort) ==
+            ControllerAnswer.OURS
     }
 
     /**
@@ -853,7 +896,14 @@ object CoreBridge {
         val portBusy = !isPortFree(SettingsStore.mixedPort()) ||
             !isPortFree(activeControllerPort)
         if (!portBusy) return false
-        return probeVersionSync(activeControllerPort) != null
+        // #107: a leftover core from an earlier session holds a
+        // secret this session never knew, so it answers 401
+        // instead of the old unauthenticated 200. That is still
+        // "a core is sitting on the port" and must take the same
+        // orphan-confirmation path — never read as a free port
+        // just because we cannot authenticate to it.
+        return probeControllerSync(activeControllerPort) !=
+            ControllerAnswer.NONE
     }
 
     /**
@@ -960,12 +1010,32 @@ object CoreBridge {
         }
     }.getOrNull()
 
+    /** What answered on the controller port (#107). */
+    private enum class ControllerAnswer {
+        /** 200 with a mihomo /version body, to our own secret. */
+        OURS,
+
+        /**
+         * 401: something is listening and demands a secret that
+         * is not ours — a leftover core from an earlier session
+         * (its secret rotated away) or another guarded service.
+         * Occupied, but not ours.
+         */
+        UNAUTHORIZED,
+
+        /** No answer, or an answer that is not a core's. */
+        NONE,
+    }
+
     /**
-     * 同步探活控制器 /version：200 且 body 里有 "version" 字段才算通。
-     * 只做形状检查——占着端口的若是别的程序，不会回 mihomo 的
-     * /version 格式。连接／读取各 1 秒超时，失败返回 null。
+     * 同步探活控制器 /version，带当前 secret（#107）。200 且 body 里
+     * 有 "version" 字段是 OURS；401 是 UNAUTHORIZED（端口上有东西、
+     * 但不是我们的核心）；其余（连不上、别的程序回的别的格式）是
+     * NONE。连接／读取各 1 秒超时。secret 只进请求头，绝不进日志。
      */
-    private fun probeVersionSync(controllerPort: Int): String? = runCatching {
+    private fun probeControllerSync(
+        controllerPort: Int,
+    ): ControllerAnswer = runCatching {
         val connection =
             java.net.URL("http://127.0.0.1:$controllerPort/version")
                 .openConnection() as java.net.HttpURLConnection
@@ -973,13 +1043,30 @@ object CoreBridge {
             connection.connectTimeout = 1000
             connection.readTimeout = 1000
             connection.requestMethod = "GET"
-            if (connection.responseCode != 200) return@runCatching null
-            val body = connection.inputStream.bufferedReader().use { it.readText() }
-            if (body.contains("\"version\"")) body else null
+            val secret = activeControllerSecret
+            if (secret.isNotEmpty()) {
+                connection.setRequestProperty(
+                    "Authorization",
+                    "Bearer $secret",
+                )
+            }
+            when (connection.responseCode) {
+                200 -> {
+                    val body = connection.inputStream.bufferedReader()
+                        .use { it.readText() }
+                    if (body.contains("\"version\"")) {
+                        ControllerAnswer.OURS
+                    } else {
+                        ControllerAnswer.NONE
+                    }
+                }
+                401 -> ControllerAnswer.UNAUTHORIZED
+                else -> ControllerAnswer.NONE
+            }
         } finally {
             connection.disconnect()
         }
-    }.getOrNull()
+    }.getOrDefault(ControllerAnswer.NONE)
 
     /**
      * Escape [text] for use inside a pkill -f pattern: pkill takes
@@ -1012,6 +1099,10 @@ object CoreBridge {
     private fun killPkexecCore(): Boolean {
         val pattern = pkexecKillPattern ?: return true
         val controllerPort = activeControllerPort
+        // A bare TCP connect, no HTTP and no secret (#107): any
+        // listener at all — including our own core answering 401
+        // to a stale secret — counts as "still answering", which
+        // is the safe direction for a kill confirmation.
         fun controllerAnswers(): Boolean = runCatching {
             java.net.Socket().use { socket ->
                 socket.connect(

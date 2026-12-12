@@ -42,7 +42,15 @@ import java.time.Duration
  * answer" (lastError != null). The fields are best-effort
  * diagnostics: concurrent calls race, last writer wins.
  */
-class MihomoApi(private val base: String = "http://127.0.0.1:9090") {
+class MihomoApi(
+    private val base: String = "http://127.0.0.1:9090",
+    // #107: per-start random controller secret (see CoreBridge).
+    // Sent as a Bearer token on every request; empty means the
+    // core was started without one and no header is sent. The
+    // value must never reach a log line or an error message —
+    // every message below names only the path and the status.
+    private val secret: String = "",
+) {
 
     /** Why the most recent request failed; null after a success. */
     enum class ErrorKind {
@@ -104,9 +112,16 @@ class MihomoApi(private val base: String = "http://127.0.0.1:9090") {
         lastError = null
     }
 
-    private fun request(path: String, timeoutMs: Long): HttpRequest.Builder =
-        HttpRequest.newBuilder(URI.create(base + path))
+    private fun request(path: String, timeoutMs: Long): HttpRequest.Builder {
+        val builder = HttpRequest.newBuilder(URI.create(base + path))
             .timeout(Duration.ofMillis(timeoutMs))
+        // #107: every request goes through here (GET, PUT, DELETE),
+        // so this is the one place the Authorization header is set.
+        if (secret.isNotEmpty()) {
+            builder.header("Authorization", "Bearer $secret")
+        }
+        return builder
+    }
 
     /**
      * GET [path], returning the body on HTTP 200 and null otherwise.
@@ -280,16 +295,18 @@ class MihomoApi(private val base: String = "http://127.0.0.1:9090") {
             }
         } ?: emptyList()
 
-    /** The node traffic currently exits through, for the home page. */
-    suspend fun currentNode(): String? {
-        val all = proxies()
-        all["GLOBAL"]?.get("now").asString()
+    /**
+     * The node traffic currently exits through, for the home page.
+     *
+     * #80: only the GLOBAL group's selection answers this. Without
+     * a GLOBAL group there is no honest answer, so return null and
+     * let the page show its empty state — the old fallback reported
+     * the first Selector group it found, which could be a group
+     * traffic never passes through.
+     */
+    suspend fun currentNode(): String? =
+        proxies()["GLOBAL"]?.get("now").asString()
             ?.takeIf { it.isNotBlank() }
-            ?.let { return it }
-        return all.values.firstOrNull {
-            it["type"].asString() == "Selector"
-        }?.get("now").asString()
-    }
 
     /** Switch the selected node of a proxy group. Never retried. */
     suspend fun selectProxy(group: String, name: String): Boolean =
@@ -348,37 +365,48 @@ class MihomoApi(private val base: String = "http://127.0.0.1:9090") {
         timeoutMs: Int = 5000,
     ): Map<String, Long?> {
         val encoded = URLEncoder.encode(group, "UTF-8").replace("+", "%20")
-        val url = URLEncoder.encode("http://www.gstatic.com/generate_204", "UTF-8")
         val httpTimeoutMs = groupDelayHttpTimeoutMs(timeoutMs)
-        val body = get(
-            "/group/$encoded/delay?timeout=$timeoutMs&url=$url",
-            timeoutMs = httpTimeoutMs,
-            retries = 0,
-        )
-        if (body == null) {
-            if (lastErrorKind == ErrorKind.TIMEOUT) {
-                System.err.println(
-                    "MihomoApi: group delay test for '$group' timed out " +
-                        "at the HTTP layer after ${httpTimeoutMs}ms " +
-                        "(per-node timeout ${timeoutMs}ms); this is not " +
-                        "the core reporting every node dead",
+        // #111: nothing measured at all (empty map, or every
+        // value null) is the only outcome worth a whole-group
+        // re-test against a fallback target; a partial result is
+        // already comparable within the group, and re-testing
+        // could only shuffle it.
+        val result = withDelayFallback<Map<String, Long?>>(
+            isFailure = { map -> map.values.all { it == null } },
+        ) { target ->
+            val url = URLEncoder.encode(target, "UTF-8")
+            val body = get(
+                "/group/$encoded/delay?timeout=$timeoutMs&url=$url",
+                timeoutMs = httpTimeoutMs,
+                retries = 0,
+            ) ?: return@withDelayFallback emptyMap()
+            runCatching {
+                val obj = json.parseToJsonElement(body).asObject()
+                    ?: error("group delay body is not an object")
+                // A non-numeric value reads as a failed test for
+                // that node instead of failing the whole group
+                // (#52); a node the core could not measure is
+                // simply absent from the map.
+                obj.mapValues { it.value.asLong() }
+            }.getOrElse {
+                recordError(
+                    ErrorKind.PARSE,
+                    "GET /group/$group/delay body did not parse",
                 )
+                emptyMap()
             }
-            return emptyMap()
         }
-        return runCatching {
-            val obj = json.parseToJsonElement(body).asObject()
-                ?: error("group delay body is not an object")
-            // A non-numeric value reads as a failed test for that
-            // node instead of failing the whole group (#52).
-            obj.mapValues { it.value.asLong() }
-        }.getOrElse {
-            recordError(
-                ErrorKind.PARSE,
-                "GET /group/$group/delay body did not parse",
+        if (result.values.all { it == null } &&
+            lastErrorKind == ErrorKind.TIMEOUT
+        ) {
+            System.err.println(
+                "MihomoApi: group delay test for '$group' timed out " +
+                    "at the HTTP layer after ${httpTimeoutMs}ms " +
+                    "(per-node timeout ${timeoutMs}ms); this is not " +
+                    "the core reporting every node dead",
             )
-            emptyMap()
         }
+        return result
     }
 
     /**
@@ -389,25 +417,58 @@ class MihomoApi(private val base: String = "http://127.0.0.1:9090") {
      */
     suspend fun delay(name: String, timeoutMs: Int = 5000): Long? {
         val encoded = URLEncoder.encode(name, "UTF-8").replace("+", "%20")
-        val url = URLEncoder.encode("http://www.gstatic.com/generate_204", "UTF-8")
         val httpTimeoutMs = (timeoutMs.toLong() + 5_000L)
             .coerceIn(DEFAULT_TIMEOUT_MS, 60_000L)
-        return get(
-            "/proxies/$encoded/delay?timeout=$timeoutMs&url=$url",
-            timeoutMs = httpTimeoutMs,
-            retries = 0,
-        )?.let { body ->
-            runCatching {
-                json.parseToJsonElement(body).asObject()
-                    ?.get("delay").asLong()
-            }.getOrElse {
-                recordError(
-                    ErrorKind.PARSE,
-                    "GET /proxies/$name/delay body did not parse",
-                )
-                null
+        return withDelayFallback<Long?>(isFailure = { it == null }) { target ->
+            val url = URLEncoder.encode(target, "UTF-8")
+            get(
+                "/proxies/$encoded/delay?timeout=$timeoutMs&url=$url",
+                timeoutMs = httpTimeoutMs,
+                retries = 0,
+            )?.let { body ->
+                runCatching {
+                    json.parseToJsonElement(body).asObject()
+                        ?.get("delay").asLong()
+                }.getOrElse {
+                    recordError(
+                        ErrorKind.PARSE,
+                        "GET /proxies/$name/delay body did not parse",
+                    )
+                    null
+                }
             }
         }
+    }
+
+    /**
+     * #111: run one delay test against [DELAY_TEST_URLS] in order
+     * until one target produces a result. The preferred target
+     * can be unreachable from a node's exit (Google hosts are
+     * blocked from some exits), which used to read as every node
+     * being dead; a fallback target on another provider separates
+     * "target unreachable" from "node dead". A whole group is
+     * re-tested against the same fallback, so the numbers stay
+     * comparable within the group.
+     *
+     * Only a failure the core itself answered (an HTTP error from
+     * the delay endpoint, or a group answer with nothing measured)
+     * moves on to the next target. A timeout, a refused
+     * connection or an unparseable body is the core's problem, not
+     * the target's, and retrying it against another target would
+     * only multiply the wait — those return at once.
+     */
+    private suspend fun <T> withDelayFallback(
+        isFailure: (T) -> Boolean,
+        attempt: suspend (target: String) -> T,
+    ): T {
+        var result = attempt(DELAY_TEST_URLS.first())
+        for (target in DELAY_TEST_URLS.drop(1)) {
+            if (!isFailure(result)) return result
+            val kind = lastErrorKind
+            if (kind != null && kind != ErrorKind.HTTP) return result
+            result = attempt(target)
+        }
+        return result
     }
 
     /** One live connection as the connections page shows it. */
@@ -557,8 +618,13 @@ class MihomoApi(private val base: String = "http://127.0.0.1:9090") {
         }
 
     /** Close one connection by id. */
-    suspend fun closeConnection(id: String): Boolean =
-        delete("/connections/$id")
+    suspend fun closeConnection(id: String): Boolean {
+        // #81: encode like every other path segment in this file;
+        // a raw id containing a space or slash would break the URL
+        // (or address a different connection).
+        val encoded = URLEncoder.encode(id, "UTF-8").replace("+", "%20")
+        return delete("/connections/$encoded")
+    }
 
     /** Close every open connection. */
     suspend fun closeAllConnections(): Boolean = delete("/connections")
@@ -593,6 +659,28 @@ class MihomoApi(private val base: String = "http://127.0.0.1:9090") {
 
         /** Backoff before retry 1 and 2 of a read (#40). */
         private val RETRY_BACKOFF_MS = listOf(150L, 400L)
+
+        /**
+         * Delay-test targets in preference order (#111). All three
+         * are generate_204 connectivity-check endpoints, so a
+         * successful test measures the same thing whichever target
+         * answered:
+         * - www.gstatic.com: the historical target, kept first so
+         *   numbers stay comparable with earlier versions;
+         * - connectivitycheck.gstatic.com: Google's dedicated
+         *   connectivity-check host, reachable from some exits
+         *   where the www host is not;
+         * - cp.cloudflare.com: Cloudflare's captive-portal check,
+         *   the non-Google fallback for exits where Google is
+         *   blocked outright. HTTPS, so the figure includes a TLS
+         *   handshake the HTTP targets skip — one more reason it
+         *   is last, not first.
+         */
+        private val DELAY_TEST_URLS = listOf(
+            "http://www.gstatic.com/generate_204",
+            "http://connectivitycheck.gstatic.com/generate_204",
+            "https://cp.cloudflare.com/generate_204",
+        )
 
         /**
          * HTTP timeout for a group delay test (#38): at least 30s,
