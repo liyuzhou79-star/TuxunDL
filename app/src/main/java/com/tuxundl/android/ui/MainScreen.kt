@@ -81,9 +81,6 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Switch
 import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberTimePickerState
@@ -127,7 +124,6 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -1676,18 +1672,18 @@ private fun DrawScope.drawWavyRing(
 
 /** Rule / Global / Direct switch, right under the power circle.
  *
- * #83: official Material 3 [SingleChoiceSegmentedButtonRow]. When
- * the config put the tunnel in Script mode a Script segment is
- * added (selected), so the current mode is always shown with a
- * selected state instead of matching no segment; picking Rule /
- * Global / Direct switches away as before. Tor builds get one
- * extra segment: onion routing. It is a page, not a tunnel mode —
- * selecting it opens the Tor page; while Tor mode is active it
- * stays selected, and picking any real mode exits Tor first
- * (MainActivity performs the exit before SetMode). Labels may wrap
- * to two lines instead of truncating on narrow screens.
+ * Sliding-pill capsule row (restored in 1.7.34 on user request;
+ * 1.7.29 #83 had swapped it for the official SegmentedButton).
+ * When the config put the tunnel in Script mode a Script segment
+ * is added (selected), so the current mode is always shown with
+ * a selected state instead of matching no segment (#83 fix,
+ * kept); picking Rule / Global / Direct switches away and the
+ * Script segment disappears. Tor builds get one extra segment:
+ * onion routing. It is a page, not a tunnel mode — selecting it
+ * opens the Tor page; while Tor mode is active it stays
+ * selected, and picking any real mode exits Tor first
+ * (MainActivity performs the exit before SetMode).
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ModeSelector(
     state: MainUiState,
@@ -1715,40 +1711,24 @@ private fun ModeSelector(
     } else {
         emptyList()
     }
-    val selectedIndex = if (state.torActive) {
-        labels.lastIndex
-    } else {
-        modes.indexOf(state.mode)
-    }
 
-    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-        labels.forEachIndexed { index, label ->
-            SegmentedButton(
-                selected = index == selectedIndex,
-                onClick = {
-                    if (state.torAvailable && index == labels.lastIndex) {
-                        onRequest(MainDesign.Request.OpenTor)
-                    } else {
-                        onRequest(MainDesign.Request.SetMode(modes[index]))
-                    }
-                },
-                shape = SegmentedButtonDefaults.itemShape(
-                    index = index,
-                    count = labels.size,
-                ),
-                modifier = Modifier.weight(1f),
-                label = {
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelMedium,
-                        textAlign = TextAlign.Center,
-                        maxLines = 2,
-                        softWrap = true,
-                    )
-                },
-            )
-        }
-    }
+    // Sliding-pill segmented row: the selected background glides.
+    TuxunSegmentedRow(
+        options = labels,
+        selectedIndex = if (state.torActive) {
+            labels.lastIndex
+        } else {
+            modes.indexOf(state.mode)
+        },
+        onSelect = { index ->
+            if (state.torAvailable && index == labels.lastIndex) {
+                onRequest(MainDesign.Request.OpenTor)
+            } else {
+                onRequest(MainDesign.Request.SetMode(modes[index]))
+            }
+        },
+        modifier = Modifier.fillMaxWidth(),
+    )
 }
 
 /** Which time field the schedule panel's shared time picker edits. */
