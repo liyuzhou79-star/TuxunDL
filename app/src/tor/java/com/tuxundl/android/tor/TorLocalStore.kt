@@ -3,8 +3,19 @@ package com.tuxundl.android.tor
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.Build
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
 import android.util.Log
+import androidx.annotation.RequiresApi
 import com.tuxundl.android.R
+import java.io.File
+import java.nio.charset.StandardCharsets
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 import org.json.JSONArray
 
 /**
@@ -44,35 +55,66 @@ enum class TorRegion(val labelRes: Int, val severeNetwork: Boolean) {
  *
  * Bridge lines are sensitive (a published bridge gets blocked
  * fast, and the line itself proves which bridge was used), so
- * since 1.7.28 (#59) they live in EncryptedSharedPreferences —
- * the same MasterKey AES256_GCM setup AgeKeyStore uses — and a
- * plaintext copy left by older versions is migrated over and
- * then deleted. The region choice is not sensitive and stays in
- * the plain preferences.
+ * they are stored encrypted. Since 1.7.42 (security-crypto
+ * migration step 2, same construction as AgeKeyStore step 1)
+ * new writes go to a plain SharedPreferences file
+ * ([NEW_PREFS]) whose single value is [PREFIX] +
+ * Base64(iv || AES-256-GCM output) under a Keystore key
+ * ([KEY_ALIAS]). The pre-1.7.42 EncryptedSharedPreferences file
+ * ([ENCRYPTED_PREFS]) and any pre-1.7.28 plaintext copy are
+ * read-only legacy: [loadBridges] falls back to them when the
+ * new store has no entry and drains them over — copied, read
+ * back and verified before the legacy copy is removed, so a
+ * failed migration loses nothing and retries next open. A
+ * fresh install never touches the deprecated library: no
+ * legacy file, no open. The region choice is not sensitive
+ * and stays in the plain preferences.
  *
  * Boundaries, stated plainly:
- * - API 21/22: EncryptedSharedPreferences needs API 23+, so
- *   bridges fall back to the plain preferences there (the old
- *   behaviour), exactly like AgeKeyStore's boundary.
- * - If the Keystore is unavailable on a supported device, reads
- *   fall back to any plaintext copy still present and writes go
- *   to the plain preferences rather than crashing the page or
- *   silently dropping the user's bridges; the next successful
- *   encrypted open migrates and deletes that copy again.
+ * - API 21/22: Keystore AES needs API 23+, so bridges fall
+ *   back to the plain preferences there (the old behaviour),
+ *   exactly like AgeKeyStore's boundary.
+ * - If the Keystore is unavailable on a supported device,
+ *   reads fall back to any legacy/plaintext copy still
+ *   present and writes go to the plain preferences rather
+ *   than crashing the page or silently dropping the user's
+ *   bridges; the next successful encrypted open migrates and
+ *   deletes that copy again. (Pre-existing TorLocalStore
+ *   boundary, unchanged by the migration.)
  */
 object TorLocalStore {
 
     private const val PREFS = "tor_local_store"
     private const val ENCRYPTED_PREFS = "tor_bridges_encrypted"
+    private const val NEW_PREFS = "tor_bridges_v2"
     private const val KEY_REGION = "region"
     private const val KEY_BRIDGES = "bridges"
     private const val MAX_BRIDGES = 50
 
-    @Volatile
-    private var encryptedPrefs: SharedPreferences? = null
+    /** Marks a stored value as ciphertext; same form as AgeKeyStore. */
+    private const val PREFIX = "enc:v1:"
+    private const val KEY_ALIAS = "tuxundl_tor_bridges"
+    private const val TRANSFORMATION = "AES/GCM/NoPadding"
+    private const val GCM_TAG_BITS = 128
+    private const val IV_BYTES = 12
+
+    /** Serialises bridge access within the process. */
+    private val lock = Any()
 
     @Volatile
-    private var encryptedUnavailable = false
+    private var legacyPrefs: SharedPreferences? = null
+
+    @Volatile
+    private var legacyUnavailable = false
+
+    /**
+     * True once this process knows the legacy file holds no
+     * bridges (never existed, or fully drained): reads then
+     * skip the deprecated library entirely. Safe because
+     * nothing in this version writes the legacy file any more.
+     */
+    @Volatile
+    private var legacyDrained = false
 
     fun loadRegion(context: Context): TorRegion? {
         val name = prefs(context).getString(KEY_REGION, null) ?: return null
@@ -84,12 +126,59 @@ object TorLocalStore {
     }
 
     fun loadBridges(context: Context): List<String> {
-        val encrypted = encryptedPrefs(context)
-        if (encrypted != null) {
-            migratePlaintextBridges(context, encrypted)
-            return parseBridges(encrypted.getString(KEY_BRIDGES, null))
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+            return parseBridges(prefs(context).getString(KEY_BRIDGES, null))
         }
-        return parseBridges(prefs(context).getString(KEY_BRIDGES, null))
+        return synchronized(lock) { loadBridgesLocked(context) }
+    }
+
+    private fun loadBridgesLocked(context: Context): List<String> {
+        val stored = newPrefs(context).getString(KEY_BRIDGES, null)
+        if (stored != null) {
+            try {
+                return parseBridges(decrypt(stored))
+            } catch (e: Exception) {
+                // New copy unreadable right now: serve any legacy
+                // or plaintext copy still present rather than
+                // reporting the bridges gone. The ciphertext is
+                // left untouched for a later healthy launch.
+                Log.w("TorLocalStore", "bridge decrypt failed: ${e.message}")
+            }
+        }
+
+        val legacy = legacyPrefs(context)
+        if (legacy != null) {
+            val raw = try {
+                legacy.getString(KEY_BRIDGES, null)
+            } catch (e: Exception) {
+                Log.w("TorLocalStore", "legacy bridge read failed: ${e.message}")
+                null
+            }
+            if (raw != null) {
+                if (stored == null) {
+                    // Dual-read drain: move over, verified, then
+                    // the legacy copy goes. Failure keeps it.
+                    if (writeNewLocked(context, raw)) {
+                        if (legacy.edit().remove(KEY_BRIDGES).commit()) {
+                            legacyDrained = true
+                        }
+                        prefs(context).edit().remove(KEY_BRIDGES).commit()
+                    }
+                }
+                return parseBridges(raw)
+            }
+            legacyDrained = true
+        }
+
+        val plainRaw = prefs(context).getString(KEY_BRIDGES, null)
+        if (plainRaw != null && stored == null) {
+            // Pre-1.7.28 plaintext: drain into the new store,
+            // delete the plaintext only after verified copy.
+            if (writeNewLocked(context, plainRaw)) {
+                prefs(context).edit().remove(KEY_BRIDGES).commit()
+            }
+        }
+        return parseBridges(plainRaw)
     }
 
     private fun parseBridges(raw: String?): List<String> {
@@ -101,34 +190,6 @@ object TorLocalStore {
         } catch (_: Exception) {
             emptyList()
         }
-    }
-
-    /**
-     * One-time move of pre-1.7.28 plaintext bridges into the
-     * encrypted store. The plaintext key is removed only after
-     * the encrypted write commits and reads back identical, so a
-     * failed migration loses nothing and retries next open.
-     */
-    private fun migratePlaintextBridges(
-        context: Context,
-        encrypted: SharedPreferences
-    ) {
-        val plain = prefs(context)
-        val raw = plain.getString(KEY_BRIDGES, null) ?: return
-        val existing = encrypted.getString(KEY_BRIDGES, null)
-        if (existing == null) {
-            if (!encrypted.edit().putString(KEY_BRIDGES, raw).commit()) {
-                Log.w("TorLocalStore", "bridge migration write failed")
-                return
-            }
-            if (encrypted.getString(KEY_BRIDGES, null) != raw) {
-                Log.w("TorLocalStore", "bridge migration readback mismatch")
-                return
-            }
-        }
-        // Encrypted copy is in place (just migrated, or already
-        // there from an earlier run): the plaintext must go.
-        plain.edit().remove(KEY_BRIDGES).commit()
     }
 
     /** Remember every bridge line in [text]; returns the new list. */
@@ -150,40 +211,163 @@ object TorLocalStore {
         val array = JSONArray()
         bridges.forEach { array.put(it) }
         val raw = array.toString()
-        val encrypted = encryptedPrefs(context)
-        if (encrypted != null) {
-            if (encrypted.edit().putString(KEY_BRIDGES, raw).commit()) {
-                // Make sure no plaintext copy survives the write.
-                prefs(context).edit().remove(KEY_BRIDGES).apply()
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+            prefs(context).edit().putString(KEY_BRIDGES, raw).apply()
+            return
+        }
+        synchronized(lock) {
+            if (writeNewLocked(context, raw)) {
+                // No plaintext or legacy copy may survive the
+                // write, or a later fallback read could serve
+                // stale bridges (or resurrect deleted ones).
+                prefs(context).edit().remove(KEY_BRIDGES).commit()
+                legacyPrefs(context)?.edit()?.remove(KEY_BRIDGES)?.commit()
                 return
             }
             Log.w("TorLocalStore", "encrypted bridge write failed, using plain")
+            // Plain fallback (pre-existing boundary): the plain
+            // copy is now the newest, so the stale new-store
+            // entry must go or reads would prefer it.
+            if (prefs(context).edit().putString(KEY_BRIDGES, raw).commit()) {
+                newPrefs(context).edit().remove(KEY_BRIDGES).commit()
+                legacyPrefs(context)?.edit()?.remove(KEY_BRIDGES)?.commit()
+            }
         }
-        prefs(context).edit().putString(KEY_BRIDGES, raw).apply()
+    }
+
+    /**
+     * Encrypts [raw] into the new store and verifies the read
+     * back decrypts identical. False leaves prior state as the
+     * caller found it (a bad copy is rolled back).
+     */
+    private fun writeNewLocked(context: Context, raw: String): Boolean {
+        return try {
+            val prefs = newPrefs(context)
+            if (!prefs.edit().putString(KEY_BRIDGES, encrypt(raw)).commit()) {
+                Log.w("TorLocalStore", "bridge write failed")
+                return false
+            }
+            val readBack = prefs.getString(KEY_BRIDGES, null)
+            if (readBack == null || decrypt(readBack) != raw) {
+                prefs.edit().remove(KEY_BRIDGES).commit()
+                Log.w("TorLocalStore", "bridge write readback mismatch")
+                return false
+            }
+            true
+        } catch (e: Exception) {
+            Log.w("TorLocalStore", "bridge encrypt failed: ${e.message}")
+            false
+        }
     }
 
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
+    private fun newPrefs(context: Context) =
+        context.applicationContext.getSharedPreferences(NEW_PREFS, Context.MODE_PRIVATE)
+
+    @RequiresApi(Build.VERSION_CODES.M)
+    private fun encrypt(plain: String): String {
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, key())
+        val iv = cipher.iv
+        val body = cipher.doFinal(plain.toByteArray(StandardCharsets.UTF_8))
+        return PREFIX + Base64.encodeToString(iv + body, Base64.NO_WRAP)
+    }
+
+    @RequiresApi(Build.VERSION_CODES.M)
+    private fun decrypt(stored: String): String {
+        require(stored.startsWith(PREFIX)) { "not ciphertext" }
+        val raw = Base64.decode(stored.removePrefix(PREFIX), Base64.NO_WRAP)
+        require(raw.size > IV_BYTES) { "ciphertext too short" }
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(
+            Cipher.DECRYPT_MODE,
+            key(),
+            GCMParameterSpec(GCM_TAG_BITS, raw, 0, IV_BYTES),
+        )
+        return String(
+            cipher.doFinal(raw, IV_BYTES, raw.size - IV_BYTES),
+            StandardCharsets.UTF_8,
+        )
+    }
+
+    @Volatile
+    private var cachedKey: SecretKey? = null
+
     /**
-     * Opens the encrypted bridge store, or null on API 21/22 /
-     * when the Keystore cannot be used right now. Never throws.
-     *
-     * Opened reflectively on purpose: androidx.security.crypto is
-     * declared by the :service module (AgeKeyStore), which puts
-     * it on this app's runtime classpath but not its compile
-     * classpath, and the app module does not declare it itself.
-     * The construction below is exactly AgeKeyStore's —
-     * MasterKey AES256_GCM, key scheme AES256_SIV, value scheme
-     * AES256_GCM. If the app module ever declares the dependency
-     * directly, replace this with the plain constructor calls.
+     * The Keystore key, generated on first use. An existing
+     * alias is never regenerated over: replacing the key would
+     * orphan every ciphertext already stored under it.
      */
-    private fun encryptedPrefs(context: Context): SharedPreferences? {
+    @RequiresApi(Build.VERSION_CODES.M)
+    private fun key(): SecretKey {
+        cachedKey?.let { return it }
+        return synchronized(this) {
+            cachedKey?.let { return@synchronized it }
+            val keyStore = KeyStore.getInstance("AndroidKeyStore").apply {
+                load(null)
+            }
+            val existing = keyStore.getKey(KEY_ALIAS, null) as? SecretKey
+            val key = existing ?: run {
+                val generator = KeyGenerator.getInstance(
+                    KeyProperties.KEY_ALGORITHM_AES,
+                    "AndroidKeyStore",
+                )
+                generator.init(
+                    KeyGenParameterSpec.Builder(
+                        KEY_ALIAS,
+                        KeyProperties.PURPOSE_ENCRYPT or
+                            KeyProperties.PURPOSE_DECRYPT,
+                    )
+                        .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                        .setEncryptionPaddings(
+                            KeyProperties.ENCRYPTION_PADDING_NONE
+                        )
+                        .setKeySize(256)
+                        .build()
+                )
+                generator.generateKey()
+                // Re-read the alias: if another process generated
+                // first, the stored entry is the one future
+                // launches will find, so encrypt under that.
+                keyStore.getKey(KEY_ALIAS, null) as? SecretKey
+                    ?: throw IllegalStateException("bridge key missing after generate")
+            }
+            cachedKey = key
+            key
+        }
+    }
+
+    /**
+     * Opens the pre-1.7.42 EncryptedSharedPreferences file for
+     * dual-read, or null when it never existed / already
+     * drained / cannot be opened right now. Never throws.
+     *
+     * Opened reflectively on purpose: androidx.security.crypto
+     * is declared by the :service module (AgeKeyStore legacy
+     * reader), which puts it on this app's runtime classpath
+     * but not its compile classpath. The construction is
+     * exactly the pre-1.7.42 one — MasterKey AES256_GCM, key
+     * scheme AES256_SIV, value scheme AES256_GCM. This reader
+     * and the dependency go away together in the step after
+     * this migration has shipped (see design card).
+     */
+    private fun legacyPrefs(context: Context): SharedPreferences? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return null
-        encryptedPrefs?.let { return it }
-        if (encryptedUnavailable) return null
+        if (legacyDrained) return null
+        legacyPrefs?.let { return it }
+        if (legacyUnavailable) return null
+        val appContext = context.applicationContext
+        val legacyFile = File(
+            File(appContext.filesDir.parentFile, "shared_prefs"),
+            "$ENCRYPTED_PREFS.xml",
+        )
+        if (!legacyFile.exists()) {
+            legacyDrained = true
+            return null
+        }
         return try {
-            val appContext = context.applicationContext
             val keySchemeClass =
                 Class.forName("androidx.security.crypto.MasterKey\$KeyScheme")
             val aes256Gcm = keySchemeClass.enumConstants
@@ -229,15 +413,16 @@ object TorLocalStore {
                 aes256Siv,
                 valueAes256Gcm
             ) as SharedPreferences
-            encryptedPrefs = created
+            legacyPrefs = created
             created
         } catch (e: Exception) {
             // Includes InvocationTargetException wrapping a broken
             // Keystore. Remember for this process so every bridge
             // read does not retry a failing Keystore; the plain
-            // fallback keeps the page working.
-            Log.w("TorLocalStore", "encrypted store unavailable: ${e.message}")
-            encryptedUnavailable = true
+            // fallback keeps the page working and the legacy
+            // copy stays for the next launch.
+            Log.w("TorLocalStore", "legacy store unavailable: ${e.message}")
+            legacyUnavailable = true
             null
         }
     }
