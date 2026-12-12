@@ -192,7 +192,7 @@ private fun stripCnDirectBlock(lines: MutableList<String>) {
     lines.subList(begin, last + 1).clear()
 }
 
-internal val RULE_ENTRY = Regex("^(\s*)-\s+(.*)$")
+internal val RULE_ENTRY = Regex("""^(\s*)-\s+(.*)$""")
 
 /**
  * Indentation of the first entry of the profile's own top-level
