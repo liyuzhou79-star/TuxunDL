@@ -289,9 +289,11 @@ subprojects {
         // pre-existing full-lint backlog. Widen checkOnly once the
         // backlog is triaged. Tor-page SDK guards are tracked
         // separately; encrypted storage already guards API 23+.
-        lint {
-            checkOnly += "NewApi"
-            abortOnError = true
+        // (lintOptions, not lint: this file configures the legacy
+        // BaseExtension, which has no lint block in AGP 8.8.)
+        lintOptions {
+            check("NewApi")
+            isAbortOnError = true
         }
 
         if (isApp) {
