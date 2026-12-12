@@ -684,6 +684,14 @@
     <string name="tor_bridge_more_invalid">и ещё %1$d строк с проблемами</string>
     <string name="tor_bridge_warning_suffix">%1$s (предупреждение)</string>
     <string name="tor_bridge_none_usable">Нет пригодной строки моста: свой мост пуст. Вставьте хотя бы одну полную строку моста (obfs4 / webtunnel / snowflake) и нажмите «Подключить».</string>
+    <string name="tor_bridge_cert_invalid">cert= повреждён (обрезан или с ошибкой)</string>
+    <string name="tor_bridge_url_host_invalid">хост в url= неверный</string>
+    <string name="tor_bridge_front_invalid">хост в front= неверный</string>
+    <string name="tor_bridge_duplicate_param">параметр %1$s= повторяется</string>
+    <string name="tor_log_snowflake_first_only">[мост] строк snowflake: %1$d; транспорт snowflake настраивает только первая строка, остальные работают с её настройками</string>
+    <string name="tor_log_reader_died">[Tor] чтение журнала прервалось (%1$s); считаем, что Tor завершился</string>
+    <string name="tor_builtin_bridges_old">Встроенные мосты от %1$s и могут уже быть заблокированы; свой мост в разделе «Свой мост» обычно работает лучше</string>
+    <string name="tor_retry_saved_webtunnel">Повторить с сохранённым мостом WebTunnel</string>
     <string name="tor_log_pt_connected">[PT] %1$s подключён</string>
     <string name="tor_log_pt_error">[PT] %1$s ошибка: %2$s</string>
     <string name="tor_log_pt_stopped">[PT] %1$s остановлен %2$s</string>

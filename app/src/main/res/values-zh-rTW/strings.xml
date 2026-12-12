@@ -685,6 +685,14 @@
     <string name="tor_bridge_more_invalid">等 %1$d 行也有問題</string>
     <string name="tor_bridge_warning_suffix">%1$s（警告）</string>
     <string name="tor_bridge_none_usable">沒有可用的網橋行：自訂網橋是空的。請貼上至少一行完整的網橋（obfs4／webtunnel／snowflake），再點連接。</string>
+    <string name="tor_bridge_cert_invalid">cert= 格式不對（可能被截斷或寫錯）</string>
+    <string name="tor_bridge_url_host_invalid">url= 的主機不對</string>
+    <string name="tor_bridge_front_invalid">front= 的主機不對</string>
+    <string name="tor_bridge_duplicate_param">%1$s= 參數重複出現</string>
+    <string name="tor_log_snowflake_first_only">[網橋] 共 %1$d 行 snowflake：只有第一行設定 snowflake 傳輸，其餘行按第一行的設定執行</string>
+    <string name="tor_log_reader_died">[Tor] 日誌讀取中斷（%1$s），按 Tor 已結束處理</string>
+    <string name="tor_builtin_bridges_old">內置網橋是 %1$s 的，可能已被封；「自訂網橋」貼自己的橋通常更有效</string>
+    <string name="tor_retry_saved_webtunnel">用已儲存的 WebTunnel 橋重試</string>
     <string name="tor_log_pt_connected">[PT] %1$s 已連接</string>
     <string name="tor_log_pt_error">[PT] %1$s 錯誤: %2$s</string>
     <string name="tor_log_pt_stopped">[PT] %1$s 已停止 %2$s</string>

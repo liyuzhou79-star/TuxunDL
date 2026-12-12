@@ -684,6 +684,14 @@
     <string name="tor_bridge_more_invalid">외 %1$d줄에도 문제가 있음</string>
     <string name="tor_bridge_warning_suffix">%1$s(경고)</string>
     <string name="tor_bridge_none_usable">사용 가능한 브리지 줄이 없습니다. 사용자 지정 브리지가 비어 있습니다. 완전한 브리지 줄(obfs4／webtunnel／snowflake)을 최소 한 줄 붙여넣고 연결을 누르세요.</string>
+    <string name="tor_bridge_cert_invalid">cert= 형식이 잘못되었습니다(잘렸거나 오타)</string>
+    <string name="tor_bridge_url_host_invalid">url= 호스트가 잘못되었습니다</string>
+    <string name="tor_bridge_front_invalid">front= 호스트가 잘못되었습니다</string>
+    <string name="tor_bridge_duplicate_param">%1$s= 매개변수가 중복됩니다</string>
+    <string name="tor_log_snowflake_first_only">[브리지] snowflake 줄이 %1$d개입니다. 첫 줄만 snowflake 전송을 설정하고 나머지는 그 설정으로 실행됩니다</string>
+    <string name="tor_log_reader_died">[Tor] 로그 읽기가 중단되었습니다(%1$s). Tor가 종료된 것으로 처리합니다</string>
+    <string name="tor_builtin_bridges_old">내장 브리지는 %1$s 기준이라 이미 차단됐을 수 있습니다. 사용자 지정 브리지에 자신의 브리지를 붙여넣는 편이 보통 더 잘 됩니다</string>
+    <string name="tor_retry_saved_webtunnel">저장된 WebTunnel 브리지로 다시 시도</string>
     <string name="tor_log_pt_connected">[PT] %1$s 연결됨</string>
     <string name="tor_log_pt_error">[PT] %1$s 오류: %2$s</string>
     <string name="tor_log_pt_stopped">[PT] %1$s 중지됨 %2$s</string>

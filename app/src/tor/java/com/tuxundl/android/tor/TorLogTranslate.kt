@@ -18,6 +18,71 @@ import com.tuxundl.android.R
  */
 object TorLogTranslate {
 
+    // ---- log redaction (#117) --------------------------------------
+    // Raw tor/PT lines can carry bridge endpoints, relay
+    // fingerprints, cert= values and the exit IP; the app's own
+    // plain lines embed some of the same (exit test, PT errors).
+    // Every line is masked before it is shown or copied, in both
+    // the raw and the plain view. Loopback listeners and version
+    // numbers are not secrets and stay readable.
+
+    /** Bridge key=value pairs whose value must never leave the device. */
+    private val bridgeKv = Regex(
+        """(?i)\b(cert|pubkey|fingerprint|url|fronts?|ice|doh|domain)=\S+"""
+    )
+
+    /** $FINGERPRINT~nickname circuit entries, and bare fingerprints. */
+    private val circuitEntry = Regex("""\$[0-9A-Fa-f]{40}(~\S*)?""")
+    private val hexFingerprint = Regex("""\b[0-9A-Fa-f]{40}\b""")
+    private val hexPubkey = Regex("""\b[0-9A-Fa-f]{64}\b""")
+
+    /** Bracketed or bare IPv6, with an optional port. */
+    private val ipv6Bracket = Regex("""\[[0-9A-Fa-f:]+\](:\d{1,5})?""")
+    private val ipv6Bare = Regex(
+        """\b[0-9A-Fa-f]{1,4}(:[0-9A-Fa-f]{1,4}){5,}\b""" +
+            """|\b(?:[0-9A-Fa-f]{1,4}:)+:[0-9A-Fa-f:]*\b""" +
+            """|(?<![0-9A-Fa-f:])::[0-9A-Fa-f:]+\b"""
+    )
+
+    /** IPv4 with an optional port; validated in the replacement. */
+    private val ipv4 = Regex(
+        """\b(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(:\d{1,5})?\b"""
+    )
+
+    /** Hostname:port endpoints (bridge / relay addresses). */
+    private val hostPort = Regex(
+        """\b(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}:\d{1,5}\b"""
+    )
+
+    private val onionAddress = Regex("""\b[a-z2-7]{16,56}\.onion\b""")
+
+    /** Mask secrets in one log line; ordinary lines pass through. */
+    fun redact(line: String): String {
+        var out = bridgeKv.replace(line) { match ->
+            match.groupValues[1] + "=***"
+        }
+        out = circuitEntry.replace(out, "***")
+        out = hexPubkey.replace(out, "***")
+        out = hexFingerprint.replace(out, "***")
+        out = ipv6Bracket.replace(out, "***")
+        out = ipv6Bare.replace(out, "***")
+        out = ipv4.replace(out) { match ->
+            val octets = (1..4).map { match.groupValues[it].toInt() }
+            when {
+                // Not an address at all (e.g. a version fragment).
+                octets.any { it > 255 } -> match.value
+                // 0.x.y.z is a version number here, never an exit.
+                octets[0] == 0 -> match.value
+                // The local listeners are the user's own ports.
+                octets == listOf(127, 0, 0, 1) -> match.value
+                else -> "***"
+            }
+        }
+        out = hostPort.replace(out, "***")
+        out = onionAddress.replace(out, "***")
+        return out
+    }
+
     private val torPrefix = Regex("""^\w{3} \d+ [\d:.]+ """)
     private val severity = Regex("""^\[(notice|warn|err)\] (.*)$""")
     private val bootstrapped = Regex("""Bootstrapped (\d+)% \(([^)]+)\): (.*)""")
@@ -74,7 +139,9 @@ object TorLogTranslate {
             // lines start with a timestamp, and a bare daemon
             // severity line is the only other bracket-led form.
             if (line.startsWith("[") && severity.find(line) == null) {
-                emit(line)
+                // #117: the app's own lines can embed the exit IP
+                // or a PT error naming a bridge; mask before show.
+                emit(redact(line))
                 continue
             }
             val body = torPrefix.replace(line, "")

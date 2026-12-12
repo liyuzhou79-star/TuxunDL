@@ -684,6 +684,14 @@
     <string name="tor_bridge_more_invalid">ほか %1$d 行にも問題があります</string>
     <string name="tor_bridge_warning_suffix">%1$s（警告）</string>
     <string name="tor_bridge_none_usable">使えるブリッジ行がありません。カスタムブリッジが空です。完全なブリッジ行（obfs4／webtunnel／snowflake）を少なくとも1行貼ってから「接続」をタップしてください。</string>
+    <string name="tor_bridge_cert_invalid">cert= の形式が正しくありません（途中で切れている可能性）</string>
+    <string name="tor_bridge_url_host_invalid">url= のホストが正しくありません</string>
+    <string name="tor_bridge_front_invalid">front= のホストが正しくありません</string>
+    <string name="tor_bridge_duplicate_param">%1$s= パラメータが重複しています</string>
+    <string name="tor_log_snowflake_first_only">[ブリッジ] snowflake が %1$d 行あります。snowflake の設定には最初の行だけが使われ、残りもその設定で動作します</string>
+    <string name="tor_log_reader_died">[Tor] ログの読み取りが止まりました（%1$s）。Tor は終了したものとして扱います</string>
+    <string name="tor_builtin_bridges_old">内蔵ブリッジは %1$s 時点のもので、すでにブロックされている可能性があります。「カスタムブリッジ」に自分のブリッジを貼るほうが有効なことが多いです</string>
+    <string name="tor_retry_saved_webtunnel">保存済みの WebTunnel ブリッジで再試行</string>
     <string name="tor_log_pt_connected">[PT] %1$s が接続しました</string>
     <string name="tor_log_pt_error">[PT] %1$s エラー: %2$s</string>
     <string name="tor_log_pt_stopped">[PT] %1$s が停止しました %2$s</string>

@@ -686,6 +686,14 @@
     <string name="tor_bridge_more_invalid">and %1$d more lines have problems</string>
     <string name="tor_bridge_warning_suffix">%1$s (warning)</string>
     <string name="tor_bridge_none_usable">No usable bridge line: the custom bridge is empty. Paste at least one complete bridge line (obfs4 / webtunnel / snowflake), then tap Connect.</string>
+    <string name="tor_bridge_cert_invalid">cert= is malformed (truncated or garbled)</string>
+    <string name="tor_bridge_url_host_invalid">url= host is invalid</string>
+    <string name="tor_bridge_front_invalid">front= host is invalid</string>
+    <string name="tor_bridge_duplicate_param">duplicate %1$s= parameter</string>
+    <string name="tor_log_snowflake_first_only">[bridge] %1$d snowflake lines: only the first line configures the snowflake transport; the rest run with its settings</string>
+    <string name="tor_log_reader_died">[Tor] log reader stopped (%1$s); treating Tor as exited</string>
+    <string name="tor_builtin_bridges_old">Built-in bridges date from %1$s and may be blocked by now; a bridge of your own under Custom bridge usually works better</string>
+    <string name="tor_retry_saved_webtunnel">Retry with my saved WebTunnel bridge</string>
     <string name="tor_log_pt_connected">[PT] %1$s connected</string>
     <string name="tor_log_pt_error">[PT] %1$s error: %2$s</string>
     <string name="tor_log_pt_stopped">[PT] %1$s stopped %2$s</string>
