@@ -4,6 +4,8 @@ import IPtProxy.Controller
 import IPtProxy.IPtProxy
 import IPtProxy.OnTransportEvents
 import android.content.Context
+import android.os.Build
+import com.tuxundl.android.R
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -21,7 +23,6 @@ import java.net.Proxy
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URL
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
 /**
@@ -124,6 +125,10 @@ object TorManager {
         val exitLon: Double? = null,
         /** Which transport actually connected (matters for 智能）. */
         val connectedVia: String? = null,
+        /** True while a stop is tearing the process down (#54). */
+        val stopping: Boolean = false,
+        /** Last exit check verdict; null = never checked (#52). */
+        val exitIsTor: Boolean? = null,
         val hops: List<Hop> = emptyList(),
         val testing: Boolean = false,
         val logs: List<String> = emptyList()
@@ -140,6 +145,49 @@ object TorManager {
      */
     @Volatile
     var onUnexpectedExit: (() -> Unit)? = null
+
+    /**
+     * Application context captured by [start], so logic-layer
+     * status lines can use string resources (1.7.28: new Tor copy
+     * goes through resources, not hardcoded Chinese). Null only
+     * before the first start, when nothing is running anyway.
+     */
+    @Volatile
+    private var appContextRef: Context? = null
+
+    private fun str(resId: Int, vararg args: Any): String =
+        appContextRef?.getString(resId, *args) ?: ""
+
+    /** Parameters the running Tor was started with (#56). */
+    @Volatile
+    private var currentMode: Mode? = null
+
+    @Volatile
+    private var currentCustomText: String = ""
+
+    /** The live attempt's torrc; deleted when Tor stops (#59). */
+    @Volatile
+    private var torrcFile: File? = null
+
+    private fun deleteTorrc() {
+        try {
+            torrcFile?.delete()
+        } catch (_: Exception) {
+        }
+        torrcFile = null
+    }
+
+    /**
+     * Whether the running Tor already matches what a new connect
+     * asked for (#56). Custom bridge text only matters in CUSTOM
+     * mode; other modes ignore it, exactly as launchAttempt does.
+     */
+    fun matchesParams(mode: Mode, customText: String): Boolean {
+        if (!_state.value.running || _state.value.stopping) return false
+        if (currentMode != mode) return false
+        return mode != Mode.CUSTOM ||
+            currentCustomText.trim() == customText.trim()
+    }
 
     // Built-in bridge lines, as published by the Tor Project and
     // shipped by Orbot (app/src/main/assets/builtin-bridges.json in
@@ -251,28 +299,56 @@ object TorManager {
     // the heartbeat goes stale and the service disarms Tor egress
     // on its own (see ClashManager's watchdog).
 
-    private val heartbeatActive = AtomicBoolean(false)
+    /**
+     * Session that currently owns the heartbeat file (#58). Each
+     * start() claims ownership for its session and spawns its own
+     * thread; a previous session's thread sees the ownership move,
+     * leaves within half a second, and — crucially — does not
+     * delete the file, which by then belongs to the new session.
+     * The old CAS guard did the opposite: a quick reconnect found
+     * the old thread still marked active, spawned nothing, and
+     * the old thread then deleted the new session's heartbeat,
+     * so the watchdog disarmed egress ~20 s later.
+     */
+    @Volatile
+    private var heartbeatOwner = 0
 
-    private fun startHeartbeat(context: Context) {
-        if (!heartbeatActive.compareAndSet(false, true)) return
+    private fun startHeartbeat(context: Context, sid: Int) {
+        heartbeatOwner = sid
         val file = File(context.filesDir, "tor/heartbeat")
         thread(name = "tor-heartbeat") {
             try {
-                while (process != null || _state.value.running) {
+                while (heartbeatOwner == sid &&
+                    (process != null || _state.value.running)
+                ) {
                     try {
                         file.parentFile?.mkdirs()
+                        // Plain epoch millis: the service-process
+                        // watchdog parses exactly this format.
                         file.writeText(System.currentTimeMillis().toString())
                     } catch (_: Exception) {
                         // Best effort: a missed beat only matters if
                         // every beat is missed.
                     }
-                    Thread.sleep(4_000)
+                    // Sleep in short slices so a superseded thread
+                    // notices the ownership move promptly instead
+                    // of writing over the new session's beats.
+                    var slept = 0L
+                    while (slept < 4_000 && heartbeatOwner == sid) {
+                        Thread.sleep(500)
+                        slept += 500
+                    }
                 }
             } finally {
-                heartbeatActive.set(false)
-                try {
-                    file.delete()
-                } catch (_: Exception) {
+                // Only the owning session deletes the file; a
+                // superseded thread must not remove the new
+                // session's heartbeat.
+                if (heartbeatOwner == sid) {
+                    heartbeatOwner = 0
+                    try {
+                        file.delete()
+                    } catch (_: Exception) {
+                    }
                 }
             }
         }
@@ -281,6 +357,9 @@ object TorManager {
     fun start(context: Context, mode: Mode, customText: String) {
         if (_state.value.running) return
         val appContext = context.applicationContext
+        appContextRef = appContext
+        currentMode = mode
+        currentCustomText = customText
         expectedExit = false
         val sid = ++sessionId
         autoExitChecked = false
@@ -295,10 +374,12 @@ object TorManager {
                 exitLat = null,
                 exitLon = null,
                 connectedVia = null,
+                stopping = false,
+                exitIsTor = null,
                 hops = emptyList()
             )
         }
-        startHeartbeat(appContext)
+        startHeartbeat(appContext, sid)
         thread(name = "tor-supervisor") {
             if (mode == Mode.AUTO) {
                 supervise(sid, appContext, autoChain, customText, auto = true)
@@ -383,7 +464,13 @@ object TorManager {
                         it.copy(
                             connectedVia = attemptMode.via,
                             status = if (auto) {
-                                "已连接（智能模式 · 经 ${attemptMode.via} 连通）"
+                                // #52: bootstrap 100% is not
+                                // "connected" until egress is
+                                // ACTIVE; say what is happening.
+                                str(
+                                    R.string.tor_connected_via_verifying,
+                                    attemptMode.via
+                                )
                             } else {
                                 it.status
                             }
@@ -783,9 +870,31 @@ object TorManager {
         }
 
         for (transport in transports) {
-            controller.start(transport, null)
+            // #55: a transport that failed to start (or reports an
+            // invalid port) used to be written around — torrc got
+            // Bridge lines with no ClientTransportPlugin, tor
+            // started anyway, and the failure surfaced 45-120 s
+            // later blaming the bridge. Abort the attempt now and
+            // name the real culprit; no torrc, no tor process.
+            try {
+                controller.start(transport, null)
+            } catch (e: Exception) {
+                appendLog("[PT] $transport 启动失败: ${e.message}")
+                stopTransports()
+                throw IllegalStateException(
+                    str(R.string.tor_transport_failed, transport)
+                )
+            }
             startedTransports += transport
-            appendLog("[PT] 已启动 $transport，本地端口 ${controller.port(transport)}")
+            val port = controller.port(transport)
+            if (port !in 1..65535) {
+                appendLog("[PT] $transport 端口无效 ($port)，中止本次尝试")
+                stopTransports()
+                throw IllegalStateException(
+                    str(R.string.tor_transport_failed, transport)
+                )
+            }
+            appendLog("[PT] 已启动 $transport，本地端口 $port")
         }
 
         // Fresh random ports + cookie for this attempt (#12).
@@ -816,11 +925,16 @@ object TorManager {
                 appendLine("UseBridges 1")
                 for (transport in transports) {
                     val port = controller.port(transport)
-                    if (port in 1..65535) {
-                        appendLine("ClientTransportPlugin $transport socks5 127.0.0.1:$port")
-                    } else {
-                        appendLog("[PT] 警告: $transport 端口无效 ($port)")
+                    if (port !in 1..65535) {
+                        // #55 belt-and-braces: validated above, but
+                        // never write Bridge lines without their
+                        // plugin line.
+                        stopTransports()
+                        throw IllegalStateException(
+                            str(R.string.tor_transport_failed, transport)
+                        )
                     }
+                    appendLine("ClientTransportPlugin $transport socks5 127.0.0.1:$port")
                 }
                 for (line in bridgeLines) appendLine("Bridge $line")
             } else {
@@ -829,10 +943,12 @@ object TorManager {
         }
         val torrcFile = File(baseDir, "torrc")
         torrcFile.writeText(torrc)
+        this.torrcFile = torrcFile
         appendLog("[Tor] torrc 已生成（模式: ${mode.name}）")
 
         val torBinary = File(context.applicationInfo.nativeLibraryDir, "libtor.so")
         if (!torBinary.exists()) {
+            deleteTorrc()
             throw IllegalStateException("找不到 libtor.so (${torBinary.path})")
         }
 
@@ -854,7 +970,10 @@ object TorManager {
                         it.copy(
                             bootstrap = percent,
                             status = if (percent >= 100) {
-                                "已连接（bootstrap 100%）"
+                                // #52: not "已连接" yet — egress
+                                // verification/switching is still
+                                // ahead; ACTIVE owns that word.
+                                str(R.string.tor_bootstrapped_verifying)
                             } else {
                                 "连接中（${mode.via}）… bootstrap $percent%"
                             }
@@ -888,6 +1007,7 @@ object TorManager {
                         )
                     }
                     stopTransports()
+                    deleteTorrc()
                     if (!expectedExit) {
                         try {
                             onUnexpectedExit?.invoke()
@@ -940,8 +1060,18 @@ object TorManager {
         return reply.startsWith("250")
     }
 
-    /** Shut down the current attempt's tor process and transports. */
+    private val teardownLock = Any()
+
+    /**
+     * Shut down the current attempt's tor process and transports.
+     * Serialized: a user stop racing the supervisor's own
+     * teardown must not run two shutdowns over the same process.
+     */
     private fun teardownAttempt() {
+        synchronized(teardownLock) { teardownAttemptLocked() }
+    }
+
+    private fun teardownAttemptLocked() {
         // Ask tor to shut down over the control port first.
         try {
             Socket().use { socket ->
@@ -960,39 +1090,143 @@ object TorManager {
         } catch (e: Exception) {
             appendLog("[Tor] 控制口关停失败（${e.message}），直接结束进程")
         }
-        try {
-            val exited = process?.waitFor(3, java.util.concurrent.TimeUnit.SECONDS) ?: true
-            if (!exited) process?.destroy()
-        } catch (_: Exception) {
-            process?.destroy()
+        // #53: destroy() alone used to be fire-and-forget — a tor
+        // that ignored SHUTDOWN and SIGTERM kept the ports and the
+        // next attempt could never bootstrap, with nothing in the
+        // log saying so. Escalate and confirm, logging the result.
+        val proc = process
+        if (proc != null) {
+            if (waitProcessExit(proc, 3_000)) {
+                appendLog("[Tor] 进程已退出")
+            } else {
+                appendLog("[Tor] SHUTDOWN 后 3 秒未退出，发送 destroy")
+                try {
+                    proc.destroy()
+                } catch (_: Exception) {
+                }
+                if (waitProcessExit(proc, 2_000)) {
+                    appendLog("[Tor] destroy 后进程已退出")
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    appendLog("[Tor] destroy 后仍未退出，强制结束进程")
+                    try {
+                        proc.destroyForcibly()
+                    } catch (_: Exception) {
+                    }
+                    if (waitProcessExit(proc, 2_000)) {
+                        appendLog("[Tor] 强杀后进程已退出")
+                    } else {
+                        appendLog("[Tor] 警告：强杀后进程仍残留，可能占着端口")
+                    }
+                } else {
+                    // destroyForcibly needs API 26; on older devices
+                    // there is no stronger signal to send.
+                    appendLog("[Tor] 警告：destroy 后进程仍残留（本机系统无强杀接口），可能占着端口")
+                }
+            }
         }
         process = null
         stopTransports()
+        // #59: torrc carries the user's bridge lines in plain
+        // text; it must not sit on disk between sessions.
+        deleteTorrc()
     }
 
-    fun stop() {
-        if (!_state.value.running && process == null) return
-        // Invalidate any running supervisor before tearing down, so
-        // it cannot mistake the shutdown for a failed attempt.
-        sessionId++
-        expectedExit = true
-        _state.update { it.copy(status = "停止中…") }
-        thread(name = "tor-stop") {
-            teardownAttempt()
-            _state.update {
-                it.copy(
-                    running = false,
-                    bootstrap = -1,
-                    status = "已停止",
-                    testing = false,
-                    exitIp = null,
-                    exitLocation = null,
-                    exitLat = null,
-                    exitLon = null,
-                    connectedVia = null,
-                    hops = emptyList()
-                )
+    /** Poll-based wait that works below API 26 too. */
+    private fun waitProcessExit(proc: Process, timeoutMs: Long): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            try {
+                proc.exitValue()
+                return true
+            } catch (_: IllegalThreadStateException) {
+                Thread.sleep(100)
             }
+        }
+        return try {
+            proc.exitValue()
+            true
+        } catch (_: IllegalThreadStateException) {
+            false
+        }
+    }
+
+    private val stopLock = Any()
+
+    @Volatile
+    private var stopThread: Thread? = null
+
+    /**
+     * Begin stopping (or join the stop already in flight) and
+     * return the thread doing it. Concurrent callers share one
+     * teardown instead of racing two.
+     */
+    private fun beginStop(): Thread? {
+        synchronized(stopLock) {
+            // Join only a stop that is still tearing down. A
+            // thread in its final bookkeeping (stopping already
+            // false) must not be joined by a stop aimed at a Tor
+            // that was restarted in the meantime.
+            stopThread?.let {
+                if (it.isAlive && _state.value.stopping) return it
+            }
+            if (!_state.value.running && process == null) {
+                deleteTorrc()
+                return null
+            }
+            // Invalidate any running supervisor before tearing
+            // down, so it cannot mistake the shutdown for a
+            // failed attempt.
+            sessionId++
+            expectedExit = true
+            _state.update {
+                it.copy(status = str(R.string.tor_stopping), stopping = true)
+            }
+            val t = thread(name = "tor-stop") {
+                teardownAttempt()
+                _state.update {
+                    it.copy(
+                        running = false,
+                        bootstrap = -1,
+                        status = "已停止",
+                        testing = false,
+                        stopping = false,
+                        exitResult = null,
+                        exitIsTor = null,
+                        exitIp = null,
+                        exitLocation = null,
+                        exitLat = null,
+                        exitLon = null,
+                        connectedVia = null,
+                        hops = emptyList()
+                    )
+                }
+                synchronized(stopLock) {
+                    if (stopThread === Thread.currentThread()) {
+                        stopThread = null
+                    }
+                }
+            }
+            stopThread = t
+            return t
+        }
+    }
+
+    /** Fire-and-forget stop, kept for callers that cannot wait. */
+    fun stop() {
+        beginStop()
+    }
+
+    /**
+     * Stop and wait until the tor process has actually exited
+     * (#54). exitTorMode/disconnect use this so the phase only
+     * turns OFF once Tor is really gone — no window where the UI
+     * says OFF while the old process still holds the ports, and
+     * a reconnect right after cannot collide with a dying Tor.
+     */
+    suspend fun stopAndWait() {
+        val t = beginStop() ?: return
+        withContext(Dispatchers.IO) {
+            t.join()
         }
     }
 
@@ -1016,21 +1250,43 @@ object TorManager {
         thread(name = "tor-exit-test") {
             var exitIp: String? = null
             var isTor = false
+            var failed = false
             val result = try {
                 val answer = queryExitIp()
                 isTor = answer?.first == true
-                exitIp = answer?.second
-                "IsTor = $isTor，出口 IP = ${exitIp ?: "未知"}"
+                // #52: an exit that is not confirmed Tor must not
+                // be written as "the exit" — no exitIp, no
+                // geolocation, and the result line says so plainly.
+                exitIp = if (isTor) answer?.second else null
+                if (isTor) {
+                    str(R.string.tor_exit_confirmed, exitIp ?: "未知")
+                } else {
+                    str(R.string.tor_exit_not_confirmed)
+                }
             } catch (e: Exception) {
-                "失败：${e.javaClass.simpleName}: ${e.message}"
+                failed = true
+                str(
+                    R.string.tor_exit_test_failed,
+                    "${e.javaClass.simpleName}: ${e.message}"
+                )
             }
             appendLog("[出口测试] $result")
-            _state.update { it.copy(testing = false, exitResult = result, exitIp = exitIp) }
+            _state.update {
+                it.copy(
+                    testing = false,
+                    exitResult = result,
+                    exitIsTor = if (failed) it.exitIsTor else isTor,
+                    exitIp = if (isTor) exitIp else null,
+                    exitLocation = if (isTor) it.exitLocation else null,
+                    exitLat = if (isTor) it.exitLat else null,
+                    exitLon = if (isTor) it.exitLon else null
+                )
+            }
             // Geolocate the exit (through Tor as well) for the map
             // visual; failure just leaves the location empty and the
             // page shows the bare IP — never a guessed place.
             val ip = exitIp
-            if (ip != null) {
+            if (isTor && ip != null) {
                 val geo = lookupLocation(ip)
                 if (geo != null) {
                     appendLog("[出口位置] ${geo.display}")
@@ -1058,11 +1314,25 @@ object TorManager {
         repeat(3) { attempt ->
             val ok = try {
                 val answer = queryExitIp()
-                val ip = answer?.second
-                if (ip != null) {
-                    _state.update { it.copy(exitIp = ip) }
+                val isTor = answer?.first == true
+                // #52: only a confirmed-Tor exit may be recorded;
+                // IsTor=false clears any earlier exit instead of
+                // leaving it on the page as if verified.
+                _state.update {
+                    it.copy(
+                        exitIp = if (isTor) answer?.second else null,
+                        exitIsTor = isTor,
+                        exitResult = if (isTor) {
+                            str(
+                                R.string.tor_exit_confirmed,
+                                answer?.second ?: "未知"
+                            )
+                        } else {
+                            str(R.string.tor_exit_not_confirmed)
+                        }
+                    )
                 }
-                answer?.first == true
+                isTor
             } catch (e: Exception) {
                 appendLog("[出口验证] 第 ${attempt + 1} 次失败: ${e.message}")
                 false

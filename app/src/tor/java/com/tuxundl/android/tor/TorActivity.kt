@@ -4,7 +4,10 @@ import android.annotation.SuppressLint
 import android.content.Intent
 import android.graphics.Bitmap
 import android.os.Bundle
+import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
@@ -63,6 +66,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -76,6 +80,7 @@ import androidx.core.content.ContextCompat
 import androidx.webkit.ProxyConfig
 import androidx.webkit.ProxyController
 import androidx.webkit.WebViewFeature
+import com.tuxundl.android.R
 import com.tuxundl.android.remote.Remote
 import com.tuxundl.android.ui.TuxunCard
 import com.tuxundl.android.ui.TuxunSegmentedRow
@@ -125,6 +130,15 @@ class TorActivity : ComponentActivity() {
         } else {
             waiter?.complete(false)
         }
+    }
+
+    override fun onDestroy() {
+        // #60: leaving the Tor page must not leave the app-wide
+        // WebView proxy override pointing at Tor's HTTP port.
+        // The browser's onRelease does the same when it is open;
+        // this covers every other way off the page.
+        clearTorProxy(this)
+        super.onDestroy()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -271,10 +285,12 @@ private fun TorPage(ensureTunnel: suspend () -> Boolean) {
     }
 
     // When a connection finishes on its own (Tor died, watchdog
-    // reverted), drop the in-app browser's Tor proxy override too.
+    // reverted), close the in-app browser too. Its onRelease
+    // stops/destroys the WebView first and only then clears the
+    // proxy override (#60) — clearing here first would open a
+    // direct-connection window for a still-running page.
     LaunchedEffect(state.running) {
         if (!state.running && browserUrl != null) {
-            clearTorProxy(context)
             browserUrl = null
         }
     }
@@ -291,10 +307,13 @@ private fun TorPage(ensureTunnel: suspend () -> Boolean) {
                 .padding(horizontal = 20.dp, vertical = 12.dp)
         ) {
             // ── Duck bar ──────────────────────────────────────
+            // #52: Duck opens only once egress is ACTIVE.
+            // Bootstrap 100% alone proves a circuit exists, not
+            // that the exit was verified or the tunnel flipped.
             DuckBar(
-                connected = connected,
+                connected = egressActive,
                 onSubmit = { input ->
-                    if (!connected) return@DuckBar
+                    if (!egressActive) return@DuckBar
                     val target = resolveDuckInput(input)
                     applyTorProxy(context) { ok, error ->
                         if (ok) {
@@ -404,10 +423,19 @@ private fun TorPage(ensureTunnel: suspend () -> Boolean) {
 
             // ── Exit + lock reassurance ───────────────────────
             val exitText = when {
-                connected && state.exitLocation != null ->
+                // #52: the exit is only claimed once ACTIVE; a
+                // bootstrapped-but-unverified Tor says so instead.
+                egressActive && state.exitLocation != null ->
                     "出口在 ${state.exitLocation}"
-                connected && state.exitIp != null ->
+                egressActive && state.exitIp != null ->
                     "出口 ${state.exitIp}"
+                egressActive ->
+                    stringResource(R.string.tor_exit_location_unknown)
+                egress.phase == TorEgress.Phase.FAILED ||
+                    egress.phase == TorEgress.Phase.INTERRUPTED ->
+                    stringResource(R.string.tor_not_connected_failed)
+                connected ->
+                    stringResource(R.string.tor_bootstrapped_verifying)
                 connecting -> "正在建立匿名线路…"
                 else -> "还没有连接"
             }
@@ -444,8 +472,17 @@ private fun TorPage(ensureTunnel: suspend () -> Boolean) {
                                 val lockText = when {
                                     egressActive ->
                                         "全机流量正经 Tor 出口，层层加密"
+                                    egress.phase == TorEgress.Phase.FAILED ||
+                                        egress.phase ==
+                                        TorEgress.Phase.INTERRUPTED ->
+                                        egress.message
+                                            ?: stringResource(
+                                                R.string.tor_not_connected_failed
+                                            )
                                     connected ->
-                                        "Tor 已连通，正在切换全机出口"
+                                        stringResource(
+                                            R.string.tor_bootstrapped_verifying
+                                        )
                                     else ->
                                         "连接后，全机流量经三重跳转，层层加密"
                                 }
@@ -489,13 +526,24 @@ private fun TorPage(ensureTunnel: suspend () -> Boolean) {
 
             // ── Bottom: status + connect ──────────────────────
             val statusText = when (egress.phase) {
-                TorEgress.Phase.ACTIVE -> "已连接 · 全机流量正经 Tor 出口"
+                // A stopping message rides along while disconnect
+                // waits for the process to exit (#54).
+                TorEgress.Phase.ACTIVE -> egress.message
+                    ?: "已连接 · 全机流量正经 Tor 出口"
                 TorEgress.Phase.FAILED,
                 TorEgress.Phase.INTERRUPTED -> egress.message ?: state.status
                 TorEgress.Phase.STARTING,
                 TorEgress.Phase.VERIFYING,
                 TorEgress.Phase.ARMING -> egress.message ?: state.status
-                TorEgress.Phase.OFF -> state.status
+                // #52: Tor up but egress not switched must not
+                // read as connected.
+                TorEgress.Phase.OFF -> if (state.stopping) {
+                    stringResource(R.string.tor_stopping)
+                } else if (connected) {
+                    stringResource(R.string.tor_bootstrapped_not_active)
+                } else {
+                    state.status
+                }
             }
             Text(
                 text = statusText,
@@ -504,6 +552,26 @@ private fun TorPage(ensureTunnel: suspend () -> Boolean) {
                 modifier = Modifier.fillMaxWidth(),
                 textAlign = TextAlign.Center
             )
+            // #52: the exit test verdict lives on the page, not
+            // only in the log; an unconfirmed exit is error-red.
+            val exitLine = when {
+                state.testing -> stringResource(R.string.tor_exit_testing)
+                else -> state.exitResult
+            }
+            if (exitLine != null) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = exitLine,
+                    fontSize = 12.sp,
+                    color = if (state.exitIsTor == false && !state.testing) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    textAlign = TextAlign.Center
+                )
+            }
             if (connecting || egressBusy) {
                 Spacer(Modifier.height(8.dp))
                 LinearProgressIndicator(
@@ -523,8 +591,19 @@ private fun TorPage(ensureTunnel: suspend () -> Boolean) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (state.running || egressBusy) {
-                    OutlinedButton(onClick = { TorEgress.disconnect() }) {
-                        Text("断开")
+                    OutlinedButton(
+                        onClick = { TorEgress.disconnect() },
+                        // #54: a stop already in flight cannot be
+                        // tapped again; it finishes on its own.
+                        enabled = !state.stopping
+                    ) {
+                        Text(
+                            if (state.stopping) {
+                                stringResource(R.string.tor_stopping)
+                            } else {
+                                "断开"
+                            }
+                        )
                     }
                 } else {
                     Button(
@@ -549,7 +628,8 @@ private fun TorPage(ensureTunnel: suspend () -> Boolean) {
                 Spacer(Modifier.width(12.dp))
                 OutlinedButton(
                     onClick = { TorManager.testExit() },
-                    enabled = connected
+                    // #52: same ACTIVE gate as Duck.
+                    enabled = egressActive && !state.testing
                 ) {
                     Text("测试出口")
                 }
@@ -582,10 +662,10 @@ private fun TorPage(ensureTunnel: suspend () -> Boolean) {
         browserUrl?.let { url ->
             TorBrowser(
                 url = url,
-                onClose = {
-                    clearTorProxy(context)
-                    browserUrl = null
-                },
+                // #60: closing only removes the sheet; the
+                // WebView's onRelease stops/destroys it and then
+                // clears the proxy override, in that order.
+                onClose = { browserUrl = null },
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -1127,6 +1207,12 @@ private fun TorBrowser(
                 WebView(ctx).apply {
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
+                    // #60: leave as little behind as possible —
+                    // no HTTP cache, no saved form data; cookies
+                    // and DOM storage are wiped in onRelease.
+                    settings.cacheMode = WebSettings.LOAD_NO_CACHE
+                    @Suppress("DEPRECATION")
+                    settings.saveFormData = false
                     webViewClient = object : WebViewClient() {
                         override fun shouldOverrideUrlLoading(
                             view: WebView?,
@@ -1147,6 +1233,28 @@ private fun TorBrowser(
                     }
                     loadUrl(url)
                 }
+            },
+            onRelease = { view ->
+                // #60 order matters: stop the page first, wipe
+                // its traces, destroy the WebView, and only then
+                // clear the app-wide proxy override — clearing
+                // first would let a still-running page (JS
+                // timers, pending requests) go direct.
+                view.stopLoading()
+                view.clearHistory()
+                view.clearCache(true)
+                view.clearFormData()
+                try {
+                    WebStorage.getInstance().deleteAllData()
+                } catch (_: Exception) {
+                }
+                try {
+                    CookieManager.getInstance().removeAllCookies(null)
+                    CookieManager.getInstance().flush()
+                } catch (_: Exception) {
+                }
+                view.destroy()
+                clearTorProxy(view.context)
             },
             modifier = Modifier
                 .fillMaxWidth()

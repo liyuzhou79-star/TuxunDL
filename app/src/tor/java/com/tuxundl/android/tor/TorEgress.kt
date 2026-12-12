@@ -1,6 +1,7 @@
 package com.tuxundl.android.tor
 
 import android.content.Context
+import com.tuxundl.android.R
 import com.tuxundl.android.core.Clash
 import com.tuxundl.android.core.model.ConfigurationOverride
 import com.tuxundl.android.core.model.ProxySort
@@ -66,6 +67,17 @@ object TorEgress {
     @Volatile
     private var connectSession = 0
 
+    /**
+     * Captured in [connect] so new status copy can come from
+     * string resources even in paths (disconnect, recheck) that
+     * receive no Context of their own.
+     */
+    @Volatile
+    private var appContextRef: Context? = null
+
+    private fun str(resId: Int): String =
+        appContextRef?.getString(resId) ?: ""
+
     val active: Boolean
         get() = _state.value.phase == Phase.ACTIVE
 
@@ -115,29 +127,58 @@ object TorEgress {
             return
         }
         val appContext = context.applicationContext
+        appContextRef = appContext
         val sid = ++connectSession
         scope.launch {
             try {
-                // 1) Tor itself first. If it is already up (a stall
-                // recovered, a retry after a failed flip), skip
-                // straight to verification.
-                if (!TorManager.state.value.running) {
-                    _state.value = State(Phase.STARTING, "正在启动 Tor…")
-                    TorManager.start(appContext, mode, customText)
-                } else {
-                    _state.value = State(Phase.STARTING, "Tor 正在连接…")
+                // 1) Tor itself first. Reuse a running Tor only
+                // when it was started with the same mode/bridges
+                // and is not on its way down (#56): the old code
+                // silently ignored the newly picked mode/bridge,
+                // and a reconnect during shutdown verified the
+                // exit against a dying process. Otherwise wait
+                // for the old Tor to stop completely, then start
+                // with the new parameters.
+                when {
+                    !TorManager.state.value.running -> {
+                        _state.value = State(Phase.STARTING, "正在启动 Tor…")
+                        TorManager.start(appContext, mode, customText)
+                    }
+                    TorManager.matchesParams(mode, customText) -> {
+                        _state.value = State(Phase.STARTING, "Tor 正在连接…")
+                    }
+                    else -> {
+                        _state.value = State(
+                            Phase.STARTING,
+                            str(R.string.tor_restarting_new_settings)
+                        )
+                        try {
+                            disarm()
+                        } catch (_: Exception) {
+                            // Marker unreadable right now; the
+                            // arm step below rewrites it anyway.
+                        }
+                        TorManager.stopAndWait()
+                        if (sid != connectSession) return@launch
+                        _state.value = State(Phase.STARTING, "正在启动 Tor…")
+                        TorManager.start(appContext, mode, customText)
+                    }
                 }
                 if (!awaitTorConnected(sid)) {
-                    // 1.7.9 #18: take the reason BEFORE stop() —
-                    // stop() rewrites the status to "停止中…"/"已停止"
-                    // and the real cause would be lost. Then
-                    // initiate the stop, and only then report the
-                    // failure (stop() is async: this only guarantees
-                    // the stop was initiated, not that tor is dead).
-                    val reason = TorManager.state.value.status
-                    TorManager.stop()
+                    // #57: an expired session's cleanup must not
+                    // stop a newer session's Tor — disarm/stop and
+                    // the FAILED write all live inside the guard
+                    // (the confirm branch already did; this and the
+                    // two branches below did not).
                     if (sid == connectSession) {
-                        _state.value = State(Phase.FAILED, reason)
+                        // 1.7.9 #18: take the reason BEFORE stopping
+                        // — stopping rewrites the status and the
+                        // real cause would be lost.
+                        val reason = TorManager.state.value.status
+                        TorManager.stopAndWait()
+                        if (sid == connectSession) {
+                            _state.value = State(Phase.FAILED, reason)
+                        }
                     }
                     return@launch
                 }
@@ -146,12 +187,14 @@ object TorEgress {
                 // 2) Prove the exit is Tor before touching egress.
                 _state.value = State(Phase.VERIFYING, "Tor 已连通，正在验证出口…")
                 if (!TorManager.verifyExit()) {
-                    TorManager.stop()
                     if (sid == connectSession) {
-                        _state.value = State(
-                            Phase.FAILED,
-                            "出口验证未通过：没能确认流量真的经 Tor，已取消切换（全机流量没有动）"
-                        )
+                        TorManager.stopAndWait()
+                        if (sid == connectSession) {
+                            _state.value = State(
+                                Phase.FAILED,
+                                "出口验证未通过：没能确认流量真的经 Tor，已取消切换（全机流量没有动）"
+                            )
+                        }
                     }
                     return@launch
                 }
@@ -165,13 +208,15 @@ object TorEgress {
 
                 // 4) The tunnel itself must be up to carry it.
                 if (!ensureTunnel()) {
-                    disarm()
-                    TorManager.stop()
                     if (sid == connectSession) {
-                        _state.value = State(
-                            Phase.FAILED,
-                            "主隧道没有启动起来（没有可用配置，或未授予 VPN 权限），已取消切换"
-                        )
+                        disarm()
+                        TorManager.stopAndWait()
+                        if (sid == connectSession) {
+                            _state.value = State(
+                                Phase.FAILED,
+                                "主隧道没有启动起来（没有可用配置，或未授予 VPN 权限），已取消切换"
+                            )
+                        }
                     }
                     return@launch
                 }
@@ -184,11 +229,13 @@ object TorEgress {
                     // clear a new session's marker or stop its Tor.
                     if (sid == connectSession) {
                         disarm()
-                        TorManager.stop()
-                        _state.value = State(
-                            Phase.FAILED,
-                            "隧道没能切到洋葱出口，已恢复原来的出口"
-                        )
+                        TorManager.stopAndWait()
+                        if (sid == connectSession) {
+                            _state.value = State(
+                                Phase.FAILED,
+                                "隧道没能切到洋葱出口，已恢复原来的出口"
+                            )
+                        }
                     }
                     return@launch
                 }
@@ -200,13 +247,19 @@ object TorEgress {
                 if (sid == connectSession) {
                     if (torAlive) {
                         _state.value = State(Phase.ACTIVE)
+                        // #58: ACTIVE is not fire-and-forget —
+                        // watch that the marker and the process
+                        // stay as claimed.
+                        scope.launch { monitorActive(sid) }
                     } else {
                         disarm()
-                        TorManager.stop()
-                        _state.value = State(
-                            Phase.FAILED,
-                            "Tor 在切换完成前退出了，已恢复原来的出口"
-                        )
+                        TorManager.stopAndWait()
+                        if (sid == connectSession) {
+                            _state.value = State(
+                                Phase.FAILED,
+                                "Tor 在切换完成前退出了，已恢复原来的出口"
+                            )
+                        }
                     }
                 }
             } catch (e: CancellationException) {
@@ -221,8 +274,10 @@ object TorEgress {
                 // always the last line.
                 if (sid == connectSession) {
                     try { disarm() } catch (_: Exception) { /* 清标记失败不许跳过停 Tor */ }
-                    try { TorManager.stop() } catch (_: Exception) { /* 停 Tor 失败不许跳过报失败 */ }
-                    _state.value = State(Phase.FAILED, "切换失败：${e.message}")
+                    try { TorManager.stopAndWait() } catch (_: Exception) { /* 停 Tor 失败不许跳过报失败 */ }
+                    if (sid == connectSession) {
+                        _state.value = State(Phase.FAILED, "切换失败：${e.message}")
+                    }
                 }
             }
         }
@@ -284,13 +339,30 @@ object TorEgress {
         return false
     }
 
-    /** User-initiated disconnect: egress back first, Tor second. */
+    /**
+     * User-initiated disconnect: egress back first, Tor second,
+     * and OFF only once the process has actually exited (#54).
+     * Until then the phase keeps its value with a stopping
+     * message, so the page never claims OFF over a live Tor.
+     */
     fun disconnect() {
-        connectSession++
+        val sid = ++connectSession
+        val phase = _state.value.phase
+        if (phase != Phase.OFF) {
+            _state.value = State(phase, str(R.string.tor_stopping))
+        }
         scope.launch {
-            disarm()
-            TorManager.stop()
-            _state.value = State(Phase.OFF)
+            try {
+                disarm()
+            } catch (_: Exception) {
+                // Marker cleanup must not block stopping Tor.
+            }
+            TorManager.stopAndWait()
+            // A reconnect during the wait owns the state now;
+            // this disconnect must not clobber it back to OFF.
+            if (sid == connectSession) {
+                _state.value = State(Phase.OFF)
+            }
         }
     }
 
@@ -300,10 +372,67 @@ object TorEgress {
      * follows can never resurrect the marker from a stale snapshot.
      */
     suspend fun exitTorMode() {
-        connectSession++
+        val sid = ++connectSession
         disarm()
-        TorManager.stop()
-        _state.value = State(Phase.OFF)
+        // #54: return only after Tor has really exited, so a mode
+        // patch that follows cannot race a still-dying process.
+        TorManager.stopAndWait()
+        if (sid == connectSession) {
+            _state.value = State(Phase.OFF)
+        }
+    }
+
+    /**
+     * ACTIVE recheck (#58): every 10 s, confirm the egress marker
+     * is still armed and Tor is still alive. The watchdog can
+     * disarm behind our back (stale heartbeat after sleep, a
+     * heartbeat race), and the old code kept showing ACTIVE over
+     * traffic that had already reverted to the profile exit.
+     * A successful query that finds the marker gone, or a dead
+     * Tor, ends the session as INTERRUPTED with a plain message.
+     * Unreadable state (remote briefly down) needs two strikes in
+     * a row, so a transient hiccup does not kill a healthy Tor.
+     */
+    private suspend fun monitorActive(sid: Int) {
+        var unreadableStrikes = 0
+        while (sid == connectSession && _state.value.phase == Phase.ACTIVE) {
+            delay(10_000)
+            if (sid != connectSession || _state.value.phase != Phase.ACTIVE) {
+                return
+            }
+            val torAlive = TorManager.state.value.let {
+                it.running && it.bootstrap >= 100 && !it.stopping
+            }
+            val armed = try {
+                withClash {
+                    queryOverride(Clash.OverrideSlot.Session).tor?.enabled == true
+                }
+            } catch (e: Exception) {
+                null
+            }
+            if (sid != connectSession || _state.value.phase != Phase.ACTIVE) {
+                return
+            }
+            when {
+                torAlive && armed == true -> unreadableStrikes = 0
+                armed == null && torAlive && ++unreadableStrikes < 2 -> Unit
+                else -> {
+                    val mySid = ++connectSession
+                    try {
+                        disarm()
+                    } catch (_: Exception) {
+                    }
+                    TorManager.stopAndWait()
+                    if (mySid == connectSession) {
+                        _state.value = State(
+                            Phase.INTERRUPTED,
+                            str(R.string.tor_interrupted_recheck)
+                        )
+                    }
+                    return
+                }
+            }
+        }
     }
 
     /**
