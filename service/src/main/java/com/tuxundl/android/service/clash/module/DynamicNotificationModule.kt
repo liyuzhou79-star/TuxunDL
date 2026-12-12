@@ -17,23 +17,43 @@ import com.tuxundl.android.core.util.trafficDownload
 import com.tuxundl.android.core.util.trafficUpload
 import com.tuxundl.android.service.R
 import com.tuxundl.android.service.StatusProvider
+import com.tuxundl.android.service.store.ServiceStore
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.selects.select
 import java.util.concurrent.TimeUnit
 
 class DynamicNotificationModule(service: Service) : Module<Unit>(service) {
+    private val store = ServiceStore(service)
+
+    /** Hide-details switch (1.7.21): re-read on every render. */
+    private val hideDetails: Boolean
+        get() = store.privacyHideNotification
+
+    private fun runningTitle(): String =
+        if (hideDetails) {
+            service.getString(R.string.privacy_notification_connected)
+        } else {
+            service.getString(
+                R.string.notification_title_running,
+                StatusProvider.currentProfile
+                    ?: service.getString(R.string.notification_no_profile)
+            )
+        }
+
     private val builder = NotificationCompat.Builder(service, StaticNotificationModule.CHANNEL_ID)
         .setSmallIcon(R.drawable.ic_logo_tuxundl)
         .setOngoing(true)
         .setColor(service.getColorCompat(R.color.color_tuxundl))
         .setOnlyAlertOnce(true)
         .setShowWhen(false)
-        .setContentTitle(
-            service.getString(
-                R.string.notification_title_running,
-                service.getString(R.string.notification_no_profile)
-            )
+        .setContentTitle(runningTitle())
+        .setVisibility(
+            if (hideDetails) {
+                NotificationCompat.VISIBILITY_SECRET
+            } else {
+                NotificationCompat.VISIBILITY_PRIVATE
+            }
         )
         .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
         .setContentIntent(
@@ -48,7 +68,33 @@ class DynamicNotificationModule(service: Service) : Module<Unit>(service) {
 
     private val notificationManager = NotificationManagerCompat.from(service)
 
+    /** Re-render after the hide-details switch is toggled (1.7.21). */
+    private fun renderPrivacyState() {
+        builder
+            .setContentTitle(runningTitle())
+            .setVisibility(
+                if (hideDetails) {
+                    NotificationCompat.VISIBILITY_SECRET
+                } else {
+                    NotificationCompat.VISIBILITY_PRIVATE
+                }
+            )
+        if (hideDetails) {
+            builder.setContentText(null).setSubText(null)
+            notificationManager.notify(
+                R.id.nf_clash_status,
+                builder.build()
+            )
+        } else {
+            update()
+        }
+    }
+
     private fun update() {
+        // Hidden: no rates or totals to refresh, and the per-second
+        // repost would only waste battery (1.7.21).
+        if (hideDetails) return
+
         val now = Clash.queryTrafficNow()
         val total = Clash.queryTrafficTotal()
 
@@ -87,6 +133,10 @@ class DynamicNotificationModule(service: Service) : Module<Unit>(service) {
             addAction(Intents.ACTION_PROFILE_LOADED)
         }
 
+        val privacyChanged = receiveBroadcast(capacity = Channel.CONFLATED) {
+            addAction(Intents.ACTION_PRIVACY_NOTIFICATION_CHANGED)
+        }
+
         val ticker = ticker(TimeUnit.SECONDS.toMillis(1))
 
         while (true) {
@@ -100,13 +150,10 @@ class DynamicNotificationModule(service: Service) : Module<Unit>(service) {
                     }
                 }
                 profileLoaded.onReceive {
-                    builder.setContentTitle(
-                        service.getString(
-                            R.string.notification_title_running,
-                            StatusProvider.currentProfile
-                                ?: service.getString(R.string.notification_no_profile)
-                        )
-                    )
+                    builder.setContentTitle(runningTitle())
+                }
+                privacyChanged.onReceive {
+                    renderPrivacyState()
                 }
                 if (shouldUpdate) {
                     ticker.onReceive {

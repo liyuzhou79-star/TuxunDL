@@ -12,6 +12,7 @@ class SettingsDesign(context: Context) : Design<SettingsDesign.Request>(context)
     enum class Request {
         StartApp, StartNetwork, StartOverride, StartMetaFeature, StartAppearance, StartRules, CheckUpdate,
         StartAccessControl, StartCustomDns, StartBackup, OpenCrashRecord,
+        StartMorePrivacy,
     }
 
     private val binding = DesignSettingsBinding

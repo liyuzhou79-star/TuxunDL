@@ -88,9 +88,7 @@ class SettingsActivity : BaseActivity<SettingsDesign>() {
         runCatching {
             val config = withClash { queryOverride(Clash.OverrideSlot.Persist) }
             persistOverride = config
-            uiState.allowLan = config.allowLan == true
             uiState.ipv6Enabled = config.ipv6 != false
-            uiState.snifferEnabled = config.sniffer.enable == true
             uiState.privacyOverrideLoaded = true
         }
 
@@ -124,6 +122,8 @@ class SettingsActivity : BaseActivity<SettingsDesign>() {
                             startActivity(BackupActivity::class.intent)
                         SettingsDesign.Request.OpenCrashRecord ->
                             startActivity(CrashRecordActivity::class.intent)
+                        SettingsDesign.Request.StartMorePrivacy ->
+                            startActivity(MorePrivacyActivity::class.intent)
                         SettingsDesign.Request.CheckUpdate ->
                             checkUpdate()
                     }
@@ -284,6 +284,25 @@ class SettingsActivity : BaseActivity<SettingsDesign>() {
         // 1.7.15: the user may have cleared the record on the
         // record page — re-read so the entry subtitle follows.
         uiState.crashRecordSummary = CrashLog.peekSummary(this)
+
+        // 1.7.21: the More Privacy page edits the same privacy
+        // switches — re-read them (and the override behind IPv6)
+        // so coming back never shows a stale row.
+        uiState.hideAppIcon = uiStore.hideAppIcon
+        uiState.hideIconRecoveryCode = uiStore.hideIconRecoveryCode
+        uiState.appLockEnabled = AppLock.isConfigured(uiStore)
+        uiState.appLockType = uiStore.appLockType
+        uiState.appLockBiometric = uiStore.appLockBiometric
+        launch {
+            runCatching {
+                val config = withClash {
+                    queryOverride(Clash.OverrideSlot.Persist)
+                }
+                persistOverride = config
+                uiState.ipv6Enabled = config.ipv6 != false
+                uiState.privacyOverrideLoaded = true
+            }
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -297,7 +316,6 @@ class SettingsActivity : BaseActivity<SettingsDesign>() {
         uiState.appLanguage = uiStore.appLanguage
         uiState.hideAppIcon = uiStore.hideAppIcon
         uiState.hideIconRecoveryCode = uiStore.hideIconRecoveryCode
-        uiState.hideFromRecents = uiStore.hideFromRecents
         uiState.appLockEnabled = AppLock.isConfigured(uiStore)
         uiState.appLockType = uiStore.appLockType
         uiState.appLockBiometric = uiStore.appLockBiometric
@@ -396,28 +414,9 @@ class SettingsActivity : BaseActivity<SettingsDesign>() {
                             uiStore.hideIconRecoveryCode = code
                             uiState.hideIconRecoveryCode = code
                         },
-                        onHideFromRecentsChange = { hide ->
-                            uiStore.hideFromRecents = hide
-                            uiState.hideFromRecents = hide
-
-                            // BaseActivity applies the flag at create
-                            // time, so sweep a recreate like the app
-                            // settings page did.
-                            ApplicationObserver.createdActivities.forEach {
-                                it.recreate()
-                            }
-                        },
-                        onAllowLanChange = { allow ->
-                            uiState.allowLan = allow
-                            patchPersistOverride { it.allowLan = allow }
-                        },
                         onIpv6Change = { on ->
                             uiState.ipv6Enabled = on
                             patchPersistOverride { it.ipv6 = on }
-                        },
-                        onSnifferChange = { on ->
-                            uiState.snifferEnabled = on
-                            patchPersistOverride { it.sniffer.enable = on }
                         },
                         onAppLockChanged = {
                             uiState.appLockEnabled =

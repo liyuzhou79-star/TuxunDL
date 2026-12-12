@@ -324,6 +324,16 @@
     <string name="privacy_ipv6_summary">Выключено — принудительно IPv4 и меньше риск утечки IPv6. Использует общую конфигурацию переопределения — применяется при следующем подключении.</string>
     <string name="privacy_sniffer">Перехват трафика</string>
     <string name="privacy_sniffer_summary">Определяет реальный домен соединений, чтобы правила маршрутизации совпадали точнее. Использует общую конфигурацию переопределения — применяется при следующем подключении.</string>
+    <string name="privacy_more">Ещё о приватности</string>
+    <string name="privacy_more_summary">Все настройки приватности в одном месте, включая скрытие из недавних, доступ из локальной сети и сниффинг трафика.</string>
+    <string name="privacy_group_leak">Защита от утечек</string>
+    <string name="privacy_group_peek">Защита от подглядывания</string>
+    <string name="privacy_anti_screenshot">Блокировка скриншотов</string>
+    <string name="privacy_anti_screenshot_summary">Скриншоты и запись экрана в этом приложении блокируются, а миниатюра в недавних остаётся пустой.</string>
+    <string name="privacy_anti_screenshot_by_lock">Всегда включено, пока задан замок приложения.</string>
+    <string name="privacy_hide_notification">Скрывать детали уведомления</string>
+    <string name="privacy_hide_notification_summary">Уведомление о подключении показывает только «подключено» — без имени профиля и трафика, и ничего на экране блокировки.</string>
+    <string name="privacy_relock_need_lock">Сначала настройте замок приложения</string>
     <string name="hide_icon_confirm_title">Скрыть значок приложения?</string>
     <string name="hide_icon_confirm_body">Значок TuxunDL исчезнет с главного экрана.\n\nЧтобы вернуться, наберите *#*#%1$s#*#* в приложении «Телефон»: значок вернётся и появится уведомление — нажмите на него, чтобы открыть TuxunDL.\n\nНекоторые приложения «Телефон» не передают код приложению. Если набор ничего не даёт, откройте «Настройки → Приложения → TuxunDL → Открыть».</string>
     <string name="hide_icon_confirm_action">Скрыть</string>

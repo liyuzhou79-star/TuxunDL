@@ -13,9 +13,12 @@ import com.tuxundl.android.common.constants.Components
 import com.tuxundl.android.common.constants.Intents
 import com.tuxundl.android.service.R
 import com.tuxundl.android.service.StatusProvider
+import com.tuxundl.android.service.store.ServiceStore
 import kotlinx.coroutines.channels.Channel
 
 class StaticNotificationModule(service: Service) : Module<Unit>(service) {
+    private val store = ServiceStore(service)
+
     private val builder = NotificationCompat.Builder(service, CHANNEL_ID)
         .setSmallIcon(R.drawable.ic_logo_tuxundl)
         .setOngoing(true)
@@ -33,25 +36,53 @@ class StaticNotificationModule(service: Service) : Module<Unit>(service) {
             )
         )
 
+    private fun render() {
+        // Hide-details switch (1.7.21): same rule as the dynamic
+        // module — connected only, nothing on the lock screen.
+        val hideDetails = store.privacyHideNotification
+
+        val notification = if (hideDetails) {
+            builder
+                .setContentTitle(
+                    service.getString(
+                        R.string.privacy_notification_connected
+                    )
+                )
+                .setContentText(null)
+                .setVisibility(NotificationCompat.VISIBILITY_SECRET)
+                .build()
+        } else {
+            val profileName = StatusProvider.currentProfile
+                ?: service.getString(R.string.notification_no_profile)
+
+            builder
+                .setContentTitle(
+                    service.getString(
+                        R.string.notification_title_running, profileName
+                    )
+                )
+                .setContentText(service.getText(R.string.running))
+                .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                .build()
+        }
+
+        service.startForegroundCompat(R.id.nf_clash_status, notification)
+    }
+
     override suspend fun run() {
         val loaded = receiveBroadcast(capacity = Channel.CONFLATED) {
             addAction(Intents.ACTION_PROFILE_LOADED)
         }
 
+        val privacyChanged = receiveBroadcast(capacity = Channel.CONFLATED) {
+            addAction(Intents.ACTION_PRIVACY_NOTIFICATION_CHANGED)
+        }
+
         while (true) {
-            loaded.receive()
-
-            val profileName = StatusProvider.currentProfile
-                ?: service.getString(R.string.notification_no_profile)
-
-            val notification = builder
-                .setContentTitle(
-                    service.getString(R.string.notification_title_running, profileName)
-                )
-                .setContentText(service.getText(R.string.running))
-                .build()
-
-            service.startForegroundCompat(R.id.nf_clash_status, notification)
+            kotlinx.coroutines.selects.select<Unit> {
+                loaded.onReceive { render() }
+                privacyChanged.onReceive { render() }
+            }
         }
     }
 

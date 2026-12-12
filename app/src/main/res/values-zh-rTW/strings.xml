@@ -311,6 +311,16 @@
     <string name="privacy_ipv6_summary">關閉後連接全部走 IPv4，可減少 IPv6 泄漏。與覆寫設定同源，下次連接生效。</string>
     <string name="privacy_sniffer">流量嗅探</string>
     <string name="privacy_sniffer_summary">識別連接的真實域名，讓分流規則匹配更準。與覆寫設定同源，下次連接生效。</string>
+    <string name="privacy_more">更多隱私</string>
+    <string name="privacy_more_summary">全部隱私設定都在這裡，包括從最近任務隱藏、允許區域網路和流量嗅探。</string>
+    <string name="privacy_group_leak">防洩漏</string>
+    <string name="privacy_group_peek">防偷看</string>
+    <string name="privacy_anti_screenshot">防截圖錄影</string>
+    <string name="privacy_anti_screenshot_summary">開啟後本應用內不能截圖錄影，最近任務縮圖為空白。</string>
+    <string name="privacy_anti_screenshot_by_lock">應用鎖開啟時始終防截圖。</string>
+    <string name="privacy_hide_notification">通知隱藏細節</string>
+    <string name="privacy_hide_notification_summary">連線通知只顯示已連線，不顯示訂閱名與流量，鎖定畫面上不顯示內容。</string>
+    <string name="privacy_relock_need_lock">先開啟應用鎖</string>
     <string name="hide_icon_confirm_title">隱藏桌面圖示？</string>
     <string name="hide_icon_confirm_body">TuxunDL 的圖示會從桌面消失。\n\n想回來時，在撥號鍵盤輸入 *#*#%1$s#*#*：圖示會恢復，還會跳出一則通知，點通知就能開啟 TuxunDL。\n\n有些撥號鍵盤不會把恢復碼傳給應用程式；如果撥號沒反應，去「設定 → 應用程式 → TuxunDL → 開啟」。</string>
     <string name="hide_icon_confirm_action">隱藏</string>

@@ -77,3 +77,9 @@ fun Context.sendClashStopped(reason: String?) {
         )
     )
 }
+
+fun Context.sendPrivacyNotificationChanged() {
+    sendBroadcastSelf(
+        Intent(Intents.ACTION_PRIVACY_NOTIFICATION_CHANGED)
+    )
+}

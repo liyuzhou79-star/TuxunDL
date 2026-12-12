@@ -1,0 +1,398 @@
+package com.tuxundl.android.ui
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import com.tuxundl.android.R
+import com.tuxundl.android.design.store.UiStore
+import com.tuxundl.android.design.R as DesignR
+
+/**
+ * State for the More Privacy page (1.7.21). Every field mirrors the
+ * one storage key behind its row — the same keys the settings home
+ * reads — and the activity re-reads them on resume, so the two
+ * pages can never disagree.
+ */
+class MorePrivacyUiState {
+    /** True once the persistent override has been read. */
+    var overrideLoaded by mutableStateOf(false)
+
+    /** Persistent-override allow-lan. */
+    var allowLan by mutableStateOf(false)
+
+    /** Persistent-override ipv6. */
+    var ipv6Enabled by mutableStateOf(true)
+
+    /** Persistent-override sniffer switch. */
+    var snifferEnabled by mutableStateOf(false)
+
+    /** Whether the app lock is configured. */
+    var appLockEnabled by mutableStateOf(false)
+
+    /** App-lock kind: 0 pattern / 1 PIN / 2 password. */
+    var appLockType by mutableStateOf(1)
+
+    /** Whether biometric unlock is offered. */
+    var appLockBiometric by mutableStateOf(true)
+
+    /** Whether this device has a strong biometric enrolled. */
+    var biometricAvailable by mutableStateOf(false)
+
+    /** Minutes before the lock re-engages; 0 = immediately. */
+    var appLockRelockMinutes by mutableStateOf(1)
+
+    /** Anti-screenshot switch (UiStore.privacyAntiScreenshot). */
+    var antiScreenshot by mutableStateOf(false)
+
+    /** Hide notification details (ServiceStore). */
+    var hideNotification by mutableStateOf(false)
+
+    /** Hide the launcher icon. */
+    var hideAppIcon by mutableStateOf(false)
+
+    /** Custom dialer recovery code; empty = default. */
+    var hideIconRecoveryCode by mutableStateOf("")
+
+    /** Hide the app from the recents list. */
+    var hideFromRecents by mutableStateOf(false)
+}
+
+/**
+ * More Privacy (1.7.21): every privacy setting in one place,
+ * grouped by what it protects against. Rows land version by
+ * version as their features ship — a row only appears once it
+ * really works, never as a dead switch.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun MorePrivacyScreen(
+    state: MorePrivacyUiState,
+    onAllowLanChange: (Boolean) -> Unit,
+    onIpv6Change: (Boolean) -> Unit,
+    onSnifferChange: (Boolean) -> Unit,
+    onAppLockChanged: () -> Unit,
+    onAppLockBiometricChange: (Boolean) -> Unit,
+    onRelockMinutesChange: (Int) -> Unit,
+    onAntiScreenshotChange: (Boolean) -> Unit,
+    onHideNotificationChange: (Boolean) -> Unit,
+    onHideAppIconChange: (Boolean) -> Unit,
+    onHideIconRecoveryCodeChange: (String) -> Unit,
+    onHideFromRecentsChange: (Boolean) -> Unit,
+    onBack: () -> Unit,
+) {
+    var showAppLockSetup by remember { mutableStateOf(false) }
+    var showRelockPicker by remember { mutableStateOf(false) }
+    var showHideIconConfirm by remember { mutableStateOf(false) }
+    var showRecoveryCodeEditor by remember { mutableStateOf(false) }
+
+    Scaffold(
+        topBar = {
+            SubTopBar(
+                title = stringResource(R.string.privacy_more),
+                onBack = onBack,
+            )
+        },
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .tuxunPageEnter()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            SettingsSectionTitle(
+                text = stringResource(R.string.privacy_group_leak),
+                first = true,
+            )
+            SettingsSwitchCard(
+                icon = DesignR.drawable.ic_baseline_dns,
+                title = stringResource(DesignR.string.allow_lan),
+                summary = stringResource(R.string.privacy_allow_lan_summary),
+                checked = state.allowLan,
+                onCheckedChange = onAllowLanChange,
+                enabled = state.overrideLoaded,
+            )
+            SettingsSwitchCard(
+                icon = DesignR.drawable.ic_baseline_vpn_lock,
+                title = stringResource(DesignR.string.ipv6),
+                summary = stringResource(R.string.privacy_ipv6_summary),
+                checked = state.ipv6Enabled,
+                onCheckedChange = onIpv6Change,
+                enabled = state.overrideLoaded,
+            )
+            SettingsSwitchCard(
+                icon = DesignR.drawable.ic_baseline_search,
+                title = stringResource(R.string.privacy_sniffer),
+                summary = stringResource(R.string.privacy_sniffer_summary),
+                checked = state.snifferEnabled,
+                onCheckedChange = onSnifferChange,
+                enabled = state.overrideLoaded,
+            )
+
+            SettingsSectionTitle(
+                text = stringResource(R.string.privacy_group_peek),
+            )
+            SettingsEntryCard(
+                icon = DesignR.drawable.ic_baseline_key,
+                title = stringResource(R.string.app_lock),
+                trailing = {
+                    Text(
+                        text = stringResource(
+                            if (state.appLockEnabled) {
+                                when (state.appLockType) {
+                                    0 -> R.string.app_lock_type_pattern
+                                    2 -> R.string.app_lock_type_password
+                                    else -> R.string.app_lock_type_pin
+                                }
+                            } else {
+                                R.string.app_lock_off
+                            },
+                        ),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                },
+                onClick = { showAppLockSetup = true },
+            )
+            AnimatedVisibility(
+                visible = state.appLockEnabled &&
+                    state.biometricAvailable,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut(),
+            ) {
+                SettingsSwitchCard(
+                    icon = DesignR.drawable.ic_baseline_fingerprint,
+                    title = stringResource(R.string.app_lock_biometric),
+                    summary = stringResource(
+                        R.string.app_lock_biometric_summary,
+                    ),
+                    checked = state.appLockBiometric,
+                    onCheckedChange = onAppLockBiometricChange,
+                )
+            }
+            SettingsEntryCard(
+                icon = DesignR.drawable.ic_baseline_schedule,
+                title = stringResource(R.string.app_lock_relock),
+                summary = if (state.appLockEnabled) {
+                    null
+                } else {
+                    stringResource(R.string.privacy_relock_need_lock)
+                },
+                trailing = {
+                    if (state.appLockEnabled) {
+                        Text(
+                            text = if (state.appLockRelockMinutes == 0) {
+                                stringResource(
+                                    R.string.app_lock_relock_immediate,
+                                )
+                            } else {
+                                stringResource(
+                                    R.string.app_lock_relock_minutes,
+                                    state.appLockRelockMinutes,
+                                )
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme
+                                .onSurfaceVariant,
+                        )
+                    }
+                },
+                enabled = state.appLockEnabled,
+                onClick = { showRelockPicker = true },
+            )
+            SettingsSwitchCard(
+                icon = R.drawable.ic_baseline_fullscreen,
+                title = stringResource(R.string.privacy_anti_screenshot),
+                summary = if (state.appLockEnabled) {
+                    stringResource(R.string.privacy_anti_screenshot_summary) +
+                        " " +
+                        stringResource(R.string.privacy_anti_screenshot_by_lock)
+                } else {
+                    stringResource(R.string.privacy_anti_screenshot_summary)
+                },
+                checked = state.antiScreenshot,
+                onCheckedChange = onAntiScreenshotChange,
+            )
+            SettingsSwitchCard(
+                icon = DesignR.drawable.ic_baseline_notifications_off,
+                title = stringResource(R.string.privacy_hide_notification),
+                summary = stringResource(
+                    R.string.privacy_hide_notification_summary,
+                ),
+                checked = state.hideNotification,
+                onCheckedChange = onHideNotificationChange,
+            )
+            SettingsSwitchCard(
+                icon = DesignR.drawable.ic_baseline_hide,
+                title = stringResource(DesignR.string.hide_app_icon_title),
+                summary = stringResource(
+                    R.string.hide_icon_summary,
+                    state.hideIconRecoveryCode.ifEmpty {
+                        UiStore.DEFAULT_RECOVERY_CODE
+                    },
+                ),
+                checked = state.hideAppIcon,
+                onCheckedChange = { hide ->
+                    if (hide) {
+                        showHideIconConfirm = true
+                    } else {
+                        onHideAppIconChange(false)
+                    }
+                },
+            )
+            SettingsEntryCard(
+                icon = DesignR.drawable.ic_baseline_restore,
+                title = stringResource(R.string.recovery_code_title),
+                summary = stringResource(R.string.recovery_code_summary),
+                trailing = {
+                    Text(
+                        text = stringResource(
+                            if (state.hideIconRecoveryCode.isEmpty()) {
+                                R.string.recovery_code_default
+                            } else {
+                                R.string.recovery_code_custom
+                            },
+                        ),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                },
+                onClick = { showRecoveryCodeEditor = true },
+            )
+            SettingsSwitchCard(
+                icon = DesignR.drawable.ic_baseline_stack,
+                title = stringResource(DesignR.string.hide_from_recents_title),
+                summary = stringResource(DesignR.string.hide_from_recents_desc),
+                checked = state.hideFromRecents,
+                onCheckedChange = onHideFromRecentsChange,
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+        }
+    }
+
+    if (showAppLockSetup) {
+        AppLockSetupDialog(
+            onDismiss = { showAppLockSetup = false },
+            onChanged = onAppLockChanged,
+        )
+    }
+
+    if (showRelockPicker) {
+        RelockPickerDialog(
+            currentMinutes = state.appLockRelockMinutes,
+            onSelect = { minutes ->
+                showRelockPicker = false
+                onRelockMinutesChange(minutes)
+            },
+            onDismiss = { showRelockPicker = false },
+        )
+    }
+
+    if (showHideIconConfirm) {
+        HideIconConfirmDialog(
+            recoveryCode = state.hideIconRecoveryCode,
+            onConfirm = {
+                showHideIconConfirm = false
+                onHideAppIconChange(true)
+            },
+            onDismiss = { showHideIconConfirm = false },
+        )
+    }
+
+    if (showRecoveryCodeEditor) {
+        RecoveryCodeEditorDialog(
+            recoveryCode = state.hideIconRecoveryCode,
+            onSave = { code ->
+                showRecoveryCodeEditor = false
+                onHideIconRecoveryCodeChange(code)
+            },
+            onDismiss = { showRecoveryCodeEditor = false },
+        )
+    }
+}
+
+/**
+ * Relock timeout picker: the same choices AppLockSetup offers
+ * (immediately / 1 / 5 / 10 / 30 minutes), writing the same key.
+ */
+@Composable
+private fun RelockPickerDialog(
+    currentMinutes: Int,
+    onSelect: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(text = stringResource(R.string.app_lock_relock)) },
+        text = {
+            Column {
+                listOf(0, 1, 5, 10, 30).forEach { minutes ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSelect(minutes) }
+                            .padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(
+                            selected = currentMinutes == minutes,
+                            onClick = { onSelect(minutes) },
+                        )
+                        Text(
+                            text = if (minutes == 0) {
+                                stringResource(
+                                    R.string.app_lock_relock_immediate,
+                                )
+                            } else {
+                                stringResource(
+                                    R.string.app_lock_relock_minutes,
+                                    minutes,
+                                )
+                            },
+                            style = MaterialTheme.typography.bodyLarge,
+                            modifier = Modifier.padding(start = 8.dp),
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(text = stringResource(DesignR.string.cancel))
+            }
+        },
+    )
+}
