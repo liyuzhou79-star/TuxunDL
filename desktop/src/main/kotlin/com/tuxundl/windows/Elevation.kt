@@ -190,19 +190,30 @@ object Elevation {
      * but #22, a second call while one is in flight returns
      * [RelaunchResult.Waiting] at once instead of stacking
      * another prompt.
+     *
+     * #78: [connectNow] carries the user's connect intent across
+     * the restart — the new instance gets a --connect-now argument
+     * and connects on its own instead of waiting for a second
+     * click when auto-connect is off.
      */
-    suspend fun relaunchElevated(): RelaunchResult {
+    suspend fun relaunchElevated(
+        connectNow: Boolean = false,
+    ): RelaunchResult {
         if (!relaunchInFlight.compareAndSet(false, true)) {
             return RelaunchResult.Waiting
         }
         try {
-            return withContext(Dispatchers.IO) { relaunchElevatedLocked() }
+            return withContext(Dispatchers.IO) {
+                relaunchElevatedLocked(connectNow)
+            }
         } finally {
             relaunchInFlight.set(false)
         }
     }
 
-    private fun relaunchElevatedLocked(): RelaunchResult {
+    private fun relaunchElevatedLocked(
+        connectNow: Boolean,
+    ): RelaunchResult {
         val launcher = launcherPath()
             ?: return RelaunchResult.Failed(
                 "找不到安装后的启动器。开发运行（java.exe 直接跑）下没有安装启动器，" +
@@ -226,14 +237,28 @@ object Elevation {
             )
         }
         val escaped = launcher.absolutePath.replace("'", "''")
+        // #78: same ArgumentList string, space-separated, so the
+        // new instance sees --connect-now as its own argument.
+        val connectArg = if (connectNow) " --connect-now" else ""
         val exitCode = try {
             val process = ProcessBuilder(
                 "powershell", "-NoProfile", "-Command",
                 "try { \$p = Start-Process -FilePath '$escaped' " +
-                    "-ArgumentList '$HANDOFF_ARG_PREFIX$token' " +
+                    "-ArgumentList '$HANDOFF_ARG_PREFIX$token$connectArg' " +
                     "-Verb RunAs -PassThru; " +
                     "if (\$null -eq \$p) { exit 2 }; exit 0 } " +
-                    "catch { if (\$_.Exception.Message -match 'cancel') { exit 1 }; exit 2 }",
+                    // #75: a refused UAC prompt is HRESULT
+                    // 0x800704C7 (ERROR_CANCELLED, signed
+                    // -2147023673), usually wrapped so the
+                    // Win32Exception sits in InnerException.
+                    // Check the code first — the message text is
+                    // localized (Chinese Windows never says
+                    // "cancel") — and keep the text match only
+                    // as a fallback.
+                    "catch { if (\$_.Exception.HResult -eq -2147023673 -or " +
+                    "(\$null -ne \$_.Exception.InnerException -and " +
+                    "\$_.Exception.InnerException.HResult -eq -2147023673) -or " +
+                    "\$_.Exception.Message -match 'cancel') { exit 1 }; exit 2 }",
             ).redirectErrorStream(true).start()
             // Drain the output so a chatty PowerShell cannot block
             // on a full pipe, then wait for its exit code.
