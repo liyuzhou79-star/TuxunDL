@@ -6,6 +6,8 @@ repository under the same GPLv3 license as the Android edition.
 - Package identity: `com.tuxundl.windows`
 - Versioning restarts at 1.0.0 and is independent of the Android app
 - Releases are tagged `win-v<version>` (Android uses plain `v<version>`)
+- The user interface is currently in Simplified Chinese only
+  (Chinese-only UI for now); there is no language switch yet
 
 ## Stack
 

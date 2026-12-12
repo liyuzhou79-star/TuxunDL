@@ -87,10 +87,13 @@ internal fun OnboardingScreen(onFinish: () -> Unit, onExit: () -> Unit) {
         mutableStateOf<List<String>>(emptyList())
     }
     // Hoisted so the footer can gate "同意并继续" on the disclaimer
-    // actually having been scrolled to the end.
+    // actually having been scrolled to the end. maxValue stays
+    // Int.MAX_VALUE until the first layout pass measures the
+    // content, so that state must never count as read.
     val disclaimerScroll = rememberScrollState()
-    val disclaimerRead = disclaimerScroll.maxValue == 0 ||
-        disclaimerScroll.value >= disclaimerScroll.maxValue - 8
+    val disclaimerRead = disclaimerScroll.maxValue != Int.MAX_VALUE &&
+        (disclaimerScroll.maxValue == 0 ||
+            disclaimerScroll.value >= disclaimerScroll.maxValue - 8)
 
     Column(
         modifier = Modifier
