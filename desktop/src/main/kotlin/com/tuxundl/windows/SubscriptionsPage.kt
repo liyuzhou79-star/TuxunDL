@@ -33,6 +33,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
+import java.awt.Toolkit
+import java.awt.datatransfer.StringSelection
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -48,6 +50,68 @@ private fun fmtBytes(bytes: Long): String = when {
     bytes < 1024 * 1024 -> "%.1f KB".format(bytes / 1024.0)
     bytes < 1024 * 1024 * 1024 -> "%.1f MB".format(bytes / 1024.0 / 1024.0)
     else -> "%.2f GB".format(bytes / 1024.0 / 1024.0 / 1024.0)
+}
+
+/** Sort orders offered above the subscription list. */
+private enum class SubscriptionSortMode(val label: String) {
+    PINNED_FIRST("置顶优先"),
+    NAME("名称"),
+    EXPIRY("到期时间"),
+}
+
+/**
+ * Display order for the subscription list. Pinned subscriptions
+ * stay ahead of the rest in EVERY mode: pinning is an explicit
+ * "keep this on top", so switching the sort must not bury a
+ * pinned card. The chosen mode only orders each of the two
+ * groups (pinned / unpinned) internally. Display-only — the
+ * stored list itself is never reordered.
+ *
+ * NAME sorts case-insensitively and ties keep list order (the
+ * sort is stable). EXPIRY puts the soonest expiry first;
+ * subscriptions with no plausible expiry (expireAt unset, or
+ * outside the range the card is willing to format) go last in
+ * their group.
+ */
+private fun sortSubscriptions(
+    subscriptions: List<Subscription>,
+    pinned: Set<String>,
+    mode: SubscriptionSortMode,
+): List<Subscription> = when (mode) {
+    SubscriptionSortMode.PINNED_FIRST ->
+        subscriptions.sortedBy { if (it.id in pinned) 0 else 1 }
+    SubscriptionSortMode.NAME ->
+        subscriptions.sortedWith(
+            compareBy<Subscription> { if (it.id in pinned) 0 else 1 }
+                .thenBy { it.name.lowercase(Locale.getDefault()) },
+        )
+    SubscriptionSortMode.EXPIRY ->
+        subscriptions.sortedWith(
+            compareBy<Subscription> { if (it.id in pinned) 0 else 1 }
+                .thenBy {
+                    if (it.expireAt in 1L..4102444800L) {
+                        it.expireAt
+                    } else {
+                        Long.MAX_VALUE
+                    }
+                },
+        )
+}
+
+/**
+ * Copy text to the system clipboard via AWT. Returns false
+ * instead of throwing when the clipboard is unavailable
+ * (headless session, another app holding it, ...), so the
+ * caller can say so plainly. Deliberately duplicated in the
+ * nodes / rules pages rather than shared across files: the
+ * pages stay file-isolated.
+ */
+private fun copyToClipboard(text: String): Boolean = try {
+    Toolkit.getDefaultToolkit().systemClipboard
+        .setContents(StringSelection(text), null)
+    true
+} catch (e: Exception) {
+    false
 }
 
 /**
@@ -144,6 +208,11 @@ fun SubscriptionsPage() {
     // render ahead of the rest, each group keeping its list order.
     var pinned by remember {
         mutableStateOf(SettingsStore.pinnedSubscriptions())
+    }
+    // List sort order; page-local only, deliberately not
+    // persisted — reopening the page starts at pinned-first.
+    var sortMode by remember {
+        mutableStateOf(SubscriptionSortMode.PINNED_FIRST)
     }
     // Subscription waiting on the delete confirmation, with
     // whether it is the current one (deleting that also clears
@@ -335,12 +404,9 @@ fun SubscriptionsPage() {
 
         Spacer(Modifier.height(20.dp))
 
-        // Stable sort: pinned subscriptions first, both groups in
-        // their underlying list order. Display-only — the stored
-        // list itself is never reordered.
-        val ordered = subscriptions.sortedBy {
-            if (it.id in pinned) 0 else 1
-        }
+        // Display order per the chosen sort mode; pinned cards
+        // stay first in every mode (see sortSubscriptions).
+        val ordered = sortSubscriptions(subscriptions, pinned, sortMode)
 
         // One-line summary above the list: how many subscriptions
         // there are, and how many need attention soon — counted
@@ -362,6 +428,35 @@ fun SubscriptionsPage() {
             )
 
             Spacer(Modifier.height(10.dp))
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "排序",
+                    color = TextDim,
+                    fontSize = 13.sp,
+                )
+                Spacer(Modifier.width(4.dp))
+                SubscriptionSortMode.entries.forEach { mode ->
+                    TextButton(onClick = { sortMode = mode }) {
+                        Text(
+                            text = mode.label,
+                            color = if (mode == sortMode) {
+                                Indigo
+                            } else {
+                                TextDim
+                            },
+                            fontSize = 13.sp,
+                            fontWeight = if (mode == sortMode) {
+                                FontWeight.Bold
+                            } else {
+                                FontWeight.Normal
+                            },
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(6.dp))
         }
 
         LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -414,6 +509,14 @@ fun SubscriptionsPage() {
                             .onFailure {
                                 status = activateFailureReason(it)
                             }
+                    },
+                    onCopyLink = {
+                        status = if (copyToClipboard(sub.url)) {
+                            "已复制 ${sub.name} 的订阅链接" +
+                                "（链接含凭证，请勿外发）"
+                        } else {
+                            "复制链接失败，请重试"
+                        }
                     },
                     onDelete = {
                         pendingDelete =
@@ -484,6 +587,7 @@ private fun SubscriptionCard(
     onTogglePin: () -> Unit,
     onUpdate: () -> Unit,
     onActivate: () -> Unit,
+    onCopyLink: () -> Unit,
     onDelete: () -> Unit,
 ) {
     Card(
@@ -585,6 +689,11 @@ private fun SubscriptionCard(
                 }
                 TextButton(enabled = !busy, onClick = onActivate) {
                     Text("设为当前")
+                }
+                // Copying the link is read-only: never locked,
+                // not even while this card is updating.
+                TextButton(onClick = onCopyLink) {
+                    Text("复制链接")
                 }
                 TextButton(enabled = !busy, onClick = onDelete) {
                     Text("删除")
