@@ -92,20 +92,21 @@ jobs:
           versionCode: ${{ steps.process-version.outputs.versonCode }}
           versionName: ${{ steps.process-version.outputs.versonName }}
       
-      # If any change found, commit it and push
+      # If the version rewrite actually changed build.gradle.kts,
+      # commit it back. Coordinators bump the version before release,
+      # so this is normally a no-op; never fail the release over it
+      # (the APK already carries the right version either way).
       - name: Commit and push if changes
         run: |
-          changes=$(git diff --name-only origin/main | wc -l)
-          if [ $changes -gt 0 ]
+          if ! git diff --quiet build.gradle.kts
           then
             newVersionName=${{ steps.process-version.outputs.versonName }}
             newVersionCode=${{ steps.process-version.outputs.versonCode }}
             git config --global user.name 'GitHub Action'
             git config --global user.email 'action@github.com'
             git add build.gradle.kts
-            git commit -am "Bump version to $newVersionName ($newVersionCode)"
-            git tag "v$newVersionName"
-            git push --follow-tags
+            git commit -m "Bump version to $newVersionName ($newVersionCode)" || true
+            git push || echo "version-bump push failed; continuing"
           fi
 
       - name: Update CA
@@ -152,12 +153,19 @@ jobs:
           cp "app/build/outputs/apk/free/release/output-metadata.json" "release-assets/output-metadata-free.json"
           ls -l release-assets
 
-      - name: Tag Repo
-        uses: richardsimko/update-tag@v3
+      # The release tag is created before dispatch (the workflow
+      # token lost git/refs write access on 2026-12-12:
+      # update-tag failed with "Resource not accessible by
+      # integration" on both create and update). Upload Release
+      # below attaches to the existing tag. The APKs are also
+      # uploaded as a run artifact first, so they stay retrievable
+      # even if release creation is denied too.
+      - name: Upload APK artifact (fallback)
+        uses: actions/upload-artifact@v4
+        if: ${{ success() }}
         with:
-          tag_name: ${{ inputs.release-tag }}
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          name: release-apks-${{ steps.process-version.outputs.versonName }}
+          path: release-assets/
 
       - name: Upload Release
         uses: softprops/action-gh-release@v3
