@@ -17,7 +17,7 @@
 ## 下载
 
 - Windows 版：`TuxunDL-1.6.20.msi` / `TuxunDL-1.6.20.exe`
-- Android 标准版（现行正式版）：`tuxundl-1.7.20-free-arm64-v8a.apk`
-- Android 老机型版（现行正式版）：`tuxundl-1.7.20-free-armeabi-v7a.apk`
+- Android 标准版（现行正式版）：`tuxundl-1.7.19-free-arm64-v8a.apk`
+- Android 老机型版（现行正式版）：`tuxundl-1.7.19-free-armeabi-v7a.apk`
 - Linux 版：`TuxunDL-1.1.2.deb` / `TuxunDL-1.1.2.AppImage`
 - Mac 版：`TuxunDL-1.0.2.dmg`
