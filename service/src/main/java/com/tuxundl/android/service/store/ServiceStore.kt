@@ -160,4 +160,18 @@ class ServiceStore(context: Context) {
         key = "kill_switch_system_lockdown",
         defaultValue = false
     )
+
+    /**
+     * Do not record traffic history (1.7.24, More Privacy): the
+     * sampler stops writing the history / daily / monthly / delay
+     * files and the chart only shows the current session. Lives
+     * here rather than UiStore because the sampler writes in the
+     * background process and must read it there every tick; this
+     * store is the cross-process one (MultiProcessPreference),
+     * same as privacyHideNotification.
+     */
+    var privacyNoTrafficHistory by store.boolean(
+        key = "privacy_no_traffic_history",
+        defaultValue = false
+    )
 }
