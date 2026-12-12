@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -157,6 +158,17 @@ internal fun SettingsPage() {
                 onValueChange = { portText = it.filter { ch -> ch.isDigit() }.take(5) },
                 singleLine = true,
                 modifier = Modifier.width(160.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = Color.White,
+                    unfocusedTextColor = Color.White,
+                    focusedContainerColor = PanelDark,
+                    unfocusedContainerColor = PanelDark,
+                    focusedBorderColor = Indigo,
+                    unfocusedBorderColor = Indigo,
+                    cursorColor = Indigo,
+                    focusedLabelColor = TextDim,
+                    unfocusedLabelColor = TextDim,
+                ),
             )
             Spacer(Modifier.width(12.dp))
             Text(
@@ -199,9 +211,17 @@ internal fun SettingsPage() {
         )
         Spacer(Modifier.height(10.dp))
         ModeChip(if (autoStart) "已开启" else "已关闭", autoStart) {
-            autoStart = !autoStart
-            SettingsStore.setAutoStart(autoStart)
-            note = if (autoStart) "开机自启已开启" else "开机自启已关闭"
+            val target = !autoStart
+            if (SettingsStore.setAutoStart(target)) {
+                autoStart = target
+                note = if (target) "开机自启已开启" else "开机自启已关闭"
+            } else {
+                note = if (target) {
+                    "开机自启设置失败：系统没让写，可能被安全软件或策略拦了"
+                } else {
+                    "开机自启关闭失败：系统没让改，可能被安全软件或策略拦了"
+                }
+            }
         }
 
         Spacer(Modifier.height(28.dp))
@@ -348,7 +368,7 @@ internal fun SettingsPage() {
         Text(text = "数据备份", color = Color.White, fontSize = 16.sp)
         Spacer(Modifier.height(4.dp))
         Text(
-            text = "把订阅列表和全部设置导出成一个 JSON 文件，换电脑或重装时导入回来。订阅的配置文件不在备份里，导入后到订阅页点「更新全部」重新拉取一次，再选一下当前订阅就行。",
+            text = "把订阅列表和全部设置导出成一个 JSON 文件，换电脑或重装时导入回来。订阅的配置文件不在备份里，导入后到订阅页点「更新全部」重新拉取一次，再选一下当前订阅就行。备份含订阅链接，请妥善保管，别随便发给别人。",
             color = TextDim,
             fontSize = 13.sp,
         )
@@ -367,7 +387,7 @@ internal fun SettingsPage() {
                             BackupManager.export(file)
                                 .onSuccess { count ->
                                     note = "备份已导出到 ${file.name}" +
-                                        "（含 $count 个订阅）"
+                                        "（含 $count 个订阅）；备份含订阅链接，请妥善保管"
                                 }
                                 .onFailure {
                                     note = "导出失败：${it.message}"
@@ -401,6 +421,7 @@ internal fun SettingsPage() {
                                     logLevel = SettingsStore.logLevel()
                                     portText =
                                         SettingsStore.mixedPort().toString()
+                                    ThemeState.reload()
                                     note = "已恢复 $count 个订阅和全部设置；" +
                                         "请到订阅页点「更新全部」重新拉取配置"
                                 }

@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -281,6 +282,17 @@ private fun SubscriptionStep() {
             label = { Text("名称（可不填）") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedTextColor = Color.White,
+                unfocusedTextColor = Color.White,
+                focusedContainerColor = PanelDark,
+                unfocusedContainerColor = PanelDark,
+                focusedBorderColor = Indigo,
+                unfocusedBorderColor = Indigo,
+                cursorColor = Indigo,
+                focusedLabelColor = TextDim,
+                unfocusedLabelColor = TextDim,
+            ),
         )
         Spacer(Modifier.height(10.dp))
         OutlinedTextField(
@@ -289,6 +301,17 @@ private fun SubscriptionStep() {
             label = { Text("订阅链接") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedTextColor = Color.White,
+                unfocusedTextColor = Color.White,
+                focusedContainerColor = PanelDark,
+                unfocusedContainerColor = PanelDark,
+                focusedBorderColor = Indigo,
+                unfocusedBorderColor = Indigo,
+                cursorColor = Indigo,
+                focusedLabelColor = TextDim,
+                unfocusedLabelColor = TextDim,
+            ),
         )
         Spacer(Modifier.height(12.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
