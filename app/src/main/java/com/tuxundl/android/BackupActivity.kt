@@ -37,6 +37,7 @@ import com.tuxundl.android.ui.theme.TuxunDLTheme
 import com.tuxundl.android.ui.theme.customSeedColor
 import com.tuxundl.android.util.AutoBackupFile
 import com.tuxundl.android.util.BackupPasswordException
+import com.tuxundl.android.util.BackupWeakEnvelopeException
 import com.tuxundl.android.util.BackupPreview
 import com.tuxundl.android.util.previewBackupJson
 import com.tuxundl.android.util.decryptBackupJson
@@ -75,8 +76,17 @@ import java.util.Locale
 class BackupActivity : BaseActivity<AppSettingsDesign>() {
     private val uiState = BackupUiState()
 
-    /** Bytes of the backup waiting to be written by the file picker. */
-    private var pendingExport: ByteArray? = null
+    /**
+     * The backup waiting to be written by the file picker, staged
+     * in a private temp file (#124). It used to be a ByteArray
+     * field: rotating while the picker was open rebuilt the
+     * activity, the bytes were gone, and picking a destination
+     * then wrote nothing and said nothing. A file survives the
+     * rebuild, and the picker callback copies from it. Deleted as
+     * soon as the callback runs, picked or cancelled.
+     */
+    private fun pendingExportFile(): File =
+        File(cacheDir, PENDING_EXPORT_FILE)
 
     /** Backup text held back by the offline dialog (1.7.22). */
     private var pendingRestoreText: String? = null
@@ -104,25 +114,75 @@ class BackupActivity : BaseActivity<AppSettingsDesign>() {
         ActivityResultContracts.CreateDocument("application/json"),
     ) { uri: Uri? ->
         lifecycleScope.launch {
-            val bytes = pendingExport
-            pendingExport = null
+            // #124: working stayed true from the export tap until
+            // here, so the picker being open never re-enabled the
+            // export buttons behind it. It clears now, whatever
+            // the picker came back with. (After a rotation the
+            // rebuilt activity starts with working=false, but the
+            // picker covers the screen until this callback runs,
+            // and the staged file below is what gets copied.)
+            uiState.working = true
+            try {
+                if (uri == null) return@launch
 
-            if (uri == null || bytes == null) return@launch
+                val staged = pendingExportFile()
+                val ok = runCatching {
+                    withContext(Dispatchers.IO) {
+                        if (!staged.isFile) {
+                            throw IllegalStateException(
+                                "Staged export is gone",
+                            )
+                        }
+                        val output = contentResolver
+                            .openOutputStream(uri)
+                            ?: throw IllegalStateException(
+                                "Cannot open output",
+                            )
+                        output.use { out ->
+                            staged.inputStream().use { input ->
+                                input.copyTo(out)
+                            }
+                        }
+                    }
+                }.isSuccess
 
-            val ok = runCatching {
-                withContext(Dispatchers.IO) {
-                    contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
-                        ?: throw IllegalStateException("Cannot open output")
+                if (ok) {
+                    uiState.resultLines =
+                        listOf(getString(R.string.backup_exported))
+                } else {
+                    uiState.snackbarHostState.showSnackbar(
+                        message = getString(
+                            R.string.backup_export_failed,
+                        ),
+                    )
                 }
-            }.isSuccess
-
-            if (ok) {
-                uiState.resultLines = listOf(getString(R.string.backup_exported))
-            } else {
-                uiState.snackbarHostState.showSnackbar(
-                    message = getString(R.string.backup_export_failed),
-                )
+            } finally {
+                withContext(Dispatchers.IO) {
+                    runCatching { pendingExportFile().delete() }
+                }
+                uiState.working = false
             }
+        }
+    }
+
+    /**
+     * Stage [bytes] in the pending-export temp file and open the
+     * system picker for it (#124). Callers keep working=true when
+     * this returns normally — the picker callback clears it — and
+     * clear it themselves when this throws, in which case no
+     * picker is open and the staged file is already removed.
+     */
+    private suspend fun launchExport(bytes: ByteArray, fileName: String) {
+        withContext(Dispatchers.IO) {
+            pendingExportFile().writeBytes(bytes)
+        }
+        try {
+            exportLauncher.launch(fileName)
+        } catch (e: Exception) {
+            withContext(Dispatchers.IO) {
+                runCatching { pendingExportFile().delete() }
+            }
+            throw e
         }
     }
 
@@ -303,6 +363,14 @@ class BackupActivity : BaseActivity<AppSettingsDesign>() {
                 startRestore(plain)
             } catch (e: BackupPasswordException) {
                 uiState.importPasswordError = true
+            } catch (e: BackupWeakEnvelopeException) {
+                // #127: downgraded envelope, refused before the
+                // password was even tried — say so, not "invalid".
+                pendingEncryptedText = null
+                uiState.showImportPasswordDialog = false
+                uiState.snackbarHostState.showSnackbar(
+                    message = getString(R.string.backup_envelope_weak),
+                )
             } catch (e: Exception) {
                 pendingEncryptedText = null
                 uiState.showImportPasswordDialog = false
@@ -450,20 +518,24 @@ class BackupActivity : BaseActivity<AppSettingsDesign>() {
 
         lifecycleScope.launch {
             uiState.working = true
+            var pickerOpen = false
 
             try {
                 val bytes = withContext(Dispatchers.IO) {
                     File(autoBackupDir(), file.name).readBytes()
                 }
 
-                pendingExport = bytes
-                exportLauncher.launch(file.name)
+                launchExport(bytes, file.name)
+                pickerOpen = true
             } catch (e: Exception) {
                 uiState.snackbarHostState.showSnackbar(
                     message = getString(R.string.backup_export_failed),
                 )
             } finally {
-                uiState.working = false
+                // #124: once the picker is open, working stays
+                // true until its callback — clearing it here let
+                // a second export overwrite the first.
+                if (!pickerOpen) uiState.working = false
             }
         }
     }
@@ -530,6 +602,7 @@ class BackupActivity : BaseActivity<AppSettingsDesign>() {
 
         lifecycleScope.launch {
             uiState.working = true
+            var pickerOpen = false
 
             try {
                 val text = withContext(Dispatchers.IO) {
@@ -538,14 +611,17 @@ class BackupActivity : BaseActivity<AppSettingsDesign>() {
                     encryptBackupJson(plain, password).toString(2)
                 }
 
-                pendingExport = text.toByteArray(Charsets.UTF_8)
-                exportLauncher.launch(file.name)
+                launchExport(
+                    text.toByteArray(Charsets.UTF_8),
+                    file.name,
+                )
+                pickerOpen = true
             } catch (e: Exception) {
                 uiState.snackbarHostState.showSnackbar(
                     message = getString(R.string.backup_export_failed),
                 )
             } finally {
-                uiState.working = false
+                if (!pickerOpen) uiState.working = false
             }
         }
     }
@@ -555,6 +631,7 @@ class BackupActivity : BaseActivity<AppSettingsDesign>() {
 
         lifecycleScope.launch {
             uiState.working = true
+            var pickerOpen = false
 
             try {
                 val profiles = withProfile { queryAll() }
@@ -576,22 +653,32 @@ class BackupActivity : BaseActivity<AppSettingsDesign>() {
                     }
                 }
 
-                pendingExport = text.toByteArray(Charsets.UTF_8)
-
                 val stamp = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
-                exportLauncher.launch("TuxunDL-backup-$stamp.json")
+                launchExport(
+                    text.toByteArray(Charsets.UTF_8),
+                    "TuxunDL-backup-$stamp.json",
+                )
+                pickerOpen = true
             } catch (e: Exception) {
                 uiState.snackbarHostState.showSnackbar(
                     message = getString(R.string.backup_export_failed),
                 )
             } finally {
-                uiState.working = false
+                if (!pickerOpen) uiState.working = false
             }
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // #124: a fresh entry (not a rotation / process-death
+        // rebuild, which carry a saved state and may still get
+        // the picker callback) drops any staged export a killed
+        // session left behind — it can hold subscription links.
+        if (savedInstanceState == null) {
+            runCatching { pendingExportFile().delete() }
+        }
 
         uiState.autoBackupEnabled = uiStore.autoBackupEnabled
         uiState.lastAutoBackupAt = uiStore.lastAutoBackupAt
@@ -827,3 +914,6 @@ private fun BackupPreviewDialog(
 
 /** Backup import ceiling in MB (#96; same 512 MB cap as Geo import). */
 private const val MAX_BACKUP_IMPORT_MB = 512
+
+/** Staged pending-export file in cacheDir (#124). */
+private const val PENDING_EXPORT_FILE = "pending-backup-export.json"

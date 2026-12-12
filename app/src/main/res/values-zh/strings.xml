@@ -116,6 +116,7 @@
     <string name="backup_exported">备份已保存。</string>
     <string name="backup_export_failed">备份失败，请再试一次。</string>
     <string name="backup_invalid">这个文件不是 TuxunDL 的备份文件。</string>
+    <string name="backup_envelope_weak">这个备份的加密强度太弱，已拒绝导入。请用当前版本重新导出一份，再导入新文件。</string>
     <string name="backup_result_profiles">设定档：已还原 %1$d 个，跳过 %2$d 个，失败 %3$d 个。</string>
     <string name="backup_result_rules">自订规则文件：已还原 %1$d 个。</string>
     <string name="backup_result_dns_yes">自订 DNS：已还原。</string>
@@ -379,16 +380,16 @@
     <string name="privacy_clear_done">已清除所选记录</string>
     <string name="privacy_log_retention">日志自动清理</string>
     <string name="privacy_log_retention_off">关闭</string>
-    <string name="privacy_log_retention_days">保留 %1$d 天</string>
+    <string name="privacy_log_retention_days">保留 %1$d 天（最新一条崩溃记录始终保留）</string>
     <string name="privacy_clipboard_clear">剪贴板自动清除</string>
-    <string name="privacy_clipboard_clear_summary">本应用复制的内容会在 60 秒后自动清除，前提是剪贴板里仍是这份内容；应用退到后台读不到剪贴板、或进程在 60 秒内被结束时不会清除，以免误删你后来复制的内容。</string>
+    <string name="privacy_clipboard_clear_summary">通过本应用复制按钮复制的内容会在 60 秒后自动清除，前提是剪贴板里仍是这份内容；应用退到后台读不到剪贴板、或进程在 60 秒内被结束时不会清除，以免误删你后来复制的内容。长按文本框复制的内容不在此范围内。</string>
     <string name="privacy_clipboard_copied">已复制，60 秒后自动清除</string>
     <string name="privacy_no_traffic_history">不记流量历史</string>
     <string name="privacy_no_traffic_history_summary">不保存流量统计，流量图只显示当前会话。</string>
     <string name="privacy_no_traffic_history_confirm">开启后将删除已记录的流量历史，确定吗？</string>
     <string name="privacy_no_traffic_history_empty">已开启不记流量历史</string>
     <string name="privacy_no_traffic_history_go_close">去更多隐私关闭</string>
-    <string name="privacy_backup_password_too_short">密码至少 6 位</string>
+    <string name="privacy_backup_password_too_short">密码至少 8 位</string>
     <string name="privacy_backup_password_mismatch">两次输入的密码不一致</string>
     <string name="privacy_backup_password_show">显示</string>
     <string name="privacy_backup_password_hide">隐藏</string>
@@ -439,6 +440,8 @@
     <string name="app_lock_biometric_prompt_title">解锁 TuxunDL</string>
     <string name="app_lock_biometric_prompt_subtitle">验证是你在操作</string>
     <string name="app_lock_biometric_negative">用其他方式</string>
+    <string name="app_lock_biometric_first_bind">先输入一次秘密，即可启用指纹解锁</string>
+    <string name="app_lock_biometric_rebind">指纹已变化，请先输入一次秘密，再重新启用指纹解锁</string>
     <string name="app_lock_use_biometric">使用指纹解锁</string>
     <string name="update_check_failed_rate_limited">检查更新失败：查太频繁了，GitHub 暂时限流，过一会儿再试。</string>
     <string name="update_check_failed_server_code">检查更新失败：服务器回了错误（代码 %1$d），请稍后再试。</string>

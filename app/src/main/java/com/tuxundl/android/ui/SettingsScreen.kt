@@ -44,10 +44,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -63,6 +61,7 @@ import com.tuxundl.android.service.util.loadInjectStatus
 import com.tuxundl.android.util.DnsAntiLeak
 import com.tuxundl.android.util.DnsAntiLeakState
 import com.tuxundl.android.util.UpdateCheckCenter
+import com.tuxundl.android.util.copySensitive
 import com.tuxundl.android.util.UpdateCheckResult
 import com.tuxundl.android.util.UpdateInfo
 import com.tuxundl.android.util.WindowsInfo
@@ -644,7 +643,6 @@ fun SettingsScreen(
 
     val windowsInfo = state.windowsInfo
     if (windowsInfo != null) {
-        val clipboard = LocalClipboardManager.current
         AlertDialog(
             onDismissRequest = { state.windowsInfo = null },
             title = { Text(text = stringResource(R.string.windows_section_title)) },
@@ -681,7 +679,11 @@ fun SettingsScreen(
                 TextButton(
                     onClick = {
                         windowsInfo.pageUrl?.let { url ->
-                            clipboard.setText(AnnotatedString(url))
+                            // #125: every copy point goes through
+                            // copySensitive, this link included,
+                            // so the clipboard auto-clear switch
+                            // covers it like everything else.
+                            copySensitive(screenContext, url)
                         }
                         state.windowsInfo = null
                         state.updateMessage = screenContext.getString(

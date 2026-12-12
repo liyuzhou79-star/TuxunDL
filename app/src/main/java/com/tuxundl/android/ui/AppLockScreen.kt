@@ -72,6 +72,11 @@ fun AppLockScreen(
     var error by remember { mutableStateOf(false) }
     var errorTick by remember { mutableStateOf(0) }
 
+    // #129: shown in the prompt slot when biometric unlock needs
+    // the secret first — no binding yet, or the fingerprint set
+    // changed and killed the bound key. Null in the normal case.
+    var biometricNotice by remember { mutableStateOf<Int?>(null) }
+
     // Failed-attempt cooldown (1.7.26, audit #15): persisted in
     // UiStore, so it is already running when this screen opens
     // after a restart. While it runs, secret entry is disabled and
@@ -104,7 +109,16 @@ fun AppLockScreen(
         shake.animateTo(0f, tween(durationMillis = 50))
     }
 
-    fun success() {
+    fun success(fromSecret: Boolean) {
+        if (fromSecret &&
+            BiometricUnlock.shouldOffer(context, uiStore)
+        ) {
+            // #129: a correct secret is what (re)creates the
+            // biometric binding — first bind after the upgrade
+            // and rebind after a fingerprint-set change both
+            // happen here, never silently before the secret.
+            BiometricUnlock.bindAfterSecret()
+        }
         AppLock.recordSuccess(uiStore)
         Haptics.buzz(context, uiStore, Haptics.Kind.Success)
         AppLockManager.onUnlocked()
@@ -130,7 +144,7 @@ fun AppLockScreen(
     fun trySecret(secret: String) {
         if (coolingDown) return
         if (AppLock.verify(uiStore, secret)) {
-            success()
+            success(fromSecret = true)
         } else {
             fail()
         }
@@ -141,6 +155,13 @@ fun AppLockScreen(
     // more door into the same room — a successful biometric counts
     // exactly like the right secret, and every failure or dismissal
     // simply leaves the secret entry standing.
+    //
+    // #129: the prompt carries a CryptoObject over a Keystore key
+    // that dies when the enrolled fingerprint/face set changes,
+    // so a newly enrolled finger cannot open this lock. No key
+    // yet (just upgraded, or the toggle was just switched on) or
+    // a dead key both mean: secret once, which rebinds in
+    // success(fromSecret = true) — nobody gets locked out.
     val biometricOffered = remember {
         BiometricUnlock.shouldOffer(context, uiStore)
     }
@@ -152,6 +173,28 @@ fun AppLockScreen(
     fun launchBiometric() {
         val activity = context as? FragmentActivity ?: return
 
+        when (BiometricUnlock.bindState()) {
+            BiometricUnlock.BindState.NeedsFirstBind -> {
+                biometricNotice =
+                    R.string.app_lock_biometric_first_bind
+                return
+            }
+
+            BiometricUnlock.BindState.NeedsRebind -> {
+                biometricNotice = R.string.app_lock_biometric_rebind
+                return
+            }
+
+            BiometricUnlock.BindState.Unavailable -> return
+
+            BiometricUnlock.BindState.Ready -> Unit
+        }
+        val cipher = BiometricUnlock.prepareCipher()
+        if (cipher == null) {
+            biometricNotice = R.string.app_lock_biometric_rebind
+            return
+        }
+
         val prompt = BiometricPrompt(
             activity,
             ContextCompat.getMainExecutor(activity),
@@ -159,7 +202,19 @@ fun AppLockScreen(
                 override fun onAuthenticationSucceeded(
                     result: BiometricPrompt.AuthenticationResult,
                 ) {
-                    success()
+                    // Prove the bound key really works, not just
+                    // that a biometric matched: the cipher only
+                    // runs if the key survived enrollment changes.
+                    val usable = runCatching {
+                        result.cryptoObject?.cipher
+                            ?.doFinal(byteArrayOf(1))
+                    }.isSuccess
+                    if (usable) {
+                        success(fromSecret = false)
+                    } else {
+                        biometricNotice =
+                            R.string.app_lock_biometric_rebind
+                    }
                 }
 
                 override fun onAuthenticationError(
@@ -180,6 +235,7 @@ fun AppLockScreen(
                     BiometricManager.Authenticators.BIOMETRIC_STRONG,
                 )
                 .build(),
+            BiometricPrompt.CryptoObject(cipher),
         )
     }
 
@@ -215,6 +271,7 @@ fun AppLockScreen(
             targetState = when {
                 coolingDown -> 2
                 error -> 1
+                biometricNotice != null -> 3
                 else -> 0
             },
             transitionSpec = {
@@ -230,10 +287,13 @@ fun AppLockScreen(
                         cooldownSeconds,
                     )
                     1 -> stringResource(R.string.app_lock_wrong)
+                    3 -> stringResource(
+                        biometricNotice ?: promptRes,
+                    )
                     else -> stringResource(promptRes)
                 },
                 style = MaterialTheme.typography.bodyMedium,
-                color = if (promptState != 0) {
+                color = if (promptState == 1 || promptState == 2) {
                     MaterialTheme.colorScheme.error
                 } else {
                     MaterialTheme.colorScheme.onSurfaceVariant
@@ -319,7 +379,7 @@ fun AppLockScreen(
                             // opens the moment it is complete.
                             if (next.length >= 4) {
                                 if (AppLock.verify(uiStore, next)) {
-                                    success()
+                                    success(fromSecret = true)
                                 } else if (next.length == 6) {
                                     fail()
                                 } else {

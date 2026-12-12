@@ -469,6 +469,21 @@ suspend fun restoreBackupJson(
                     null,
                 )
                 createdUuid = uuid
+                // #123: the exported update interval must come
+                // back too — create() leaves it at the default 0
+                // (no automatic update), so patch it in before
+                // commit fetches. Age key stays null: it is never
+                // exported, exactly as create() got it.
+                val interval = item.optLong("interval", 0L)
+                if (interval > 0L) {
+                    profileManager.patch(
+                        uuid,
+                        name,
+                        source,
+                        interval,
+                        null,
+                    )
+                }
                 if (directOnce) {
                     context.grantFetchDirectOnce(listOf(uuid))
                 }
@@ -899,6 +914,16 @@ const val BACKUP_KDF_ITERATIONS = 210_000
 /** Thrown when an encrypted backup cannot be opened with the password. */
 class BackupPasswordException : Exception("Wrong backup password")
 
+/**
+ * Thrown when an encrypted envelope carries KDF parameters weaker
+ * than this app ever writes (#127): iterations below 100,000, a
+ * salt shorter than 16 bytes, or an IV that is not 12 bytes. The
+ * import is refused outright instead of opening a downgraded
+ * envelope; backups this app exported (210,000 / 16 / 12) pass.
+ */
+class BackupWeakEnvelopeException :
+    IllegalArgumentException("Weak backup KDF parameters")
+
 /** True when [text] is an encrypted backup envelope, not plain JSON. */
 fun isEncryptedBackup(text: String): Boolean {
     return runCatching {
@@ -949,9 +974,14 @@ fun decryptBackupJson(envelopeText: String, password: String): String {
 
     val iterations = root.optInt("iterations", 0)
     // The count comes from the file; cap it so a crafted envelope
-    // cannot stall the import for minutes.
-    if (iterations !in 1..2_000_000) {
+    // cannot stall the import for minutes, and floor it (#127) so
+    // a downgraded envelope cannot weaken the password guessing
+    // cost below what this app itself writes (210,000).
+    if (iterations > 2_000_000) {
         throw IllegalArgumentException("Bad backup KDF parameters")
+    }
+    if (iterations < 100_000) {
+        throw BackupWeakEnvelopeException()
     }
 
     val salt: ByteArray
@@ -973,8 +1003,13 @@ fun decryptBackupJson(envelopeText: String, password: String): String {
     } catch (e: Exception) {
         throw IllegalArgumentException("Bad encrypted backup envelope")
     }
-    if (salt.isEmpty() || iv.isEmpty() || data.isEmpty()) {
+    if (data.isEmpty()) {
         throw IllegalArgumentException("Bad encrypted backup envelope")
+    }
+    // #127: same floor for the salt and the exact GCM IV size
+    // this app writes; anything weaker is a downgrade, refused.
+    if (salt.size < 16 || iv.size != 12) {
+        throw BackupWeakEnvelopeException()
     }
 
     if (password.isEmpty()) throw BackupPasswordException()

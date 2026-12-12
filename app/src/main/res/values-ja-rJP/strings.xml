@@ -116,6 +116,7 @@
     <string name="backup_exported">バックアップを保存しました。</string>
     <string name="backup_export_failed">バックアップに失敗しました。もう一度お試しください。</string>
     <string name="backup_invalid">これはTuxunDLのバックアップファイルではありません。</string>
+    <string name="backup_envelope_weak">このバックアップは暗号化の設定が弱すぎるため、インポートされませんでした。現在のバージョンで再エクスポートして、新しいファイルをインポートしてください。</string>
     <string name="backup_result_profiles">プロファイル：%1$d件復元、%2$d件スキップ、%3$d件失敗。</string>
     <string name="backup_result_rules">カスタムルールファイル：%1$d件復元。</string>
     <string name="backup_result_dns_yes">カスタムDNS：復元済み。</string>
@@ -379,16 +380,16 @@
     <string name="privacy_clear_done">選択した記録を消去しました</string>
     <string name="privacy_log_retention">ログの自動消去</string>
     <string name="privacy_log_retention_off">オフ</string>
-    <string name="privacy_log_retention_days">%1$d 日間保持</string>
+    <string name="privacy_log_retention_days">%1$d 日間保持（最新のクラッシュ記録は常に保持）</string>
     <string name="privacy_clipboard_clear">クリップボードを自動消去</string>
-    <string name="privacy_clipboard_clear_summary">このアプリでコピーした内容は、クリップボードにその内容が残っている場合に限り 60 秒後に消去されます。アプリがバックグラウンドでクリップボードを読めない場合や、60 秒以内にプロセスが終了した場合は消去されません。後からコピーした内容を誤って消さないためです。</string>
+    <string name="privacy_clipboard_clear_summary">このアプリのコピーボタンでコピーした内容は、クリップボードにその内容が残っている場合に限り 60 秒後に消去されます。アプリがバックグラウンドでクリップボードを読めない場合や、60 秒以内にプロセスが終了した場合は消去されません。後からコピーした内容を誤って消さないためです。テキスト欄を長押ししてコピーした内容は対象外です。</string>
     <string name="privacy_clipboard_copied">コピーしました。60 秒後に自動で消去されます</string>
     <string name="privacy_no_traffic_history">通信量の履歴を記録しない</string>
     <string name="privacy_no_traffic_history_summary">通信量の統計を保存せず、グラフには現在のセッションだけが表示されます。</string>
     <string name="privacy_no_traffic_history_confirm">有効にすると、これまでに記録された通信量の履歴が削除されます。よろしいですか？</string>
     <string name="privacy_no_traffic_history_empty">通信量の履歴の記録はオフです</string>
     <string name="privacy_no_traffic_history_go_close">「その他のプライバシー」でオフにする</string>
-    <string name="privacy_backup_password_too_short">パスワードは 6 文字以上にしてください</string>
+    <string name="privacy_backup_password_too_short">パスワードは 8 文字以上にしてください</string>
     <string name="privacy_backup_password_mismatch">2 つのパスワードが一致しません</string>
     <string name="privacy_backup_password_show">表示</string>
     <string name="privacy_backup_password_hide">非表示</string>
@@ -439,6 +440,8 @@
     <string name="app_lock_biometric_prompt_title">TuxunDLのロックを解除</string>
     <string name="app_lock_biometric_prompt_subtitle">本人であることを確認してください</string>
     <string name="app_lock_biometric_negative">別の方法を使う</string>
+    <string name="app_lock_biometric_first_bind">指紋ロック解除を有効にするには、秘密を一度入力してください</string>
+    <string name="app_lock_biometric_rebind">指紋が変更されたため、秘密を一度入力して指紋ロック解除を再度有効にしてください</string>
     <string name="app_lock_use_biometric">指紋を使う</string>
     <string name="update_check_failed_rate_limited">更新の確認に失敗しました：確認回数が多すぎて、GitHubのレート制限がかかっています。しばらくしてからもう一度お試しください。</string>
     <string name="update_check_failed_server_code">更新の確認に失敗しました：サーバーがエラーを返しました（コード%1$d）。後でもう一度お試しください。</string>
