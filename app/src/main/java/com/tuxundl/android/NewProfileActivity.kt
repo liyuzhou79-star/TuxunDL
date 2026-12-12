@@ -32,6 +32,7 @@ import io.github.g00fy2.quickie.QRResult.QRMissingPermission
 import io.github.g00fy2.quickie.QRResult.QRSuccess
 import io.github.g00fy2.quickie.QRResult.QRUserCanceled
 import io.github.g00fy2.quickie.ScanQRCode
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.isActive
@@ -57,8 +58,27 @@ class NewProfileActivity : BaseActivity<NewProfileDesign>() {
         }
     }
 
+    // #73: one failure surface; snackbar in a child coroutine so
+    // it never blocks the select loop.
+    private fun showOperationFailed(e: Throwable) {
+        launch {
+            uiState.snackbarHostState.showSnackbar(
+                message = getString(
+                    com.tuxundl.android.R.string.operation_failed,
+                    e.message ?: e.javaClass.simpleName,
+                ),
+                duration = SnackbarDuration.Long,
+            )
+        }
+    }
+
     override suspend fun main() {
-        uiState.providers = queryProfileProviders()
+        runCatching {
+            uiState.providers = queryProfileProviders()
+        }.onFailure { e ->
+            if (e is CancellationException) throw e
+            showOperationFailed(e)
+        }
 
         while (isActive) {
             select<Unit> {
@@ -66,6 +86,9 @@ class NewProfileActivity : BaseActivity<NewProfileDesign>() {
 
                 }
                 uiRequests.onReceive {
+                    // #73: Create/OpenDetail/scanner failures toast
+                    // here instead of crashing the loop.
+                    runCatching {
                     when (it) {
                         is NewProfileDesign.Request.Create -> {
                             withProfile {
@@ -117,6 +140,10 @@ class NewProfileActivity : BaseActivity<NewProfileDesign>() {
                         NewProfileDesign.Request.ScanFromAlbum -> {
                             albumLauncher.launch("image/*")
                         }
+                    }
+                    }.onFailure { e ->
+                        if (e is CancellationException) throw e
+                        showOperationFailed(e)
                     }
                 }
             }
@@ -194,6 +221,7 @@ class NewProfileActivity : BaseActivity<NewProfileDesign>() {
 
     private fun scanResultHandler(result: QRResult) {
         lifecycleScope.launch {
+            runCatching {
             when (result) {
                 is QRSuccess -> {
                     val url = result.content.rawValue
@@ -211,6 +239,10 @@ class NewProfileActivity : BaseActivity<NewProfileDesign>() {
                     message = getString(R.string.import_from_qr_exception),
                     duration = SnackbarDuration.Long,
                 )
+            }
+            }.onFailure { e ->
+                if (e is CancellationException) throw e
+                showOperationFailed(e)
             }
         }
     }
@@ -233,6 +265,7 @@ class NewProfileActivity : BaseActivity<NewProfileDesign>() {
      */
     private fun decodeQrFromImage(uri: Uri) {
         lifecycleScope.launch {
+            runCatching {
             val value = com.tuxundl.android.util.decodeQrFromImage(
                 this@NewProfileActivity,
                 uri,
@@ -245,6 +278,10 @@ class NewProfileActivity : BaseActivity<NewProfileDesign>() {
                     message = getString(com.tuxundl.android.R.string.import_from_album_failed),
                     duration = SnackbarDuration.Long,
                 )
+            }
+            }.onFailure { e ->
+                if (e is CancellationException) throw e
+                showOperationFailed(e)
             }
         }
     }

@@ -22,6 +22,7 @@ import com.tuxundl.android.util.fetchNeedsOfflineDialog
 import com.tuxundl.android.util.fetchWaitingUuids
 import com.tuxundl.android.util.grantFetchDirectOnce
 import com.tuxundl.android.util.withProfile
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -68,6 +69,21 @@ class ProfilesActivity : BaseActivity<ProfilesDesign>() {
     private var pendingFetchUuids: List<UUID> = emptyList()
     private var pendingFetchAction: (suspend () -> Unit)? = null
 
+    // #73: one failure surface for the event loop and its child
+    // launches; the snackbar itself runs in a child coroutine so
+    // it never blocks select.
+    private fun showOperationFailed(e: Throwable) {
+        launch {
+            uiState.snackbarHostState.showSnackbar(
+                message = getString(
+                    com.tuxundl.android.R.string.operation_failed,
+                    e.message ?: e.javaClass.simpleName,
+                ),
+                duration = SnackbarDuration.Long,
+            )
+        }
+    }
+
     override suspend fun main() {
         val ticker = ticker(TimeUnit.MINUTES.toMillis(1))
 
@@ -85,6 +101,9 @@ class ProfilesActivity : BaseActivity<ProfilesDesign>() {
                     }
                 }
                 uiRequests.onReceive {
+                    // #73: delete/activate/duplicate/update failures
+                    // toast here instead of crashing the loop.
+                    runCatching {
                     when (it) {
                         ProfilesDesign.Request.Create ->
                             startActivity(NewProfileActivity::class.intent)
@@ -110,6 +129,16 @@ class ProfilesActivity : BaseActivity<ProfilesDesign>() {
                             startActivity(PropertiesActivity::class.intent.setUUID(uuid))
                         }
                     }
+                    }.onFailure { e ->
+                        if (e is CancellationException) throw e
+                        // A failed update-all must not leave the
+                        // button spinning (see #74); other failures
+                        // must not clear a running batch's spinner.
+                        if (it == ProfilesDesign.Request.UpdateAll) {
+                            uiState.allUpdating = false
+                        }
+                        showOperationFailed(e)
+                    }
                 }
                 if (activityStarted) {
                     ticker.onReceive {
@@ -121,14 +150,20 @@ class ProfilesActivity : BaseActivity<ProfilesDesign>() {
     }
 
     private suspend fun fetch() {
-        withProfile {
-            val profiles = queryAll()
+        // #73: keep the old list when the profile service fails.
+        runCatching {
+            withProfile {
+                val profiles = queryAll()
 
-            uiState.profiles = profiles
-            uiState.updatable = profiles.any { it.imported && it.type != Profile.Type.File }
-            uiState.pinnedUuids = uiStore.pinnedProfiles
+                uiState.profiles = profiles
+                uiState.updatable = profiles.any { it.imported && it.type != Profile.Type.File }
+                uiState.pinnedUuids = uiStore.pinnedProfiles
+            }
+            uiState.waitingUuids = fetchWaitingUuids()
+        }.onFailure { e ->
+            if (e is CancellationException) throw e
+            showOperationFailed(e)
         }
-        uiState.waitingUuids = fetchWaitingUuids()
     }
 
     /**
@@ -149,13 +184,27 @@ class ProfilesActivity : BaseActivity<ProfilesDesign>() {
 
     private suspend fun executeUpdate(profile: Profile) {
         uiState.updatingUuids = uiState.updatingUuids + profile.uuid
-        withProfile { update(profile.uuid) }
+        // #73: if queueing the update fails no completion callback
+        // will ever clear the spinner, so clear it here.
+        runCatching {
+            withProfile { update(profile.uuid) }
+        }.onFailure { e ->
+            uiState.updatingUuids = uiState.updatingUuids - profile.uuid
+            if (e is CancellationException) throw e
+            showOperationFailed(e)
+        }
     }
 
     private suspend fun handleUpdateAll() {
-        val targets = withProfile {
-            queryAll().filter { p -> p.imported && p.type != Profile.Type.File }
-        }
+        val targets = runCatching {
+            withProfile {
+                queryAll().filter { p -> p.imported && p.type != Profile.Type.File }
+            }
+        }.onFailure { e ->
+            uiState.allUpdating = false
+            if (e is CancellationException) throw e
+            showOperationFailed(e)
+        }.getOrNull() ?: return
 
         if (targets.any { fetchNeedsOfflineDialog(it.source, clashRunning) }) {
             pendingFetchUuids = targets.map { it.uuid }
@@ -167,6 +216,13 @@ class ProfilesActivity : BaseActivity<ProfilesDesign>() {
     }
 
     private suspend fun executeUpdateAll(targets: List<Profile>) {
+        if (targets.isEmpty()) {
+            uiState.allUpdating = false
+            return
+        }
+
+        uiState.allUpdating = true
+        var firingFailed = false
         try {
             uiState.updatingUuids =
                 uiState.updatingUuids + targets.map { it.uuid }
@@ -174,17 +230,26 @@ class ProfilesActivity : BaseActivity<ProfilesDesign>() {
             withProfile {
                 targets.forEach { p -> update(p.uuid) }
             }
+        } catch (e: CancellationException) {
+            firingFailed = true
+            updateAllTracker.abandon()
+            throw e
         } catch (e: Exception) {
             // Firing the updates failed midway: abandon the batch
             // so no summary is ever shown for it.
+            firingFailed = true
             updateAllTracker.abandon()
-            throw e
+            showOperationFailed(e)
         } finally {
-            uiState.allUpdating = false
-            // Safety net: per-profile callbacks normally clear
-            // these one by one.
-            uiState.updatingUuids =
-                uiState.updatingUuids - targets.map { it.uuid }.toSet()
+            // #74: only a firing failure clears the spinners here.
+            // On the normal path update() has merely queued the
+            // work; the per-profile callbacks clear updatingUuids
+            // one by one and the last one clears allUpdating.
+            if (firingFailed) {
+                uiState.allUpdating = false
+                uiState.updatingUuids =
+                    uiState.updatingUuids - targets.map { it.uuid }.toSet()
+            }
         }
     }
 
@@ -206,7 +271,12 @@ class ProfilesActivity : BaseActivity<ProfilesDesign>() {
         uiState.showFetchOfflineDialog = false
 
         if (action != null) {
-            launch { action() }
+            launch {
+                runCatching { action() }.onFailure { e ->
+                    if (e is CancellationException) throw e
+                    showOperationFailed(e)
+                }
+            }
         } else {
             uiState.allUpdating = false
         }
@@ -248,13 +318,21 @@ class ProfilesActivity : BaseActivity<ProfilesDesign>() {
         uiState.updatingUuids = uiState.updatingUuids - uuid
 
         if (updateAllTracker.onCompleted(uuid)) {
+            // #74: the last batch member clears the batch spinner.
+            if (!updateAllTracker.isActive) {
+                uiState.allUpdating = false
+            }
             return
         }
 
         launch {
             var name: String? = null
-            withProfile {
-                name = queryByUUID(uuid)?.name
+            runCatching {
+                withProfile {
+                    name = queryByUUID(uuid)?.name
+                }
+            }.onFailure { e ->
+                if (e is CancellationException) throw e
             }
             uiState.snackbarHostState.showSnackbar(
                 message = getString(R.string.toast_profile_updated_complete, name),
@@ -272,12 +350,30 @@ class ProfilesActivity : BaseActivity<ProfilesDesign>() {
 
         launch {
             var name: String? = null
-            withProfile {
-                name = queryByUUID(uuid)?.name
+            runCatching {
+                withProfile {
+                    name = queryByUUID(uuid)?.name
+                }
+            }.onFailure { e ->
+                if (e is CancellationException) {
+                    // Still resolve the batch member, or the batch
+                    // (and its spinner) would never finish.
+                    if (inBatch) {
+                        updateAllTracker.onFailureNameResolved(uuid, null)
+                        if (!updateAllTracker.isActive) {
+                            uiState.allUpdating = false
+                        }
+                    }
+                    throw e
+                }
             }
 
             if (inBatch) {
                 updateAllTracker.onFailureNameResolved(uuid, name)
+                // #74: the last batch member clears the spinner.
+                if (!updateAllTracker.isActive) {
+                    uiState.allUpdating = false
+                }
                 return@launch
             }
 

@@ -18,6 +18,7 @@ import com.tuxundl.android.ui.theme.TuxunDLTheme
 import com.tuxundl.android.ui.theme.customSeedColor
 import com.tuxundl.android.util.TestSource
 import com.tuxundl.android.util.withClash
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -44,6 +45,21 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
 
         /** Change the delay-test source URL ("" = built-in default). */
         data class SetTestSource(val url: String) : Action
+    }
+
+    // #73: one failure surface for the event loop and its child
+    // launches; the snackbar runs in a child coroutine so it
+    // never blocks select.
+    private fun showOperationFailed(e: Throwable) {
+        launch {
+            uiState.snackbarHostState.showSnackbar(
+                message = getString(
+                    R.string.operation_failed,
+                    e.message ?: e.javaClass.simpleName,
+                ),
+                duration = SnackbarDuration.Long,
+            )
+        }
     }
 
     override suspend fun main() {
@@ -76,22 +92,33 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
         }
 
         suspend fun reloadNames() {
-            names = withClash {
-                queryProxyGroupNames(uiStore.proxyExcludeNotSelectable)
-            }
-
-            val lastGroup = uiStore.proxyLastGroup
-
-            uiState.groups = names.map { name ->
-                ProxyGroupUiState(name).apply {
-                    expanded = name == lastGroup
+            // #73: keep the old groups when the core query fails.
+            runCatching {
+                names = withClash {
+                    queryProxyGroupNames(uiStore.proxyExcludeNotSelectable)
                 }
-            }
 
-            uiRequests.trySend(ProxyDesign.Request.ReloadAll)
+                val lastGroup = uiStore.proxyLastGroup
+
+                uiState.groups = names.map { name ->
+                    ProxyGroupUiState(name).apply {
+                        expanded = name == lastGroup
+                    }
+                }
+
+                uiRequests.trySend(ProxyDesign.Request.ReloadAll)
+            }.onFailure { e ->
+                if (e is CancellationException) throw e
+                showOperationFailed(e)
+            }
         }
 
-        uiState.mode = withClash { queryOverride(Clash.OverrideSlot.Session).mode }
+        runCatching {
+            uiState.mode = withClash { queryOverride(Clash.OverrideSlot.Session).mode }
+        }.onFailure { e ->
+            if (e is CancellationException) throw e
+            showOperationFailed(e)
+        }
         uiState.sort = uiStore.proxySort
         uiState.excludeNotSelectable = uiStore.proxyExcludeNotSelectable
         uiState.favorites = uiStore.favoriteProxies
@@ -105,18 +132,24 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                 events.onReceive {
                     when (it) {
                         Event.ProfileLoaded -> {
-                            val newNames = withClash {
-                                queryProxyGroupNames(uiStore.proxyExcludeNotSelectable)
-                            }
+                            runCatching {
+                                val newNames = withClash {
+                                    queryProxyGroupNames(uiStore.proxyExcludeNotSelectable)
+                                }
 
-                            if (newNames != names) {
-                                reloadNames()
+                                if (newNames != names) {
+                                    reloadNames()
+                                }
+                            }.onFailure { e ->
+                                if (e is CancellationException) throw e
+                                showOperationFailed(e)
                             }
                         }
                         else -> Unit
                     }
                 }
                 uiActions.onReceive {
+                    runCatching {
                     when (it) {
                         is Action.SetSort -> {
                             uiStore.proxySort = it.sort
@@ -164,18 +197,26 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                                         // its new delay back. Every
                                         // other node keeps its last
                                         // result and stays idle.
-                                        withClash {
-                                            healthCheckProxy(
-                                                it.node,
-                                                TestSource.effectiveUrl(uiStore.testSourceUrl),
-                                            )
+                                        runCatching {
+                                            withClash {
+                                                healthCheckProxy(
+                                                    it.node,
+                                                    TestSource.effectiveUrl(uiStore.testSourceUrl),
+                                                )
+                                            }
+
+                                            completedTestNodes += key
+
+                                            markTestFinished()
+
+                                            uiRequests.send(ProxyDesign.Request.Reload(index))
+                                        }.onFailure { e ->
+                                            uiState.testingNodes =
+                                                uiState.testingNodes - key
+                                            completedTestNodes.remove(key)
+                                            if (e is CancellationException) throw e
+                                            showOperationFailed(e)
                                         }
-
-                                        completedTestNodes += key
-
-                                        markTestFinished()
-
-                                        uiRequests.send(ProxyDesign.Request.Reload(index))
                                     }
                                 }
                             }
@@ -201,21 +242,40 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                                     }
 
                                 launch {
-                                    withClash {
-                                        healthCheck(
-                                            groupState.name,
-                                            TestSource.effectiveUrl(uiStore.testSourceUrl),
+                                    runCatching {
+                                        withClash {
+                                            healthCheck(
+                                                groupState.name,
+                                                TestSource.effectiveUrl(uiStore.testSourceUrl),
+                                            )
+                                        }
+
+                                        markTestFinished()
+
+                                        uiRequests.send(
+                                            ProxyDesign.Request.Reload(index),
                                         )
+                                    }.onFailure { e ->
+                                        // Reset the testing state; no
+                                        // reload will settle it now.
+                                        groupState.urlTesting = false
+                                        pendingTestGroups.remove(groupState.name)
+                                        pendingPickFastest.remove(groupState.name)
+                                        val prefix = "${groupState.name}|"
+                                        uiState.testingNodes =
+                                            uiState.testingNodes.filterNot { key ->
+                                                key.startsWith(prefix)
+                                            }.toSet()
+                                        if (e is CancellationException) throw e
+                                        showOperationFailed(e)
                                     }
-
-                                    markTestFinished()
-
-                                    uiRequests.send(
-                                        ProxyDesign.Request.Reload(index),
-                                    )
                                 }
                             }
                         }
+                    }
+                    }.onFailure { e ->
+                        if (e is CancellationException) throw e
+                        showOperationFailed(e)
                     }
                 }
                 uiRequests.onReceive {
@@ -234,6 +294,7 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                             if (index in names.indices) {
                                 val groupName = names[index]
                                 launch {
+                                    runCatching {
                                     val group = reloadLock.withPermit {
                                         withClash {
                                             queryProxyGroup(groupName, uiStore.proxySort)
@@ -341,22 +402,45 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                                             }
                                         }
                                     }
+                                    }.onFailure { e ->
+                                        // Reset testing/selection state;
+                                        // the old group data stays.
+                                        uiState.groups.getOrNull(index)?.apply {
+                                            urlTesting = false
+                                        }
+                                        pendingTestGroups.remove(groupName)
+                                        pendingPickFastest.remove(groupName)
+                                        val prefix = "$groupName|"
+                                        uiState.testingNodes =
+                                            uiState.testingNodes.filterNot { key ->
+                                                key.startsWith(prefix)
+                                            }.toSet()
+                                        if (e is CancellationException) throw e
+                                        showOperationFailed(e)
+                                    }
                                 }
                             }
                         }
                         is ProxyDesign.Request.Select -> {
                             val groupName = names.getOrNull(it.index) ?: return@onReceive
-                            withClash {
-                                patchSelector(groupName, it.name)
+                            // #73: only move the selected marker when
+                            // the core accepted the switch.
+                            runCatching {
+                                withClash {
+                                    patchSelector(groupName, it.name)
+                                }
+
+                                uiState.groups.getOrNull(it.index)?.now = it.name
+
+                                com.tuxundl.android.util.Haptics.buzz(
+                                    this@ProxyActivity,
+                                    uiStore,
+                                    com.tuxundl.android.util.Haptics.Kind.Tap,
+                                )
+                            }.onFailure { e ->
+                                if (e is CancellationException) throw e
+                                showOperationFailed(e)
                             }
-
-                            uiState.groups.getOrNull(it.index)?.now = it.name
-
-                            com.tuxundl.android.util.Haptics.buzz(
-                                this@ProxyActivity,
-                                uiStore,
-                                com.tuxundl.android.util.Haptics.Kind.Tap,
-                            )
                         }
                         is ProxyDesign.Request.UrlTest -> {
                             val index = it.index
@@ -373,41 +457,62 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                             }
 
                             launch {
-                                withClash {
-                                    healthCheck(
-                                        groupName,
-                                        TestSource.effectiveUrl(uiStore.testSourceUrl),
+                                runCatching {
+                                    withClash {
+                                        healthCheck(
+                                            groupName,
+                                            TestSource.effectiveUrl(uiStore.testSourceUrl),
+                                        )
+                                    }
+
+                                    markTestFinished()
+
+                                    uiRequests.send(ProxyDesign.Request.Reload(index))
+
+                                    com.tuxundl.android.util.Haptics.buzz(
+                                        this@ProxyActivity,
+                                        uiStore,
+                                        com.tuxundl.android.util.Haptics.Kind.Success,
                                     )
+                                }.onFailure { e ->
+                                    uiState.groups.getOrNull(index)?.apply {
+                                        urlTesting = false
+                                    }
+                                    pendingTestGroups.remove(groupName)
+                                    val prefix = "$groupName|"
+                                    uiState.testingNodes =
+                                        uiState.testingNodes.filterNot { key ->
+                                            key.startsWith(prefix)
+                                        }.toSet()
+                                    if (e is CancellationException) throw e
+                                    showOperationFailed(e)
                                 }
-
-                                markTestFinished()
-
-                                uiRequests.send(ProxyDesign.Request.Reload(index))
-
-                                com.tuxundl.android.util.Haptics.buzz(
-                                    this@ProxyActivity,
-                                    uiStore,
-                                    com.tuxundl.android.util.Haptics.Kind.Success,
-                                )
                             }
                         }
                         is ProxyDesign.Request.PatchMode -> {
-                            launch {
-                                uiState.snackbarHostState.showSnackbar(
-                                    message = getString(DesignR.string.mode_switch_tips),
-                                    duration = SnackbarDuration.Short,
-                                )
+                            // #73: keep the old mode on failure; the
+                            // tips snackbar only follows success.
+                            runCatching {
+                                withClash {
+                                    val o = queryOverride(Clash.OverrideSlot.Session)
+
+                                    o.mode = it.mode
+
+                                    patchOverride(Clash.OverrideSlot.Session, o)
+                                }
+
+                                uiState.mode = it.mode
+
+                                launch {
+                                    uiState.snackbarHostState.showSnackbar(
+                                        message = getString(DesignR.string.mode_switch_tips),
+                                        duration = SnackbarDuration.Short,
+                                    )
+                                }
+                            }.onFailure { e ->
+                                if (e is CancellationException) throw e
+                                showOperationFailed(e)
                             }
-
-                            withClash {
-                                val o = queryOverride(Clash.OverrideSlot.Session)
-
-                                o.mode = it.mode
-
-                                patchOverride(Clash.OverrideSlot.Session, o)
-                            }
-
-                            uiState.mode = it.mode
                         }
                     }
                 }

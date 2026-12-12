@@ -76,13 +76,16 @@ class RulesActivity : BaseActivity<AppSettingsDesign>() {
                         uiState.rules = withContext(Dispatchers.IO) {
                             loadCustomRules(customRulesFile(uuid))
                         }
-                        uiState.snackbarHostState.showSnackbar(
-                            message = getString(
-                                R.string.rule_invalid_input_index,
-                                invalid.first,
-                                invalid.second,
-                            ),
-                        )
+                        // #95: never block the select loop on a snackbar.
+                        launch {
+                            uiState.snackbarHostState.showSnackbar(
+                                message = getString(
+                                    R.string.rule_invalid_input_index,
+                                    invalid.first,
+                                    invalid.second,
+                                ),
+                            )
+                        }
                         return@onReceive
                     }
 
@@ -96,9 +99,12 @@ class RulesActivity : BaseActivity<AppSettingsDesign>() {
                     // the injection happens there, right before Clash.load.
                     sendProfileChanged(uuid)
 
-                    uiState.snackbarHostState.showSnackbar(
-                        message = getString(R.string.rules_saved),
-                    )
+                    // #95: never block the select loop on a snackbar.
+                    launch {
+                        uiState.snackbarHostState.showSnackbar(
+                            message = getString(R.string.rules_saved),
+                        )
+                    }
                 }
             }
         }

@@ -133,6 +133,21 @@ class MainActivity : BaseActivity<MainDesign>() {
         }
     }
 
+    // #73: one failure surface for the event loop and its child
+    // launches; the snackbar runs in a child coroutine so it
+    // never blocks select.
+    private fun showOperationFailed(e: Throwable) {
+        launch {
+            uiState.snackbarHostState.showSnackbar(
+                message = getString(
+                    R.string.operation_failed,
+                    e.message ?: e.javaClass.simpleName,
+                ),
+                duration = SnackbarDuration.Long,
+            )
+        }
+    }
+
     override suspend fun main() {
         // 1.7.15: only bind the store when the sampler actually
         // initialised it. When init failed, dailyTraffic stays
@@ -148,10 +163,15 @@ class MainActivity : BaseActivity<MainDesign>() {
             uiStore.firstLaunchDay = System.currentTimeMillis() / 86_400_000L
         }
 
-        withContext(Dispatchers.IO) {
-            uiState.savedConnections = savedConnections.load()
+        runCatching {
+            withContext(Dispatchers.IO) {
+                uiState.savedConnections = savedConnections.load()
+            }
+            refreshDailyState()
+        }.onFailure { e ->
+            if (e is CancellationException) throw e
+            showOperationFailed(e)
         }
-        refreshDailyState()
 
         // 1.7.15: the geo copy failed in MainApplication (hardening,
         // not a fix — the 1.7.13 cause is still undiagnosed). Say so
@@ -177,14 +197,25 @@ class MainActivity : BaseActivity<MainDesign>() {
         // opens: re-arm the next alarm, and reconcile the night
         // mode window in the background (it binds the remote
         // service on demand, so it must not block the event loop).
-        ProxyScheduler.reschedule(this)
-        launch { ProxyScheduler.reconcileNight(this@MainActivity) }
+        runCatching { ProxyScheduler.reschedule(this) }.onFailure { e ->
+            if (e is CancellationException) throw e
+            showOperationFailed(e)
+        }
+        launch {
+            // Background reconcile: fail silently, never crash home.
+            runCatching {
+                ProxyScheduler.reconcileNight(this@MainActivity)
+            }.onFailure { e ->
+                if (e is CancellationException) throw e
+            }
+        }
 
         val ticker = ticker(TimeUnit.SECONDS.toMillis(1))
 
         while (isActive) {
             select<Unit> {
                 events.onReceive {
+                    runCatching {
                     when (it) {
                         Event.ClashStarting -> {
                             // #8: the service is loading the config
@@ -222,8 +253,14 @@ class MainActivity : BaseActivity<MainDesign>() {
                         Event.ProfileLoaded, Event.ProfileChanged -> fetch()
                         else -> Unit
                     }
+                    }.onFailure { e ->
+                        if (e is CancellationException) throw e
+                        uiState.clashStarting = false
+                        showOperationFailed(e)
+                    }
                 }
                 uiRequests.onReceive {
+                    runCatching {
                     when (it) {
                         MainDesign.Request.ToggleStatus -> {
                             if (clashRunning)
@@ -260,6 +297,8 @@ class MainActivity : BaseActivity<MainDesign>() {
                                                 TorEntryProvider.create()
                                                     .exitTorMode(this@MainActivity)
                                                 uiState.torActive = false
+                                            } catch (e: CancellationException) {
+                                                throw e
                                             } catch (e: Exception) {
                                                 // Exit failed: stay on
                                                 // the old mode, patch
@@ -291,6 +330,8 @@ class MainActivity : BaseActivity<MainDesign>() {
                                                     o,
                                                 )
                                             }
+                                        } catch (e: CancellationException) {
+                                            throw e
                                         } catch (e: Exception) {
                                             // Patch failed: the mode
                                             // was not written, so the
@@ -359,8 +400,11 @@ class MainActivity : BaseActivity<MainDesign>() {
                                             )
                                         }
                                         fetchCurrentNode()
+                                    } catch (e: CancellationException) {
+                                        throw e
                                     } catch (e: Exception) {
                                         // Core stopped mid-test: keep last delay.
+                                        showOperationFailed(e)
                                     } finally {
                                         uiState.testingNode = false
                                     }
@@ -421,6 +465,7 @@ class MainActivity : BaseActivity<MainDesign>() {
                                         throw e
                                     } catch (e: Exception) {
                                         // Core stopped mid-test: keep last delays.
+                                        showOperationFailed(e)
                                     } finally {
                                         uiState.testingAll = false
                                     }
@@ -449,12 +494,16 @@ class MainActivity : BaseActivity<MainDesign>() {
                                         )
                                         targets.forEach { p -> update(p.uuid) }
                                     }
+                                } catch (e: CancellationException) {
+                                    updateAllTracker.abandon()
+                                    throw e
                                 } catch (e: Exception) {
                                     // Firing the updates failed midway:
                                     // abandon the batch so no summary
                                     // is ever shown for it.
                                     updateAllTracker.abandon()
                                     targetCount = -1
+                                    showOperationFailed(e)
                                 }
 
                                 if (targetCount == 0) {
@@ -514,10 +563,19 @@ class MainActivity : BaseActivity<MainDesign>() {
                             uiState.cardOrder = parseCardOrder(it.order)
                         }
                     }
+                    }.onFailure { e ->
+                        if (e is CancellationException) throw e
+                        showOperationFailed(e)
+                    }
                 }
                 if (clashRunning) {
                     ticker.onReceive {
-                        syncTraffic()
+                        // Per-second sync: keep the old numbers on
+                        // failure instead of crashing or spamming
+                        // a snackbar every tick.
+                        runCatching { syncTraffic() }.onFailure { e ->
+                            if (e is CancellationException) throw e
+                        }
                     }
                 }
             }
@@ -525,6 +583,9 @@ class MainActivity : BaseActivity<MainDesign>() {
     }
 
     private suspend fun fetch() {
+        // #73: a remote failure keeps the old home state and
+        // toasts instead of crashing the event loop.
+        runCatching {
         uiState.clashRunning = clashRunning
         uiState.runningSince = uiStore.runningSince
         uiStore.widgetRunning = clashRunning
@@ -567,6 +628,10 @@ class MainActivity : BaseActivity<MainDesign>() {
         fetchCurrentNode()
 
         refreshExitInfo()
+        }.onFailure { e ->
+            if (e is CancellationException) throw e
+            showOperationFailed(e)
+        }
     }
 
     /** Stored order first; any known key missing from it keeps the default tail order. */
@@ -634,6 +699,8 @@ class MainActivity : BaseActivity<MainDesign>() {
 
                 found
             }
+        }.onFailure { e ->
+            if (e is CancellationException) throw e
         }.getOrNull()
 
         uiState.mainGroupName = result?.first
@@ -659,22 +726,31 @@ class MainActivity : BaseActivity<MainDesign>() {
         if (BuildConfig.IS_TV) return
 
         launch {
-            val current = packageManager
-                .getPackageInfo(packageName, 0).versionName ?: return@launch
+            runCatching {
+                val current = packageManager
+                    .getPackageInfo(packageName, 0).versionName
+                    ?: return@runCatching
 
-            applyUpdateSnapshot(
-                UpdateCheckCenter.peek(this@MainActivity, current),
-            )
-            UpdateCheckCenter.check(
-                this@MainActivity,
-                current,
-                manual = false,
-            )
+                applyUpdateSnapshot(
+                    UpdateCheckCenter.peek(this@MainActivity, current),
+                )
+                UpdateCheckCenter.check(
+                    this@MainActivity,
+                    current,
+                    manual = false,
+                )
+            }.onFailure { e ->
+                if (e is CancellationException) throw e
+            }
         }
 
         launch {
-            UpdateCheckCenter.state.collect { snapshot ->
-                applyUpdateSnapshot(snapshot)
+            runCatching {
+                UpdateCheckCenter.state.collect { snapshot ->
+                    applyUpdateSnapshot(snapshot)
+                }
+            }.onFailure { e ->
+                if (e is CancellationException) throw e
             }
         }
     }
@@ -736,6 +812,8 @@ class MainActivity : BaseActivity<MainDesign>() {
                     )
                 }
             }
+        }.onFailure { e ->
+            if (e is CancellationException) throw e
         }
     }
 
@@ -897,16 +975,21 @@ class MainActivity : BaseActivity<MainDesign>() {
 
         exitInfoJob?.cancel()
         exitInfoJob = launch {
-            val info = withContext(Dispatchers.IO) { ExitInfoLookup.fetch() }
+            runCatching {
+                val info = withContext(Dispatchers.IO) { ExitInfoLookup.fetch() }
 
-            if (exitInfoKey != key) return@launch
+                if (exitInfoKey != key) return@runCatching
 
-            if (info != null) {
-                uiState.exitIp = info.ip
-                uiState.exitCountry = info.country
-                uiState.exitCity = info.city
-                uiState.exitCountryCode = info.countryCode
-            } else {
+                if (info != null) {
+                    uiState.exitIp = info.ip
+                    uiState.exitCountry = info.country
+                    uiState.exitCity = info.city
+                    uiState.exitCountryCode = info.countryCode
+                } else {
+                    uiState.exitLookupFailed = true
+                }
+            }.onFailure { e ->
+                if (e is CancellationException) throw e
                 uiState.exitLookupFailed = true
             }
         }
@@ -1005,6 +1088,8 @@ class MainActivity : BaseActivity<MainDesign>() {
                 if (result.resultCode == RESULT_OK)
                     startClashService()
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             uiState.snackbarHostState.showSnackbar(
                 message = getString(DesignR.string.unable_to_start_vpn),
@@ -1066,8 +1151,15 @@ class MainActivity : BaseActivity<MainDesign>() {
         if (updateAllTracker.onFailed(uuid)) {
             launch {
                 var name: String? = null
-                withProfile {
-                    name = queryByUUID(uuid)?.name
+                runCatching {
+                    withProfile {
+                        name = queryByUUID(uuid)?.name
+                    }
+                }.onFailure { e ->
+                    if (e is CancellationException) {
+                        updateAllTracker.onFailureNameResolved(uuid, null)
+                        throw e
+                    }
                 }
                 updateAllTracker.onFailureNameResolved(uuid, name)
             }
