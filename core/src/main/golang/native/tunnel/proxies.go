@@ -62,8 +62,30 @@ func QueryProxyGroupNames(excludeNotSelectable bool) []string {
 		return []string{}
 	}
 
-	global := tunnel.Proxies()["GLOBAL"].Adapter().(outboundgroup.ProxyGroup)
-	proxies := global.Providers()[0].Proxies()
+	// #167: GLOBAL is normally auto-created as a group, but a
+	// subscription can define it as a plain proxy (or omit it),
+	// and its provider list can be empty. The unchecked type
+	// assertion / index panicked the whole :background process;
+	// degrade to an empty group list instead.
+	globalProxy, ok := tunnel.Proxies()["GLOBAL"]
+	if !ok || globalProxy == nil {
+		log.Warnln("Query group names: GLOBAL not found")
+		return []string{}
+	}
+
+	global, ok := globalProxy.Adapter().(outboundgroup.ProxyGroup)
+	if !ok {
+		log.Warnln("Query group names: GLOBAL is not a group (%s)", globalProxy.Type().String())
+		return []string{}
+	}
+
+	providers := global.Providers()
+	if len(providers) == 0 {
+		log.Warnln("Query group names: GLOBAL has no providers")
+		return []string{}
+	}
+
+	proxies := providers[0].Proxies()
 	result := make([]string, 0, len(proxies)+1)
 
 	if mode == tunnel.Global {

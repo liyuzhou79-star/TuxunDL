@@ -10,8 +10,28 @@ import androidx.recyclerview.widget.RecyclerView
 import com.tuxundl.android.design.BR
 import com.tuxundl.android.design.ui.Surface
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.WeakHashMap
 import kotlin.reflect.KMutableProperty0
+
+/**
+ * #236: one lock per adapter serialising every swap/patch of
+ * that adapter's dataset. Callers are plain suspend functions
+ * with no serialisation of their own (search-as-you-type,
+ * profile/provider refreshes and the proxy page can all overlap
+ * on the same adapter), and both operations compute on
+ * Dispatchers.Default against a snapshot before dispatching on
+ * Main: an interleaved second update made the first one's
+ * diff/positions describe a list that no longer existed, which
+ * RecyclerView reports as an inconsistency crash. Weak keys so
+ * a discarded adapter does not leak its lock.
+ */
+private val datasetLocks = WeakHashMap<RecyclerView.Adapter<*>, Mutex>()
+
+private fun RecyclerView.Adapter<*>.datasetLock(): Mutex =
+    synchronized(datasetLocks) { datasetLocks.getOrPut(this) { Mutex() } }
 
 fun RecyclerView.applyLinearAdapter(context: Context, adapter: RecyclerView.Adapter<*>) {
     this.layoutManager = LinearLayoutManager(context)
@@ -23,23 +43,28 @@ suspend fun <H : RecyclerView.ViewHolder, T> RecyclerView.Adapter<H>.swapDataSet
     newDataset: List<T>,
     compareEquals: Boolean = true
 ) {
-    val ignore = withContext(Dispatchers.Default) {
-        compareEquals && property.get() == newDataset
-    }
+    // #236: hold the adapter's dataset lock across the
+    // compare-on-Default and the dispatch-on-Main, so the list
+    // compared is still the list being replaced.
+    datasetLock().withLock {
+        val ignore = withContext(Dispatchers.Default) {
+            compareEquals && property.get() == newDataset
+        }
 
-    if (ignore) return
+        if (ignore) return
 
-    withContext(Dispatchers.Main) {
-        if (property.get().size == newDataset.size) {
-            property.set(newDataset)
+        withContext(Dispatchers.Main) {
+            if (property.get().size == newDataset.size) {
+                property.set(newDataset)
 
-            notifyItemRangeChanged(0, newDataset.size)
-        } else {
-            notifyItemRangeRemoved(0, property.get().size)
+                notifyItemRangeChanged(0, newDataset.size)
+            } else {
+                notifyItemRangeRemoved(0, property.get().size)
 
-            property.set(newDataset)
+                property.set(newDataset)
 
-            notifyItemRangeInserted(0, newDataset.size)
+                notifyItemRangeInserted(0, newDataset.size)
+            }
         }
     }
 }
@@ -50,13 +75,19 @@ suspend fun <H : RecyclerView.ViewHolder, T> RecyclerView.Adapter<H>.patchDataSe
     detectMove: Boolean = false,
     id: (T) -> Any? = { it }
 ) {
-    val result = withContext(Dispatchers.Default) {
-        property.get().diffWith(newDataset, detectMove, id)
-    }
+    // #236: same serialisation as swapDataSet — the diff is
+    // computed against property.get() on Default and dispatched
+    // on Main; no other update of this adapter may land between
+    // the two, or the diff positions stop matching the dataset.
+    datasetLock().withLock {
+        val result = withContext(Dispatchers.Default) {
+            property.get().diffWith(newDataset, detectMove, id)
+        }
 
-    withContext(Dispatchers.Main) {
-        property.set(newDataset)
-        result.dispatchUpdatesTo(this@patchDataSet)
+        withContext(Dispatchers.Main) {
+            property.set(newDataset)
+            result.dispatchUpdatesTo(this@patchDataSet)
+        }
     }
 }
 
