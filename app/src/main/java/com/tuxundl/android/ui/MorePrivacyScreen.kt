@@ -45,7 +45,8 @@ import com.tuxundl.android.design.store.UiStore
 import com.tuxundl.android.service.model.AccessControlMode
 import com.tuxundl.android.service.store.ServiceStore
 import com.tuxundl.android.util.DnsAntiLeak
-import java.io.File
+import com.tuxundl.android.util.PrivacyCleanup
+import com.tuxundl.android.util.TrafficSampler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -732,9 +733,10 @@ fun MorePrivacyScreen(
                             state.noTrafficHistory = true
                             screenScope.launch {
                                 withContext(Dispatchers.IO) {
-                                    deleteTrafficHistoryFiles(
-                                        screenContext,
-                                    )
+                                    TrafficSampler
+                                        .clearTrafficHistory(
+                                            screenContext,
+                                        )
                                 }
                                 snackbarHostState
                                     .currentSnackbarData?.dismiss()
@@ -999,31 +1001,12 @@ private fun LogRetentionDialog(
     )
 }
 
-/** The four traffic history files (never traffic-live.json). */
-private val TRAFFIC_HISTORY_FILES = listOf(
-    "traffic-history.json",
-    "traffic-daily.json",
-    "traffic-monthly.json",
-    "traffic-delay.json",
-)
-
-/** Delete the four traffic history files and their temp files. */
-private fun deleteTrafficHistoryFiles(context: Context) {
-    TRAFFIC_HISTORY_FILES.forEach { name ->
-        runCatching { File(context.filesDir, name).delete() }
-        runCatching { File(context.filesDir, "$name.tmp").delete() }
-    }
-}
-
 /**
- * Clear the selected record categories; returns how many
- * categories were cleared.
- *
- * Placeholder call site for the data-layer clear helper (1.7.24):
- * the assumed interface is category booleans in, cleared-category
- * count out. This local body deletes the known files directly so
- * the row works standalone; swap it for the shared helper (which
- * also reopens the log writer) when that lands.
+ * Clear the selected record categories through the shared
+ * data-layer helper (1.7.24); returns how many categories were
+ * cleared. The helper reopens the log writer after deleting log
+ * files and leaves a sentinel so the sampler drops its in-memory
+ * history instead of writing it back.
  */
 private suspend fun clearSelectedRecords(
     context: Context,
@@ -1032,30 +1015,11 @@ private suspend fun clearSelectedRecords(
     traffic: Boolean,
     saved: Boolean,
 ): Int = withContext(Dispatchers.IO) {
-    var cleared = 0
-    if (logs) {
-        runCatching {
-            File(context.cacheDir, "logs").listFiles()
-                ?.forEach { it.deleteRecursively() }
-        }
-        cleared++
+    val categories = buildSet {
+        if (logs) add(PrivacyCleanup.ClearCategory.Logs)
+        if (crash) add(PrivacyCleanup.ClearCategory.CrashRecords)
+        if (traffic) add(PrivacyCleanup.ClearCategory.Traffic)
+        if (saved) add(PrivacyCleanup.ClearCategory.SavedConnections)
     }
-    if (crash) {
-        runCatching {
-            File(context.filesDir, "crash-logs").listFiles()
-                ?.forEach { it.deleteRecursively() }
-        }
-        cleared++
-    }
-    if (traffic) {
-        deleteTrafficHistoryFiles(context)
-        cleared++
-    }
-    if (saved) {
-        runCatching {
-            File(context.filesDir, "saved-connections.json").delete()
-        }
-        cleared++
-    }
-    cleared
+    PrivacyCleanup.clear(context, categories)
 }
