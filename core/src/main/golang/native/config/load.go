@@ -6,31 +6,37 @@ import (
 	"os"
 	P "path"
 	"runtime"
-	"strings"
 	"sync"
 	"sync/atomic"
 
 	"cfa/native/app"
+	"cfa/native/common"
 
-	"github.com/metacubex/mihomo/common/yaml"
 	"github.com/metacubex/mihomo/config"
 	"github.com/metacubex/mihomo/hub"
 	"github.com/metacubex/mihomo/log"
 )
 
+// logDns logs a one-line summary of the effective DNS settings.
+// The full dns: section must never reach the log: it carries custom
+// nameserver addresses and DoH URLs with tokens (#25). Counts and
+// switches are enough to tell which shape a profile loaded with.
 func logDns(cfg *config.RawConfig) {
-	bytes, err := yaml.Marshal(&cfg.DNS)
-	if err != nil {
-		log.Warnln("Marshal dns: %s", err.Error())
+	dns := &cfg.DNS
 
-		return
+	policy, proxyPolicy := 0, 0
+	if dns.NameServerPolicy != nil {
+		policy = dns.NameServerPolicy.Len()
+	}
+	if dns.ProxyServerNameserverPolicy != nil {
+		proxyPolicy = dns.ProxyServerNameserverPolicy.Len()
 	}
 
-	log.Infoln("dns:")
-
-	for _, line := range strings.Split(string(bytes), "\n") {
-		log.Infoln("  %s", line)
-	}
+	log.Infoln("dns: enable=%v enhanced-mode=%s ipv6=%v respect-rules=%v nameserver=%d fallback=%d default-nameserver=%d proxy-server-nameserver=%d direct-nameserver=%d nameserver-policy=%d proxy-server-nameserver-policy=%d fake-ip-filter=%d",
+		dns.Enable, dns.EnhancedMode.String(), dns.IPv6, dns.RespectRules,
+		len(dns.NameServer), len(dns.Fallback), len(dns.DefaultNameserver),
+		len(dns.ProxyServerNameserver), len(dns.DirectNameServer),
+		policy, proxyPolicy, len(dns.FakeIPFilter))
 }
 
 // maxConfigBytes caps config.yaml both at fetch time (fetch.go)
@@ -98,7 +104,7 @@ func Load(path string) error {
 
 	rawCfg, err := UnmarshalAndPatch(path)
 	if err != nil {
-		log.Errorln("Load %s: %s", path, err.Error())
+		log.Errorln("Load %s: %s", path, common.ScrubURLs(err.Error()))
 
 		return err
 	}
@@ -107,7 +113,7 @@ func Load(path string) error {
 
 	cfg, err := Parse(rawCfg)
 	if err != nil {
-		log.Errorln("Load %s: %s", path, err.Error())
+		log.Errorln("Load %s: %s", path, common.ScrubURLs(err.Error()))
 
 		return err
 	}

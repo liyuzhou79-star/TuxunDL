@@ -1,14 +1,17 @@
 package config
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	P "path"
 	"strings"
 
 	"github.com/dlclark/regexp2"
+	"github.com/klauspost/compress/zstd"
 
 	"cfa/native/common"
 
@@ -274,28 +277,39 @@ func patchListeners(cfg *config.RawConfig, _ string) error {
 // ship in the APK and are extracted next to the profile's other
 // providers by the Kotlin side before any parse; the RULE-SET lines
 // themselves are spliced into config.yaml there too, after the
-// user's custom rules. When the files are absent (extraction failed,
-// or a validation parse of a profile that never carried the rules)
-// the providers are simply not defined, so this can never be the
-// reason a profile fails to load.
+// user's custom rules.
+//
+// Fail-soft (#19): the spliced RULE-SET lines reference both
+// providers by name, and mihomo fails the whole parse on an
+// undefined rule-set — so the providers must always be defined.
+// When either file is missing or fails validation (extraction
+// failed, truncated/corrupt file, a validation parse of a profile
+// that never carried the rules), both are defined as empty inline
+// providers instead: they match nothing, CN direct degrades to
+// off, and the profile still loads.
 func patchCnDirectProviders(cfg *config.RawConfig, profileDir string) error {
 	files := map[string]struct {
-		behavior string
-		file     string
+		behavior     string
+		behaviorByte byte
+		file         string
 	}{
-		"tuxundl-cn-domain": {"domain", "geosite-cn.mrs"},
-		"tuxundl-cn-ip":     {"ipcidr", "geoip-cn.mrs"},
+		// behaviorByte mirrors mihomo's RuleBehavior.Byte() as
+		// written into the .mrs header: domain=0, ipcidr=1.
+		"tuxundl-cn-domain": {"domain", 0, "geosite-cn.mrs"},
+		"tuxundl-cn-ip":     {"ipcidr", 1, "geoip-cn.mrs"},
 	}
 
+	usable := true
 	for _, spec := range files {
 		path := P.Join(profileDir, "providers", "tuxundl-cn", spec.file)
 
-		if _, err := os.Stat(path); err != nil {
+		if err := validateCnMrsFile(path, spec.behaviorByte); err != nil {
 			// All or nothing: the injected rules reference both
-			// providers, so defining only one would break the parse
-			// the missing file was meant to degrade gracefully.
-			log.Warnln("CN direct rule set %s missing, skipping CN direct providers", spec.file)
-			return nil
+			// providers, so a half-working pair would silently
+			// direct only domains or only IPs.
+			log.Warnln("CN direct rule set %s unusable (%s), defining empty inline providers", spec.file, err)
+			usable = false
+			break
 		}
 	}
 
@@ -304,12 +318,95 @@ func patchCnDirectProviders(cfg *config.RawConfig, profileDir string) error {
 	}
 
 	for name, spec := range files {
-		cfg.RuleProvider[name] = map[string]any{
-			"type":     "file",
-			"behavior": spec.behavior,
-			"format":   "mrs",
-			"path":     "tuxundl-cn/" + spec.file,
+		if usable {
+			cfg.RuleProvider[name] = map[string]any{
+				"type":     "file",
+				"behavior": spec.behavior,
+				"format":   "mrs",
+				"path":     "tuxundl-cn/" + spec.file,
+			}
+		} else {
+			cfg.RuleProvider[name] = map[string]any{
+				"type":     "inline",
+				"behavior": spec.behavior,
+				"payload":  []string{},
+			}
 		}
+	}
+
+	return nil
+}
+
+// maxCnMrsDecompressed caps the validation decompression below so a
+// corrupt or hostile file cannot expand without bound. The real
+// geosite/geoip CN sets decompress to a few MB.
+const maxCnMrsDecompressed = 64 << 20
+
+// validateCnMrsFile checks that path is a well-formed .mrs rule set
+// for the expected behavior: a zstd stream whose decompressed
+// header carries the MRSv1 magic and behavior byte mihomo's own
+// parser requires, decompressing cleanly to the end (truncation
+// and frame corruption surface as read errors). It deliberately
+// does not build the rule strategy — mihomo parses the file again
+// when the provider initialises, and an error there is logged with
+// the provider left empty rather than failing the config, so this
+// header-plus-integrity check is the part that keeps a bad file
+// from ever being handed to the parser as a file provider.
+func validateCnMrsFile(path string, behaviorByte byte) error {
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+
+	reader, err := zstd.NewReader(file)
+	if err != nil {
+		return err
+	}
+	defer reader.Close()
+
+	// Header layout mirrors mihomo rules/provider rulesMrsParse:
+	// magic "MRS\x01", one behavior byte, int64 rule count, then an
+	// int64 extra length followed by that many reserved bytes.
+	var header [4]byte
+	if _, err := io.ReadFull(reader, header[:]); err != nil {
+		return err
+	}
+	if header != [4]byte{'M', 'R', 'S', 1} {
+		return errors.New("invalid mrs magic")
+	}
+
+	var behavior [1]byte
+	if _, err := io.ReadFull(reader, behavior[:]); err != nil {
+		return err
+	}
+	if behavior[0] != behaviorByte {
+		return fmt.Errorf("mrs behavior %d, want %d", behavior[0], behaviorByte)
+	}
+
+	var count, extra int64
+	if err := binary.Read(reader, binary.BigEndian, &count); err != nil {
+		return err
+	}
+	if count < 0 {
+		return errors.New("mrs rule count is negative")
+	}
+	if err := binary.Read(reader, binary.BigEndian, &extra); err != nil {
+		return err
+	}
+	if extra < 0 || extra > maxCnMrsDecompressed {
+		return errors.New("mrs extra length is invalid")
+	}
+	if _, err := io.CopyN(io.Discard, reader, extra); err != nil {
+		return err
+	}
+
+	written, err := io.Copy(io.Discard, io.LimitReader(reader, maxCnMrsDecompressed+1))
+	if err != nil {
+		return err
+	}
+	if written > maxCnMrsDecompressed {
+		return errors.New("mrs decompressed size over limit")
 	}
 
 	return nil
