@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"time"
 
+	"cfa/native/common"
+
 	"github.com/metacubex/mihomo/constant/provider"
 	"github.com/metacubex/mihomo/log"
 	"github.com/metacubex/mihomo/tunnel"
@@ -86,7 +88,7 @@ func UpdateProvider(t string, name string) error {
 	}
 
 	if err != nil {
-		log.Warnln("Updating provider %s: %s", name, err.Error())
+		log.Warnln("Updating provider %s: %s", name, common.ScrubURLs(err.Error()))
 	}
 
 	return err

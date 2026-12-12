@@ -72,6 +72,8 @@ func healthCheck(completable unsafe.Pointer, name C.c_string, url C.c_string) {
 		tunnel.HealthCheck(name, url)
 
 		C.complete(completable, nil)
+
+		C.release_object(completable)
 	}(C.GoString(name), C.GoString(url))
 }
 
@@ -81,6 +83,8 @@ func healthCheckProxy(completable unsafe.Pointer, name C.c_string, url C.c_strin
 		tunnel.HealthCheckProxy(name, url)
 
 		C.complete(completable, nil)
+
+		C.release_object(completable)
 	}(C.GoString(name), C.GoString(url))
 }
 
