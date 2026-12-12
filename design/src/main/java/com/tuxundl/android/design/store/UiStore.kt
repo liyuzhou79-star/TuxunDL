@@ -12,6 +12,15 @@ import com.tuxundl.android.design.model.AppInfoSort
 import com.tuxundl.android.design.model.DarkMode
 import com.tuxundl.android.design.model.ThemePalette
 
+/**
+ * UI-process settings (ui.xml). This file must stay single-writer:
+ * only the UI process writes it (1.7.31 moved the sampler's widget
+ * rates to ServiceStore after cross-process whole-map writes kept
+ * reverting settings — theme, home layout, recovery code — to
+ * defaults on update/restart). User-edited settings below use
+ * commit = true so a change is on disk before the process can be
+ * killed; machine-written bookkeeping keys stay on apply().
+ */
 class UiStore(context: Context) {
     private val preferences =
         context.getSharedPreferences(PREFERENCE_NAME, Context.MODE_PRIVATE)
@@ -19,19 +28,22 @@ class UiStore(context: Context) {
 
     var enableVpn: Boolean by store.boolean(
         key = "enable_vpn",
-        defaultValue = true
+        defaultValue = true,
+        commit = true
     )
 
     var darkMode: DarkMode by store.enum(
         key = "dark_mode",
         defaultValue = DarkMode.Auto,
-        values = DarkMode.values()
+        values = DarkMode.values(),
+        commit = true
     )
 
     var themePalette: ThemePalette by store.enum(
         key = "theme_palette",
         defaultValue = ThemePalette.Default,
-        values = ThemePalette.values()
+        values = ThemePalette.values(),
+        commit = true
     )
 
     /**
@@ -42,7 +54,8 @@ class UiStore(context: Context) {
     var animationStyle: AnimationStyle by store.enum(
         key = "animation_style",
         defaultValue = AnimationStyle.Spring,
-        values = AnimationStyle.values()
+        values = AnimationStyle.values(),
+        commit = true
     )
 
     /**
@@ -52,7 +65,8 @@ class UiStore(context: Context) {
      */
     var customThemeColor: Int by store.int(
         key = "custom_theme_color",
-        defaultValue = 0
+        defaultValue = 0,
+        commit = true
     )
 
     /** Last-known state for the home-screen widget (written by MainActivity). */
@@ -77,22 +91,26 @@ class UiStore(context: Context) {
 
     var showTrafficCard: Boolean by store.boolean(
         key = "show_traffic_card",
-        defaultValue = true
+        defaultValue = true,
+        commit = true
     )
 
     var showProxyCard: Boolean by store.boolean(
         key = "show_proxy_card",
-        defaultValue = true
+        defaultValue = true,
+        commit = true
     )
 
     var showProfileCard: Boolean by store.boolean(
         key = "show_profile_card",
-        defaultValue = true
+        defaultValue = true,
+        commit = true
     )
 
     var showProvidersCard: Boolean by store.boolean(
         key = "show_providers_card",
-        defaultValue = true
+        defaultValue = true,
+        commit = true
     )
 
     var hideAppIcon: Boolean by store.boolean(
@@ -102,11 +120,13 @@ class UiStore(context: Context) {
                 state != PackageManager.COMPONENT_ENABLED_STATE_ENABLED &&
                         state != PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
             },
+            commit = true
     )
 
     var hideFromRecents: Boolean by store.boolean(
         key = "hide_from_recents",
         defaultValue = false,
+        commit = true
     )
 
     /**
@@ -135,6 +155,7 @@ class UiStore(context: Context) {
     var privacyAntiScreenshot: Boolean by store.boolean(
         key = "privacy_anti_screenshot",
         defaultValue = false,
+        commit = true
     )
 
     /**
@@ -145,6 +166,7 @@ class UiStore(context: Context) {
     var privacyDnsAntiLeak: Boolean by store.boolean(
         key = "privacy_dns_anti_leak",
         defaultValue = false,
+        commit = true
     )
 
     /**
@@ -156,6 +178,7 @@ class UiStore(context: Context) {
     var privacyDnsAntiLeakSnapshot: String by store.string(
         key = "privacy_dns_anti_leak_snapshot",
         defaultValue = "",
+        commit = true
     )
 
     /**
@@ -167,6 +190,7 @@ class UiStore(context: Context) {
     var privacyDnsAntiLeakManualModified: Boolean by store.boolean(
         key = "privacy_dns_anti_leak_manual_modified",
         defaultValue = false,
+        commit = true
     )
 
     /**
@@ -178,6 +202,7 @@ class UiStore(context: Context) {
     var privacyBackupEncrypt: Boolean by store.boolean(
         key = "privacy_backup_encrypt",
         defaultValue = false,
+        commit = true
     )
 
     /**
@@ -188,6 +213,7 @@ class UiStore(context: Context) {
     var privacyLogRetentionDays: Int by store.int(
         key = "privacy_log_retention_days",
         defaultValue = 30,
+        commit = true
     )
 
     /**
@@ -199,22 +225,26 @@ class UiStore(context: Context) {
     var privacyClipboardClear: Boolean by store.boolean(
         key = "privacy_clipboard_clear",
         defaultValue = true,
+        commit = true
     )
 
     var proxyExcludeNotSelectable by store.boolean(
         key = "proxy_exclude_not_selectable",
         defaultValue = false,
+        commit = true
     )
 
     var proxyLine: Int by store.int(
         key = "proxy_line",
-        defaultValue = 2
+        defaultValue = 2,
+        commit = true
     )
 
     var proxySort: ProxySort by store.enum(
         key = "proxy_sort",
         defaultValue = ProxySort.Default,
-        values = ProxySort.values()
+        values = ProxySort.values(),
+        commit = true
     )
 
     var proxyLastGroup: String by store.string(
@@ -236,41 +266,48 @@ class UiStore(context: Context) {
      */
     var testSourceUrl: String by store.string(
         key = "test_source_url",
-        defaultValue = ""
+        defaultValue = "",
+        commit = true
     )
 
     var accessControlSort: AppInfoSort by store.enum(
         key = "access_control_sort",
         defaultValue = AppInfoSort.Label,
         values = AppInfoSort.values(),
+        commit = true
     )
 
     var accessControlReverse: Boolean by store.boolean(
         key = "access_control_reverse",
-        defaultValue = false
+        defaultValue = false,
+        commit = true
     )
 
     var accessControlSystemApp: Boolean by store.boolean(
         key = "access_control_system_app",
         defaultValue = false,
+        commit = true
     )
 
     /** Log viewer level filter ("all" / "error" / "warning" / "info"); persists across restarts. */
     var logLevelFilter: String by store.string(
         key = "log_level_filter",
-        defaultValue = "all"
+        defaultValue = "all",
+        commit = true
     )
 
     /** Favorite proxy nodes, stored as "group|node" keys; favorites pin to the top of their group. */
     var favoriteProxies: Set<String> by store.stringSet(
         key = "favorite_proxies",
-        defaultValue = emptySet()
+        defaultValue = emptySet(),
+        commit = true
     )
 
     /** Pinned profile uuids (as strings); pinned profiles sort to the top of the profiles list. */
     var pinnedProfiles: Set<String> by store.stringSet(
         key = "pinned_profiles",
-        defaultValue = emptySet()
+        defaultValue = emptySet(),
+        commit = true
     )
 
     /** Epoch millis when the current connection started; 0 = not running. */
@@ -347,7 +384,8 @@ class UiStore(context: Context) {
 
     var showTrafficMonitorCard: Boolean by store.boolean(
         key = "show_traffic_monitor_card",
-        defaultValue = true
+        defaultValue = true,
+        commit = true
     )
 
     /**
@@ -356,7 +394,8 @@ class UiStore(context: Context) {
      */
     var homeCardOrder: String by store.string(
         key = "home_card_order",
-        defaultValue = ""
+        defaultValue = "",
+        commit = true
     )
 
     /**
@@ -368,7 +407,8 @@ class UiStore(context: Context) {
      */
     var brickOrder: String by store.string(
         key = "brick_order",
-        defaultValue = ""
+        defaultValue = "",
+        commit = true
     )
 
     /**
@@ -378,13 +418,15 @@ class UiStore(context: Context) {
      */
     var appLanguage: String by store.string(
         key = "app_language",
-        defaultValue = ""
+        defaultValue = "",
+        commit = true
     )
 
     /** Whether the low-traffic subscription alert is on (off by default). */
     var trafficAlertEnabled: Boolean by store.boolean(
         key = "traffic_alert_enabled",
-        defaultValue = false
+        defaultValue = false,
+        commit = true
     )
 
     /**
@@ -393,25 +435,29 @@ class UiStore(context: Context) {
      */
     var hapticsEnabled: Boolean by store.boolean(
         key = "haptics_enabled",
-        defaultValue = true
+        defaultValue = true,
+        commit = true
     )
 
     /** Haptic strength: 0 = light, 1 = medium, 2 = strong, 3 = custom (1.2.5, custom added 1.4.0). */
     var hapticsStrength: Int by store.int(
         key = "haptics_strength",
-        defaultValue = 1
+        defaultValue = 1,
+        commit = true
     )
 
     /** Custom haptic amplitude (1..255), used when strength is 3 (1.4.0). */
     var hapticsCustomAmplitude: Int by store.int(
         key = "haptics_custom_amplitude",
-        defaultValue = 140
+        defaultValue = 140,
+        commit = true
     )
 
     /** Remaining-traffic threshold (GiB) at which the alert fires. */
     var trafficAlertThresholdGb: Int by store.int(
         key = "traffic_alert_threshold_gb",
-        defaultValue = 10
+        defaultValue = 10,
+        commit = true
     )
 
     /**
@@ -442,43 +488,50 @@ class UiStore(context: Context) {
     /** Whether the home-panel timed on/off rule is on (off by default, 1.5.4). */
     var scheduleEnabled: Boolean by store.boolean(
         key = "schedule_enabled",
-        defaultValue = false
+        defaultValue = false,
+        commit = true
     )
 
     /** Minutes after midnight at which the schedule turns the proxy on (1.5.4). */
     var scheduleOnMinutes: Int by store.int(
         key = "schedule_on_minutes",
-        defaultValue = 8 * 60
+        defaultValue = 8 * 60,
+        commit = true
     )
 
     /** Minutes after midnight at which the schedule turns the proxy off (1.5.4). */
     var scheduleOffMinutes: Int by store.int(
         key = "schedule_off_minutes",
-        defaultValue = 23 * 60
+        defaultValue = 23 * 60,
+        commit = true
     )
 
     /** Whether the home-panel night auto-switch rule is on (off by default, 1.5.4). */
     var nightEnabled: Boolean by store.boolean(
         key = "night_enabled",
-        defaultValue = false
+        defaultValue = false,
+        commit = true
     )
 
     /** Minutes after midnight at which the night window starts (1.5.4). */
     var nightStartMinutes: Int by store.int(
         key = "night_start_minutes",
-        defaultValue = 0
+        defaultValue = 0,
+        commit = true
     )
 
     /** Minutes after midnight at which the night window ends (1.5.4). */
     var nightEndMinutes: Int by store.int(
         key = "night_end_minutes",
-        defaultValue = 7 * 60
+        defaultValue = 7 * 60,
+        commit = true
     )
 
     /** Night action: 0 = switch to Global mode, 1 = turn the proxy off (1.5.4). */
     var nightAction: Int by store.int(
         key = "night_action",
-        defaultValue = 0
+        defaultValue = 0,
+        commit = true
     )
 
     /** True while a scheduler-applied night state is in effect (1.5.4). */
@@ -506,7 +559,8 @@ class UiStore(context: Context) {
     /** Whether the weekly automatic backup is on (off by default, 1.3.5). */
     var autoBackupEnabled: Boolean by store.boolean(
         key = "auto_backup_enabled",
-        defaultValue = false
+        defaultValue = false,
+        commit = true
     )
 
     /** Epoch millis of the last completed automatic backup; 0 = never (1.3.5). */
