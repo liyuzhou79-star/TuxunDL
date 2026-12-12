@@ -19,6 +19,7 @@ import (
 	"cfa/native/app"
 
 	"github.com/metacubex/mihomo/adapter/provider"
+	"github.com/metacubex/mihomo/common/yaml"
 	clashHttp "github.com/metacubex/mihomo/component/http"
 	RB "github.com/metacubex/mihomo/rules/bundle"
 )
@@ -263,6 +264,56 @@ func reportSubscriptionInfo(header fetchHeader, reportStatus func(string)) {
 	reportStatus(string(bytes))
 }
 
+// providerFileUsable reports whether an existing provider file is
+// worth keeping (#26). A fetch interrupted mid-write or a server
+// error page saved as the provider used to be kept forever: the
+// file existed, so it was never refetched, and every update then
+// failed parsing it (or silently ran on broken rules). Empty
+// files, HTML error pages, and YAML files that do not parse are
+// unusable and get deleted and refetched by the caller. Binary
+// (.mrs) and plain-text rule files only get the empty/HTML checks
+// — their real validation is the config Parse after fetching.
+func providerFileUsable(path string) bool {
+	info, err := os.Stat(path)
+	if err != nil || info.Size() == 0 {
+		return false
+	}
+
+	// Providers can be tens of MB; only the head is inspected for
+	// the HTML check, and YAML is only parsed whole when small
+	// enough that a broken file is cheap to convict. A large YAML
+	// file that is corrupt still fails the config Parse, as
+	// before.
+	head := make([]byte, 512)
+	file, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	n, _ := file.Read(head)
+	_ = file.Close()
+
+	trimmed := strings.TrimSpace(string(head[:n]))
+	if strings.HasPrefix(trimmed, "<") {
+		return false
+	}
+
+	lower := strings.ToLower(path)
+	if (strings.HasSuffix(lower, ".yaml") || strings.HasSuffix(lower, ".yml")) &&
+		info.Size() <= maxConfigBytes {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return false
+		}
+
+		var decoded any
+		if err := yaml.Unmarshal(data, &decoded); err != nil {
+			return false
+		}
+	}
+
+	return true
+}
+
 // FetchAndValid fetches (when needed) and validates a profile.
 // proxyPort > 0 routes every HTTP fetch in here — the config and
 // its providers — through http://127.0.0.1:<proxyPort> with no
@@ -353,13 +404,28 @@ func FetchAndValid(
 			return
 		}
 
-		if _, err := os.Stat(ps); err == nil {
+		// #26: a provider URL that does not parse is a failed
+		// provider, not a silent skip — the old code returned
+		// here and the update reported success without it.
+		url, err := U.Parse(us)
+		if err != nil {
+			kind := "节点"
+			if prefix == RULES {
+				kind = "规则"
+			}
+			failed = append(failed, name+"（"+kind+"）")
 			return
 		}
 
-		url, err := U.Parse(us)
-		if err != nil {
-			return
+		// #26: keep an existing file only when it is usable; a
+		// bad/empty one is deleted and refetched below instead of
+		// poisoning every later update.
+		if _, err := os.Stat(ps); err == nil {
+			if providerFileUsable(ps) {
+				return
+			}
+
+			_ = os.Remove(ps)
 		}
 
 		if prefix == RULES {

@@ -13,6 +13,7 @@ import com.tuxundl.android.service.data.PendingDao
 import com.tuxundl.android.service.model.Profile
 import com.tuxundl.android.service.remote.IFetchObserver
 import com.tuxundl.android.service.store.ServiceStore
+import com.tuxundl.android.service.util.ageKeyLock
 import com.tuxundl.android.service.util.cleanupProfileSwapDirs
 import com.tuxundl.android.service.util.extractCnDirectAssets
 import com.tuxundl.android.service.util.importedDir
@@ -63,13 +64,20 @@ object ProfileProcessor {
                 // column is NULL after migration, so the key must be
                 // read from the encrypted store by UUID. The Room
                 // value is only the pre-migration / API 21-22 fallback.
-                Clash.setAgeSecretKey(
-                    (AgeKeyStore.get(context, snapshot.uuid) ?: snapshot.ageSecretKey)
-                        ?.takeIf { it.isNotBlank() }
-                )
-
+                // #31: the Age key is a Go global; hold ageKeyLock
+                // across set+fetch so a concurrent config load cannot
+                // swap the key mid-parse (ConfigurationModule takes
+                // the same lock around set+load). Released before the
+                // profileFilesLock swap below — never hold both.
                 val force = snapshot.type != Profile.Type.File
-                val fetched = fetchProfile(context, snapshot.uuid, snapshot.source, force, callback)
+                val fetched = ageKeyLock.withLock {
+                    Clash.setAgeSecretKey(
+                        (AgeKeyStore.get(context, snapshot.uuid) ?: snapshot.ageSecretKey)
+                            ?.takeIf { it.isNotBlank() }
+                    )
+
+                    fetchProfile(context, snapshot.uuid, snapshot.source, force, callback)
+                }
                 val subscriptionInfo = fetched.subscriptionInfo
 
                 profileFilesLock.withLock {
@@ -89,10 +97,13 @@ object ProfileProcessor {
                             snapshot.type,
                             snapshot.source,
                             updateInterval,
-                            subscriptionInfo?.subUpload ?: 0,
-                            subscriptionInfo?.subDownload ?: 0,
-                            subscriptionInfo?.subTotal ?: 0,
-                            subscriptionInfo?.subExpire ?: 0,
+                            // #51: a missing subscription-userinfo
+                            // field keeps the old value instead of
+                            // zeroing the traffic/expiry display.
+                            keepOldSubscriptionValue(subscriptionInfo?.subUpload, old?.upload),
+                            keepOldSubscriptionValue(subscriptionInfo?.subDownload, old?.download),
+                            keepOldSubscriptionValue(subscriptionInfo?.subTotal, old?.total),
+                            keepOldSubscriptionValue(subscriptionInfo?.subExpire, old?.expire),
                             old?.createdAt ?: System.currentTimeMillis(),
                             // #21: the key stays in the encrypted store
                             // under this UUID; the Room column only
@@ -155,34 +166,56 @@ object ProfileProcessor {
 
                 // #21: same as apply() — the snapshot's Room column is
                 // NULL after migration; read the encrypted store by
-                // UUID, with the Room value as fallback.
-                Clash.setAgeSecretKey(
-                    (AgeKeyStore.get(context, snapshot.uuid) ?: snapshot.ageSecretKey)
-                        ?.takeIf { it.isNotBlank() }
-                )
+                // UUID, with the Room value as fallback. #31: same
+                // ageKeyLock discipline as apply().
+                val fetched = ageKeyLock.withLock {
+                    Clash.setAgeSecretKey(
+                        (AgeKeyStore.get(context, snapshot.uuid) ?: snapshot.ageSecretKey)
+                            ?.takeIf { it.isNotBlank() }
+                    )
 
-                val fetched = fetchProfile(context, snapshot.uuid, snapshot.source, true, callback)
+                    fetchProfile(context, snapshot.uuid, snapshot.source, true, callback)
+                }
                 val subscriptionInfo = fetched.subscriptionInfo
 
                 profileFilesLock.withLock {
+                    // #27: same snapshot check as apply(). If the row
+                    // changed or was deleted while fetching, the
+                    // fetched content belongs to the old source —
+                    // cancel loudly instead of overwriting the edit
+                    // or reporting success for a deleted profile.
                     val imported = ImportedDao().queryByUUID(snapshot.uuid)
-                    if (imported != null) {
-                        replaceProfileDir(context.processingDir, context.importedDir, snapshot.uuid)
-
-                        val upload = subscriptionInfo?.subUpload
-                        if (upload != null) {
-                            ImportedDao().update(
-                                imported.copy(
-                                    upload = upload,
-                                    download = subscriptionInfo.subDownload ?: 0,
-                                    total = subscriptionInfo.subTotal ?: 0,
-                                    expire = subscriptionInfo.subExpire ?: 0,
-                                )
-                            )
-                        }
-
-                        context.sendProfileChanged(snapshot.uuid)
+                    if (imported != snapshot) {
+                        throw IllegalStateException(
+                            "订阅在更新期间已被修改或删除，本次更新已取消（不会用旧内容覆盖）"
+                        )
                     }
+
+                    replaceProfileDir(context.processingDir, context.importedDir, snapshot.uuid)
+
+                    // #51: merge per field; a field the server did
+                    // not send keeps its old value (see
+                    // keepOldSubscriptionValue).
+                    if (subscriptionInfo != null) {
+                        ImportedDao().update(
+                            imported.copy(
+                                upload = keepOldSubscriptionValue(
+                                    subscriptionInfo.subUpload, imported.upload
+                                ),
+                                download = keepOldSubscriptionValue(
+                                    subscriptionInfo.subDownload, imported.download
+                                ),
+                                total = keepOldSubscriptionValue(
+                                    subscriptionInfo.subTotal, imported.total
+                                ),
+                                expire = keepOldSubscriptionValue(
+                                    subscriptionInfo.subExpire, imported.expire
+                                ),
+                            )
+                        )
+                    }
+
+                    context.sendProfileChanged(snapshot.uuid)
                 }
 
                 fetched.privateDirect
@@ -194,6 +227,18 @@ object ProfileProcessor {
         val subscriptionInfo: FetchStatus?,
         val privateDirect: Boolean,
     )
+
+    /**
+     * #51: one subscription-userinfo field after a fetch. The Go
+     * side reports every field whenever the header is present at
+     * all, with 0 for fields the server omitted, so a null or 0
+     * here means "not sent" and the old value stands; only a
+     * positive value replaces it. Trade-off: a genuine reset to
+     * exactly 0 cannot overwrite a positive old value until the
+     * core reports per-field presence.
+     */
+    private fun keepOldSubscriptionValue(new: Long?, old: Long?): Long =
+        new?.takeIf { it > 0 } ?: old ?: 0
 
     private suspend fun fetchProfile(
         context: Context,
@@ -257,17 +302,22 @@ object ProfileProcessor {
     )
 
     /**
-     * The fetch route for one profile (1.7.22):
+     * The fetch route for one profile (1.7.22, tightened #16):
      * - switch off, non-HTTP source, or a private-IP host: direct
      *   (private-IP is noted in the result);
-     * - switch on + connected: via the local mixed port, and a
-     *   failed proxy dial errors in the core — never direct;
-     * - switch on + offline + a one-shot grant for this uuid (the
-     *   user picked "direct this once"): direct, grant consumed;
-     * - switch on + offline without a grant: throw. The UI asks
-     *   first and the auto-update worker defers, so reaching this
-     *   is a race or an unguarded caller — either way it must not
-     *   silently go direct.
+     * - switch on + core ready (config loaded, not blackhole — see
+     *   [coreProxyReady]): via the local mixed port from the
+     *   override store, and a failed proxy dial errors in the
+     *   core — never direct;
+     * - switch on + core not ready + a one-shot grant for this
+     *   uuid (the user picked "direct this once"): direct, grant
+     *   consumed;
+     * - switch on + core not ready without a grant: throw. The UI
+     *   asks first and the auto-update worker defers, so reaching
+     *   this is a race or an unguarded caller — either way it must
+     *   not silently go direct, and must not hand the subscription
+     *   URL to whatever happens to listen on the mixed port while
+     *   the core is still starting, dead, or in the blackhole.
      */
     private fun resolveFetchRoute(context: Context, uuid: UUID, source: String): FetchRoute {
         val store = ServiceStore(context)
@@ -287,27 +337,25 @@ object ProfileProcessor {
         if (!isHttpSource(source)) {
             // File/content profile: the config itself is local,
             // but providers inside it may still fetch over HTTP.
-            // Route those through the proxy when connected; when
-            // offline a local import must not be blocked, so it
-            // proceeds (provider hosts are the stated boundary).
-            if (!StatusProvider.serviceRunning) {
+            // Route those through the proxy when the core is ready;
+            // when it is not, a local import must not be blocked,
+            // so it proceeds (provider hosts are the stated
+            // boundary). When the core IS ready but no mixed port
+            // is configured, refuse instead of silently fetching
+            // providers direct (#16).
+            if (!coreProxyReady(store)) {
                 return FetchRoute(0, null, privateDirect = false)
             }
 
-            return try {
-                val (port, auth) = resolveMixedPort(context)
-                FetchRoute(port, auth, privateDirect = false)
-            } catch (e: IllegalStateException) {
-                Log.w("Fetch via proxy unavailable for local profile: ${e.message}")
-                FetchRoute(0, null, privateDirect = false)
-            }
+            val (port, auth) = resolveMixedPort()
+            return FetchRoute(port, auth, privateDirect = false)
         }
 
         if (isPrivateIpHost(source)) {
             return FetchRoute(0, null, privateDirect = true)
         }
 
-        if (!StatusProvider.serviceRunning) {
+        if (!coreProxyReady(store)) {
             if (directOnce) {
                 return FetchRoute(0, null, privateDirect = false)
             }
@@ -317,19 +365,36 @@ object ProfileProcessor {
             )
         }
 
-        val (port, auth) = resolveMixedPort(context)
+        val (port, auth) = resolveMixedPort()
         return FetchRoute(port, auth, privateDirect = false)
     }
 
     /**
-     * The running core's mixed port: session override first, then
-     * the persisted override (the override store is the source of
-     * truth, never a hardcoded 7890), then the active profile's
-     * own mixed-port, which is what the core actually loaded when
-     * no override is set. No usable port is an error, not a reason
-     * to go direct.
+     * #16: "connected" for fetch-via-proxy means the core has a
+     * config loaded and is not holding the kill-switch blackhole.
+     * serviceRunning alone flips in onCreate — before the first
+     * load, while blackholed, and while the core is dead — and
+     * trusting it handed the subscription URL to any local program
+     * that had taken the mixed port. currentProfile is set only
+     * after a successful load; the blackhole flag is the persisted
+     * kill-switch state TunService maintains.
      */
-    private fun resolveMixedPort(context: Context): Pair<Int, String?> {
+    private fun coreProxyReady(store: ServiceStore): Boolean =
+        StatusProvider.serviceRunning &&
+            StatusProvider.currentProfile != null &&
+            !store.killSwitchBlackhole
+
+    /**
+     * The running core's mixed port, from runtime state only
+     * (#16): session override first, then the persisted override.
+     * The old fallback regex-guessed mixed-port out of the active
+     * profile's config.yaml text — a port the core may never have
+     * bound (load failed, listener taken, config since edited) —
+     * and dialing it could hand the subscription URL to a foreign
+     * local listener. No override port is an error, not a reason
+     * to guess or go direct.
+     */
+    private fun resolveMixedPort(): Pair<Int, String?> {
         val session = Clash.queryOverride(Clash.OverrideSlot.Session)
         val persist = Clash.queryOverride(Clash.OverrideSlot.Persist)
 
@@ -338,7 +403,6 @@ object ProfileProcessor {
 
         val port = session.mixedPort?.takeIf { it > 0 }
             ?: persist.mixedPort?.takeIf { it > 0 }
-            ?: activeProfileMixedPort(context)
 
         if (port == null || port !in 1..65535) {
             throw IllegalStateException(
@@ -348,19 +412,6 @@ object ProfileProcessor {
         }
 
         return port to auth
-    }
-
-    private fun activeProfileMixedPort(context: Context): Int? {
-        val active = ServiceStore(context).activeProfile ?: return null
-        val config = context.importedDir.resolve(active.toString()).resolve("config.yaml")
-        if (!config.isFile) return null
-
-        // Top-level "mixed-port: 7890" only; a nested key of the
-        // same name is indented and does not match.
-        val match = Regex("""(?m)^mixed-port:\s*(\d+)""")
-            .find(runCatching { config.readText() }.getOrNull() ?: return null)
-
-        return match?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 }
     }
 
     private fun clearFetchWaiting(context: Context, uuid: UUID) {
