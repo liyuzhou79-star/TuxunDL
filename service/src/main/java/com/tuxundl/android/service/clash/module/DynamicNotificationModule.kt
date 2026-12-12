@@ -70,6 +70,10 @@ class DynamicNotificationModule(service: Service) : Module<Unit>(service) {
 
     /** Re-render after the hide-details switch is toggled (1.7.21). */
     private fun renderPrivacyState() {
+        // Kill switch blackhole (1.7.23): the alert notification owns
+        // the foreground id; never overwrite it with the running one.
+        if (store.killSwitchBlackhole) return
+
         builder
             .setContentTitle(runningTitle())
             .setVisibility(
@@ -91,6 +95,10 @@ class DynamicNotificationModule(service: Service) : Module<Unit>(service) {
     }
 
     private fun update() {
+        // Kill switch blackhole (1.7.23): leave the alert notification
+        // alone (see renderPrivacyState).
+        if (store.killSwitchBlackhole) return
+
         // Hidden: no rates or totals to refresh, and the per-second
         // repost would only waste battery (1.7.21).
         if (hideDetails) return

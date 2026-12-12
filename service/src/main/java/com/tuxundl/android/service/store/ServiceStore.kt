@@ -113,4 +113,51 @@ class ServiceStore(context: Context) {
         key = "privacy_fetch_waiting_uuids",
         defaultValue = emptySet()
     )
+
+    /**
+     * Kill switch (1.7.23, More Privacy): when the core dies without
+     * the user asking to disconnect, TunService keeps a blackhole TUN
+     * up instead of letting traffic go direct. Lives here rather than
+     * UiStore because TunService runs in the background process and
+     * must read it there; this store is the cross-process one
+     * (MultiProcessPreference), same as privacyHideNotification.
+     */
+    var privacyKillSwitch by store.boolean(
+        key = "privacy_kill_switch",
+        defaultValue = false
+    )
+
+    /**
+     * Blackhole state (1.7.23): true while the kill switch is holding
+     * the network down after an unexpected death. Persisted so a
+     * process restart or reboot re-enters the blackhole instead of
+     * leaking direct traffic. Cross-process for the same reason as
+     * [privacyKillSwitch]: TunService writes it in the background
+     * process, the home banner reads it in the main process.
+     */
+    var killSwitchBlackhole by store.boolean(
+        key = "kill_switch_blackhole",
+        defaultValue = false
+    )
+
+    /**
+     * Why the blackhole was entered (1.7.23): shown in the alert
+     * notification and the home banner. Empty when not in blackhole.
+     */
+    var killSwitchReason by store.string(
+        key = "kill_switch_reason",
+        defaultValue = ""
+    )
+
+    /**
+     * Whether the system VPN lockdown ("block connections without
+     * VPN") was on the last time TunService started (1.7.23, API 29+
+     * VpnService.isLockdownEnabled). Written by TunService in the
+     * background process, read-only in the UI; cross-process store
+     * for the same reason as [privacyKillSwitch].
+     */
+    var killSwitchSystemLockdown by store.boolean(
+        key = "kill_switch_system_lockdown",
+        defaultValue = false
+    )
 }

@@ -37,6 +37,12 @@ class StaticNotificationModule(service: Service) : Module<Unit>(service) {
         )
 
     private fun render() {
+        // Kill switch blackhole (1.7.23): the alert notification owns
+        // the foreground id; never overwrite it with the running one.
+        // TunService re-triggers this render after a successful
+        // recovery clears the flag.
+        if (store.killSwitchBlackhole) return
+
         // Hide-details switch (1.7.21): same rule as the dynamic
         // module — connected only, nothing on the lock screen.
         val hideDetails = store.privacyHideNotification
