@@ -11,6 +11,7 @@ import android.widget.RemoteViews
 import com.tuxundl.android.common.constants.Intents
 import com.tuxundl.android.design.store.UiStore
 import com.tuxundl.android.remote.StatusClient
+import com.tuxundl.android.service.store.ServiceStore
 
 /**
  * Home-screen widget: TuxunDL logo, running state, current node, and live
@@ -97,10 +98,21 @@ class TuxunWidgetProvider : AppWidgetProvider() {
                     if (running) R.string.widget_running else R.string.widget_stopped,
                 ),
             )
+            // #67: hide-notification-details covers the widget too:
+            // the node line shows the app name and the rates are
+            // blanked, so a glance at the home screen reveals
+            // neither the node nor the traffic.
+            val hideDetails = runCatching {
+                ServiceStore(context).privacyHideNotification
+            }.getOrDefault(false)
             views.setTextViewText(
                 R.id.widget_node,
-                uiStore.widgetNodeName.ifEmpty {
-                    context.getString(R.string.widget_no_node)
+                if (hideDetails) {
+                    context.getString(R.string.launch_name)
+                } else {
+                    uiStore.widgetNodeName.ifEmpty {
+                        context.getString(R.string.widget_no_node)
+                    }
                 },
             )
             views.setImageViewResource(
@@ -111,7 +123,7 @@ class TuxunWidgetProvider : AppWidgetProvider() {
 
             if (!compact) {
                 // Rates are only meaningful while running and freshly sampled.
-                val fresh = running &&
+                val fresh = running && !hideDetails &&
                     System.currentTimeMillis() - uiStore.widgetUpdatedAt < 30_000L
                 val up = if (fresh) formatRate(uiStore.widgetUpRate) else "—"
                 val down = if (fresh) formatRate(uiStore.widgetDownRate) else "—"

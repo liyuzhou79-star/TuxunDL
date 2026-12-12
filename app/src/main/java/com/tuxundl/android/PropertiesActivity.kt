@@ -3,15 +3,27 @@ package com.tuxundl.android
 import android.content.res.Configuration
 import android.os.Bundle
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import com.tuxundl.android.common.util.intent
 import com.tuxundl.android.common.util.setUUID
 import com.tuxundl.android.common.util.uuid
 import com.tuxundl.android.core.model.FetchStatus
 import com.tuxundl.android.design.PropertiesDesign
 import com.tuxundl.android.design.model.DarkMode
+import com.tuxundl.android.service.data.AgeKeyStore
 import com.tuxundl.android.service.model.Profile
 import com.tuxundl.android.service.util.scrubUrl
 import com.tuxundl.android.ui.PropertiesScreen
@@ -34,6 +46,23 @@ class PropertiesActivity : BaseActivity<PropertiesDesign>() {
     private lateinit var current: Profile
 
     private val uiState = PropertiesUiState()
+
+    /**
+     * #69: true when the Age key could not be read from the
+     * encrypted store when this page opened (and no Room fallback
+     * value exists). The key field is then locked — edits to it
+     * are reverted — and saves pass the KEEP_EXISTING sentinel so
+     * patch never deletes the stored key it could not see.
+     */
+    private var ageKeyUnreadable by mutableStateOf(false)
+
+    /** The ageSecretKey argument for patch (see [ageKeyUnreadable]). */
+    private fun patchAgeKey(profile: Profile): String? =
+        if (ageKeyUnreadable) {
+            AgeKeyStore.KEEP_EXISTING
+        } else {
+            profile.ageSecretKey
+        }
     private val uiRequests = Channel<PropertiesDesign.Request>(Channel.UNLIMITED)
 
     override suspend fun main() {
@@ -44,6 +73,9 @@ class PropertiesActivity : BaseActivity<PropertiesDesign>() {
         original = withProfile { queryByUUID(uuid) } ?: return finish()
         current = original
         uiState.profile = original
+        ageKeyUnreadable = original.ageSecretKey == null &&
+            AgeKeyStore.read(this, uuid) ==
+            AgeKeyStore.ReadResult.Unreadable
 
         defer {
             canceled = true
@@ -58,7 +90,7 @@ class PropertiesActivity : BaseActivity<PropertiesDesign>() {
                         Event.ActivityStop -> {
                             if (!canceled && current != original) {
                                 withProfile {
-                                    patch(current.uuid, current.name, current.source, current.interval, current.ageSecretKey)
+                                    patch(current.uuid, current.name, current.source, current.interval, patchAgeKey(current))
                                 }
                             }
                         }
@@ -129,7 +161,7 @@ class PropertiesActivity : BaseActivity<PropertiesDesign>() {
 
                     try {
                         withProfile {
-                            patch(profile.uuid, profile.name, profile.source, profile.interval, profile.ageSecretKey)
+                            patch(profile.uuid, profile.name, profile.source, profile.interval, patchAgeKey(profile))
 
                             coroutineScope {
                                 commit(profile.uuid) {
@@ -219,11 +251,46 @@ class PropertiesActivity : BaseActivity<PropertiesDesign>() {
         setContent {
             TuxunDLTheme(darkTheme = darkTheme, palette = uiStore.themePalette, customSeed = customSeedColor(uiStore), animStyle = uiStore.animationStyle) {
                 Surface(color = MaterialTheme.colorScheme.background) {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        if (ageKeyUnreadable) {
+                            // #69: say why the key field is locked
+                            // instead of showing a misleading empty
+                            // field that a save would act on.
+                            Text(
+                                text = getString(
+                                    com.tuxundl.android.R.string
+                                        .age_key_unreadable,
+                                ),
+                                style = MaterialTheme.typography
+                                    .bodyMedium,
+                                color = MaterialTheme.colorScheme
+                                    .error,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(
+                                        horizontal = 16.dp,
+                                        vertical = 12.dp,
+                                    ),
+                            )
+                        }
+                        Box(modifier = Modifier.weight(1f)) {
                     PropertiesScreen(
                         state = uiState,
                         onProfileChange = { profile ->
-                            current = profile
-                            uiState.profile = profile
+                            // #69: locked key field — revert any
+                            // edit to it while unreadable.
+                            val fixed = if (ageKeyUnreadable &&
+                                ::original.isInitialized
+                            ) {
+                                profile.copy(
+                                    ageSecretKey =
+                                        original.ageSecretKey,
+                                )
+                            } else {
+                                profile
+                            }
+                            current = fixed
+                            uiState.profile = fixed
                         },
                         onRequest = { request -> uiRequests.trySend(request) },
                         onBack = { onBackPressed() },
@@ -234,6 +301,8 @@ class PropertiesActivity : BaseActivity<PropertiesDesign>() {
                             uiState.showFetchOfflineDialog = false
                         },
                     )
+                        }
+                    }
                 }
             }
         }

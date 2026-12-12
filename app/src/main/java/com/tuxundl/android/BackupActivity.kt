@@ -5,8 +5,28 @@ import android.net.Uri
 import android.os.Bundle
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
 import com.tuxundl.android.common.util.intent
 import com.tuxundl.android.design.AppSettingsDesign
@@ -17,6 +37,8 @@ import com.tuxundl.android.ui.theme.TuxunDLTheme
 import com.tuxundl.android.ui.theme.customSeedColor
 import com.tuxundl.android.util.AutoBackupFile
 import com.tuxundl.android.util.BackupPasswordException
+import com.tuxundl.android.util.BackupPreview
+import com.tuxundl.android.util.previewBackupJson
 import com.tuxundl.android.util.decryptBackupJson
 import com.tuxundl.android.util.encryptBackupJson
 import com.tuxundl.android.util.isEncryptedBackup
@@ -62,6 +84,19 @@ class BackupActivity : BaseActivity<AppSettingsDesign>() {
 
     /** Auto backup waiting for an export password (1.7.24). */
     private var pendingAutoExport: AutoBackupFile? = null
+
+    /**
+     * Import preview waiting for confirmation (#70): the parsed
+     * preview plus the plain backup text it came from. Nothing is
+     * restored, fetched or overwritten until the user confirms;
+     * cancelling just drops both.
+     */
+    private var preview by mutableStateOf<BackupPreview?>(null)
+    private var pendingPreviewText: String? = null
+
+    /** The preview's switch-to-active checkbox, carried into the
+     * offline dialog when that follows the preview (#70). */
+    private var pendingSwitchActive = true
 
     private val exportLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/json"),
@@ -151,18 +186,60 @@ class BackupActivity : BaseActivity<AppSettingsDesign>() {
     }
 
     /**
-     * Restore plain backup [text], asking the offline
-     * fetch-via-proxy question first when it applies (1.7.22).
-     * Shared by the plain import path and the decrypted path.
+     * Restore plain backup [text]: first the import preview (#70)
+     * — what subscriptions it carries and what it would overwrite
+     * — and only after the user confirms, the offline
+     * fetch-via-proxy question when it applies (1.7.22). Shared by
+     * the plain import path and the decrypted path, so an
+     * encrypted backup previews exactly like a plain one once its
+     * password has opened it. An unparseable backup throws here
+     * and the caller shows the invalid-backup message, as before.
      */
-    private suspend fun startRestore(text: String) {
-        if (restoreNeedsOfflineDialog(text)) {
-            pendingRestoreText = text
-            uiState.showFetchOfflineDialog = true
-            return
-        }
+    private fun startRestore(text: String) {
+        val parsed = previewBackupJson(JSONObject(text))
+            ?: throw IllegalArgumentException("Not a TuxunDL backup")
 
-        doRestore(text, directOnce = false)
+        pendingPreviewText = text
+        preview = parsed
+    }
+
+    /** Preview confirmed (#70): continue to offline check / restore. */
+    private fun onPreviewConfirm(switchActive: Boolean) {
+        val text = pendingPreviewText
+        pendingPreviewText = null
+        preview = null
+        if (text == null) return
+
+        lifecycleScope.launch {
+            uiState.working = true
+
+            try {
+                if (restoreNeedsOfflineDialog(text)) {
+                    pendingRestoreText = text
+                    pendingSwitchActive = switchActive
+                    uiState.showFetchOfflineDialog = true
+                    return@launch
+                }
+
+                doRestore(
+                    text,
+                    directOnce = false,
+                    switchActive = switchActive,
+                )
+            } catch (e: Exception) {
+                uiState.snackbarHostState.showSnackbar(
+                    message = getString(R.string.backup_invalid),
+                )
+            } finally {
+                uiState.working = false
+            }
+        }
+    }
+
+    /** Preview cancelled (#70): zero side effects, just drop it. */
+    private fun onPreviewDismiss() {
+        pendingPreviewText = null
+        preview = null
     }
 
     /**
@@ -201,7 +278,11 @@ class BackupActivity : BaseActivity<AppSettingsDesign>() {
         }
     }
 
-    private suspend fun doRestore(text: String, directOnce: Boolean) {
+    private suspend fun doRestore(
+        text: String,
+        directOnce: Boolean,
+        switchActive: Boolean = true,
+    ) {
         val result = withProfile {
             restoreBackupJson(
                 this@BackupActivity,
@@ -209,6 +290,7 @@ class BackupActivity : BaseActivity<AppSettingsDesign>() {
                 JSONObject(text),
                 this,
                 directOnce = directOnce,
+                switchActive = switchActive,
             )
         }
 
@@ -241,12 +323,23 @@ class BackupActivity : BaseActivity<AppSettingsDesign>() {
                     R.string.backup_result_service_no
                 },
             ),
+            // #72: say whether the privacy switches came back too.
+            getString(
+                if (result.privacyRestored) {
+                    R.string.backup_result_privacy_yes
+                } else {
+                    R.string.backup_result_privacy_no
+                },
+            ),
         )
 
         // 1.7.22: private-IP subscriptions fetched direct on
         // purpose; note it in the result.
         if (result.privateDirectProfiles > 0) {
-            lines += "局域网订阅已直连：${result.privateDirectProfiles} 个"
+            lines += getString(
+                R.string.backup_result_private_direct,
+                result.privateDirectProfiles,
+            )
         }
 
         uiState.resultLines = lines
@@ -271,7 +364,11 @@ class BackupActivity : BaseActivity<AppSettingsDesign>() {
             uiState.working = true
 
             try {
-                doRestore(text, directOnce = true)
+                doRestore(
+                    text,
+                    directOnce = true,
+                    switchActive = pendingSwitchActive,
+                )
             } catch (e: Exception) {
                 uiState.snackbarHostState.showSnackbar(
                     message = getString(R.string.backup_invalid),
@@ -504,8 +601,189 @@ class BackupActivity : BaseActivity<AppSettingsDesign>() {
                             uiState.showImportPasswordDialog = false
                         },
                     )
+
+                    // #70: import preview, above the backup page.
+                    preview?.let { parsed ->
+                        BackupPreviewDialog(
+                            preview = parsed,
+                            onConfirm = { switchActive ->
+                                onPreviewConfirm(switchActive)
+                            },
+                            onDismiss = { onPreviewDismiss() },
+                        )
+                    }
                 }
             }
         }
     }
+}
+
+/**
+ * Import preview (#70): the subscriptions the backup carries
+ * (name + host), the sections that would overwrite current
+ * settings, and a separate checkbox for switching to the backup's
+ * active profile (default on, the old behaviour). The list
+ * scrolls and long names/hosts ellipsize, so a large backup
+ * cannot push the buttons off screen. Confirming is the first
+ * moment anything is fetched or written; cancelling drops the
+ * backup with zero side effects.
+ */
+@Composable
+private fun BackupPreviewDialog(
+    preview: BackupPreview,
+    onConfirm: (switchActive: Boolean) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var switchActive by mutableStateOf(true)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(text = stringResource(R.string.backup_preview_title))
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                Text(
+                    text = stringResource(
+                        R.string.backup_preview_profiles,
+                        preview.profiles.size,
+                    ),
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                if (preview.profiles.isEmpty()) {
+                    Text(
+                        text = stringResource(
+                            R.string.backup_preview_no_profiles,
+                        ),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme
+                            .onSurfaceVariant,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
+                preview.profiles.forEach { profile ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp),
+                    ) {
+                        Text(
+                            text = if (profile.active) {
+                                profile.name + stringResource(
+                                    R.string
+                                        .backup_preview_active_suffix,
+                                )
+                            } else {
+                                profile.name
+                            },
+                            style = MaterialTheme.typography.bodyLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = profile.host.ifEmpty { profile.type },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme
+                                .onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+
+                val overwrites = mutableListOf<String>()
+                if (preview.hasDns) {
+                    overwrites += stringResource(
+                        R.string.backup_preview_dns,
+                    )
+                }
+                if (preview.rulesCount > 0) {
+                    overwrites += stringResource(
+                        R.string.backup_preview_rules,
+                        preview.rulesCount,
+                    )
+                }
+                if (preview.hasService) {
+                    overwrites += stringResource(
+                        R.string.backup_preview_service,
+                    )
+                }
+                if (preview.favoritesCount > 0) {
+                    overwrites += stringResource(
+                        R.string.backup_preview_favorites,
+                        preview.favoritesCount,
+                    )
+                }
+                if (preview.hasPrefs) {
+                    overwrites += stringResource(
+                        R.string.backup_preview_prefs,
+                    )
+                }
+                if (preview.hasPrivacy) {
+                    overwrites += stringResource(
+                        R.string.backup_preview_privacy,
+                    )
+                }
+                if (overwrites.isNotEmpty()) {
+                    Text(
+                        text = stringResource(
+                            R.string.backup_preview_overwrite_title,
+                        ),
+                        style = MaterialTheme.typography.titleSmall,
+                        modifier = Modifier.padding(top = 16.dp),
+                    )
+                    overwrites.forEach { item ->
+                        Text(
+                            text = "• $item",
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
+                    }
+                }
+
+                if (preview.hasActiveProfile) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(
+                            checked = switchActive,
+                            onCheckedChange = { switchActive = it },
+                        )
+                        Text(
+                            text = stringResource(
+                                R.string.backup_preview_switch_active,
+                            ),
+                            style = MaterialTheme.typography.bodyLarge,
+                            modifier = Modifier.padding(start = 8.dp),
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(switchActive) }) {
+                Text(
+                    text = stringResource(
+                        R.string.backup_preview_confirm,
+                    ),
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(
+                    text = stringResource(
+                        com.tuxundl.android.design.R.string.cancel,
+                    ),
+                )
+            }
+        },
+    )
 }

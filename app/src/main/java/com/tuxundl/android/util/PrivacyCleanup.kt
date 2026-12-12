@@ -1,10 +1,17 @@
 package com.tuxundl.android.util
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import android.webkit.CookieManager
+import android.webkit.WebStorage
+import com.tuxundl.android.TuxunWidgetProvider
 import com.tuxundl.android.common.log.Log
 import com.tuxundl.android.design.store.UiStore
 import com.tuxundl.android.log.CrashLog
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
  * One-tap record clearing + log retention (1.7.24, More Privacy
@@ -29,6 +36,20 @@ import java.io.File
  *  - [ClearCategory.SavedConnections]: the saved-connections file.
  *    SavedConnectionStore reloads when the file changed under it, so
  *    a later save cannot resurrect the cleared list.
+ *  - [ClearCategory.AutoBackups] (#68): the automatic backups in
+ *    `filesDir/backups` — plain JSON holding every subscription
+ *    link, which is why the dialog leaves this unchecked by
+ *    default and labels it as containing subscription links.
+ *  - [ClearCategory.WebViewData] (#68): the built-in (Duck)
+ *    browser's cookies, DOM storage and caches.
+ *  - [ClearCategory.WidgetCache] (#68): the node name and rates
+ *    MainActivity caches in UiStore for the home-screen widget.
+ *  - [ClearCategory.TorCache] (#68): `filesDir/tor` runtime state
+ *    (torrc, heartbeat, data and pt-state contents). The bridge
+ *    configuration itself lives in the tor_local_store preferences
+ *    and is user configuration, so it is never cleared here; while
+ *    Tor is running only torrc goes, the live data directory is
+ *    left alone.
  */
 object PrivacyCleanup {
 
@@ -37,6 +58,10 @@ object PrivacyCleanup {
         CrashRecords,
         Traffic,
         SavedConnections,
+        AutoBackups,
+        WebViewData,
+        WidgetCache,
+        TorCache,
     }
 
     /**
@@ -53,6 +78,10 @@ object PrivacyCleanup {
                     ClearCategory.CrashRecords -> clearCrashRecords(context)
                     ClearCategory.Traffic -> clearTraffic(context)
                     ClearCategory.SavedConnections -> clearSavedConnections(context)
+                    ClearCategory.AutoBackups -> clearAutoBackups(context)
+                    ClearCategory.WebViewData -> clearWebViewData(context)
+                    ClearCategory.WidgetCache -> clearWidgetCache(context)
+                    ClearCategory.TorCache -> clearTorCache(context)
                 }
             }.onSuccess {
                 cleared++
@@ -90,6 +119,107 @@ object PrivacyCleanup {
     /** Delete the saved-connections file; true when a file went away. */
     fun clearSavedConnections(context: Context): Boolean =
         File(context.filesDir, SAVED_CONNECTIONS_FILE).delete()
+
+    /**
+     * Delete every automatic backup (#68); returns how many files
+     * went away. Only the .json files the weekly auto-backup writes
+     * are removed.
+     */
+    fun clearAutoBackups(context: Context): Int {
+        var deleted = 0
+        context.autoBackupDir().listFiles()?.forEach { file ->
+            if (file.isFile && file.name.endsWith(".json") &&
+                file.delete()
+            ) {
+                deleted++
+            }
+        }
+        return deleted
+    }
+
+    /**
+     * Clear the built-in browser's cookies, DOM storage and caches
+     * (#68). CookieManager/WebStorage want the main thread, and
+     * clearing is called from IO, so hop over and wait briefly.
+     * The Chromium cache directories under app_webview are deleted
+     * as files; the profile itself is left for the APIs above.
+     */
+    fun clearWebViewData(context: Context) {
+        val clearApis = {
+            runCatching {
+                CookieManager.getInstance().removeAllCookies(null)
+                CookieManager.getInstance().flush()
+            }
+            runCatching { WebStorage.getInstance().deleteAllData() }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            clearApis()
+        } else {
+            val done = CountDownLatch(1)
+            Handler(Looper.getMainLooper()).post {
+                clearApis()
+                done.countDown()
+            }
+            done.await(2, TimeUnit.SECONDS)
+        }
+
+        // filesDir.parentFile is the app data dir (dataDir is API 24+).
+        val webViewDir = File(context.filesDir.parentFile, "app_webview")
+        listOf(
+            File(webViewDir, "Default/Cache"),
+            File(webViewDir, "Default/Code Cache"),
+            File(webViewDir, "Default/GPUCache"),
+            File(context.cacheDir, "WebView"),
+        ).forEach { dir ->
+            runCatching { dir.deleteRecursively() }
+        }
+    }
+
+    /**
+     * Blank the widget's cached node name and rates (#68) and ask
+     * placed widgets to redraw with the blanked values.
+     */
+    fun clearWidgetCache(context: Context) {
+        val uiStore = UiStore(context)
+        uiStore.widgetNodeName = ""
+        uiStore.widgetUpRate = 0L
+        uiStore.widgetDownRate = 0L
+        uiStore.widgetUpdatedAt = 0L
+        runCatching { TuxunWidgetProvider.requestUpdate(context) }
+    }
+
+    /**
+     * Clear Tor's runtime cache (#68): torrc (it carries the bridge
+     * lines in plain text), the heartbeat file, and — only while
+     * Tor is not running — the data and pt-state contents. The
+     * bridge configuration in the tor_local_store preferences is
+     * user configuration and is deliberately not touched. A fresh
+     * heartbeat (written every few seconds while Tor runs) means
+     * the data directory is live and must not be deleted under it.
+     */
+    fun clearTorCache(context: Context) {
+        val torDir = File(context.filesDir, "tor")
+        if (!torDir.exists()) return
+
+        runCatching { File(torDir, "torrc").delete() }
+
+        val heartbeat = File(torDir, "heartbeat")
+        val torRunning = heartbeat.exists() &&
+            System.currentTimeMillis() - heartbeat.lastModified() <
+            TOR_HEARTBEAT_FRESH_MS
+        if (torRunning) {
+            Log.w("PrivacyCleanup: Tor running, kept its data directory")
+            return
+        }
+
+        runCatching { heartbeat.delete() }
+        listOf("data", "pt-state").forEach { name ->
+            val dir = File(torDir, name)
+            dir.listFiles()?.forEach { file ->
+                runCatching { file.deleteRecursively() }
+            }
+        }
+    }
 
     /**
      * Log retention sweep (1.7.24): delete log files older than
@@ -144,4 +274,7 @@ object PrivacyCleanup {
     private const val KEY_LAST_RETENTION_CHECK = "last_retention_check_at"
     private const val RETENTION_CHECK_INTERVAL_MS = 24L * 60L * 60L * 1000L
     private const val DAY_MS = 24L * 60L * 60L * 1000L
+
+    /** Heartbeat younger than this means Tor is running (#68). */
+    private const val TOR_HEARTBEAT_FRESH_MS = 12_000L
 }

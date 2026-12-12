@@ -38,9 +38,51 @@ import com.tuxundl.android.service.R as ServiceR
  */
 class DialerReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        // #61: only the real dialer secret-code broadcast counts.
+        // The receiver is exported (the dialer is another app), so
+        // without this check any app could fire an explicit intent
+        // with a guessed code in the data URI and brute-force the
+        // recovery code in the background. The genuine broadcast is
+        // a protected broadcast third-party apps cannot send.
+        if (intent.action != SECRET_CODE_ACTION) return
+
         // Every secret code lands here now; only ours counts. The
         // code rides in the data URI host: android_secret_code://<code>.
-        if (intent.data?.host != UiStore(context).effectiveRecoveryCode) return
+        val code = intent.data?.host ?: return
+
+        // #61: persisted failure rate limit. The count and the
+        // cooldown live in their own preferences file so killing
+        // the app (or rebooting) does not reset them; while cooling
+        // down every attempt is dropped, right or wrong.
+        val guard = context.getSharedPreferences(
+            GUARD_PREFS,
+            Context.MODE_PRIVATE,
+        )
+        val now = System.currentTimeMillis()
+        if (now < guard.getLong(KEY_COOLDOWN_UNTIL, 0L)) return
+
+        if (code != UiStore(context).effectiveRecoveryCode) {
+            val fails = guard.getInt(KEY_FAIL_COUNT, 0) + 1
+            val editor = guard.edit().putInt(KEY_FAIL_COUNT, fails)
+            if (fails >= FAILS_BEFORE_COOLDOWN) {
+                // 1 minute, doubling per further failure, capped
+                // at 1 hour: a 4-digit code cannot be walked in any
+                // reasonable time, and a user who mistyped a few
+                // times is only briefly locked out.
+                val shift = (fails - FAILS_BEFORE_COOLDOWN)
+                    .coerceAtMost(6)
+                val cooldownMs = (BASE_COOLDOWN_MS shl shift)
+                    .coerceAtMost(MAX_COOLDOWN_MS)
+                editor.putLong(KEY_COOLDOWN_UNTIL, now + cooldownMs)
+            }
+            editor.apply()
+            return
+        }
+
+        guard.edit()
+            .putInt(KEY_FAIL_COUNT, 0)
+            .putLong(KEY_COOLDOWN_UNTIL, 0L)
+            .apply()
 
         restoreLauncherIcon(context)
         notifyRecovery(context)
@@ -107,5 +149,17 @@ class DialerReceiver : BroadcastReceiver() {
     private companion object {
         const val CHANNEL_ID = "dialer_recovery"
         const val NOTIFICATION_ID = 8898635
+
+        /** The dialer's protected secret-code broadcast action. */
+        const val SECRET_CODE_ACTION =
+            "android.provider.Telephony.SECRET_CODE"
+
+        // #61 failure rate-limit bookkeeping (see onReceive).
+        const val GUARD_PREFS = "dialer_recovery_guard"
+        const val KEY_FAIL_COUNT = "fail_count"
+        const val KEY_COOLDOWN_UNTIL = "cooldown_until"
+        const val FAILS_BEFORE_COOLDOWN = 5
+        const val BASE_COOLDOWN_MS = 60_000L
+        const val MAX_COOLDOWN_MS = 60L * 60L * 1000L
     }
 }

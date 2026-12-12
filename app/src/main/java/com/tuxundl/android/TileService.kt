@@ -13,6 +13,7 @@ import com.tuxundl.android.common.compat.registerReceiverCompat
 import com.tuxundl.android.common.constants.Intents
 import com.tuxundl.android.common.constants.Permissions
 import com.tuxundl.android.remote.StatusClient
+import com.tuxundl.android.service.store.ServiceStore
 import com.tuxundl.android.util.startClashService
 import com.tuxundl.android.util.stopClashService
 import com.tuxundl.android.service.R
@@ -72,7 +73,12 @@ class TileService : TileService() {
         else
             Tile.STATE_INACTIVE
 
-        tile.label = if (currentProfile.isEmpty())
+        // #67: with hide-notification-details on, the tile shows
+        // the app name instead of the subscription name.
+        val hideDetails = runCatching {
+            ServiceStore(this).privacyHideNotification
+        }.getOrDefault(false)
+        tile.label = if (hideDetails || currentProfile.isEmpty())
             getText(R.string.launch_name)
         else
             currentProfile

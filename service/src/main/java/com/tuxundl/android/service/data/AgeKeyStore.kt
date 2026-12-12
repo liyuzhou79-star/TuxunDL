@@ -32,6 +32,52 @@ import java.util.UUID
 object AgeKeyStore {
     const val FILE_NAME = "age_keys"
 
+    /**
+     * #69 sentinel for [com.tuxundl.android.service.ProfileManager.patch]:
+     * "the key could not be read when the edit page opened, leave
+     * the stored entry exactly as it is". A real Age secret key is
+     * an AGE-SECRET-KEY-1... string, so this can never collide with
+     * one. Without it, a page opened while the Keystore was
+     * unavailable showed an empty field and the next save (even a
+     * rename, or the auto-save on leaving) deleted the real key.
+     */
+    const val KEEP_EXISTING = "\u0000keep-existing-age-key"
+
+    /**
+     * #69: the three states a read can be in. [Unreadable] (the
+     * encrypted store could not be opened or the entry could not
+     * be decrypted) must never be treated as [Empty] — that is how
+     * a stored key got silently deleted by an ordinary save.
+     * [Unsupported] is API 21/22, where the key lives in the Room
+     * column instead.
+     */
+    sealed interface ReadResult {
+        data class Value(val key: String) : ReadResult
+        object Empty : ReadResult
+        object Unreadable : ReadResult
+        object Unsupported : ReadResult
+    }
+
+    /** Read [uuid]'s key, distinguishing unreadable from empty. */
+    fun read(context: Context, uuid: UUID): ReadResult {
+        if (!isSupported()) return ReadResult.Unsupported
+
+        val prefs = open(context) ?: return ReadResult.Unreadable
+
+        return try {
+            val value = prefs.getString(uuid.toString(), null)
+                ?.takeIf { it.isNotBlank() }
+            if (value != null) {
+                ReadResult.Value(value)
+            } else {
+                ReadResult.Empty
+            }
+        } catch (e: Exception) {
+            Log.w("AgeKeyStore read failed for $uuid: ${e.message}")
+            ReadResult.Unreadable
+        }
+    }
+
     /** Written by [AgeKeyMigration] once the move has completed. */
     const val MIGRATED_KEY = "__migrated_v3"
 
@@ -67,16 +113,8 @@ object AgeKeyStore {
      * Returns the stored key for [uuid], or null when there is none or
      * the store cannot be opened. Never throws.
      */
-    fun get(context: Context, uuid: UUID): String? {
-        val prefs = open(context) ?: return null
-
-        return try {
-            prefs.getString(uuid.toString(), null)?.takeIf { it.isNotBlank() }
-        } catch (e: Exception) {
-            Log.w("AgeKeyStore read failed for $uuid: ${e.message}")
-            null
-        }
-    }
+    fun get(context: Context, uuid: UUID): String? =
+        (read(context, uuid) as? ReadResult.Value)?.key
 
     /**
      * Stores [key] for [uuid]; a null or blank [key] deletes the entry
