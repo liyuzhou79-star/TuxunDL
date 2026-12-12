@@ -21,6 +21,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
@@ -36,6 +37,7 @@ import androidx.compose.ui.unit.sp
 import java.io.File
 import java.io.RandomAccessFile
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
 
 private val Indigo get() = ThemeState.accent
 private val PanelDark = Color(0xFF1E1E2A)
@@ -43,6 +45,9 @@ private val TextDim = Color(0xFF9A9AB0)
 private val LogText = Color(0xFFC9C9D6)
 private val LogWarn = Color(0xFFFFB84D)
 private val LogError = Color(0xFFFF6B6B)
+
+/** #62: how close to the bottom (px) still counts as following it. */
+private const val NEAR_BOTTOM_PX = 96
 
 /**
  * Logs page: tails of the app log (bridge decisions, errors) and the
@@ -61,6 +66,12 @@ internal fun LogsPage(
     var autoRefresh by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
     var autoScroll by remember { mutableStateOf(true) }
+    // #62: whether auto-scroll may pull the view to the bottom.
+    // True while the user sits at (or near) the bottom and from
+    // the start; the moment they scroll up to read history it
+    // turns false and refresh ticks stop yanking the view back
+    // down, until they scroll back near the bottom themselves.
+    var followBottom by remember { mutableStateOf(true) }
     var exportNote by remember { mutableStateOf<String?>(null) }
     val scrollState = rememberScrollState()
 
@@ -85,14 +96,45 @@ internal fun LogsPage(
         if (source == "app") "app.log" else "core.log",
     )
 
-    // Keep the newest line in view: on open, on every refresh tick
-    // and whenever the shown text changes, jump to the bottom while
-    // the auto-scroll switch is on. The small delay lets the scroll
-    // state learn the new content height first.
-    LaunchedEffect(autoScroll, tick, source, query) {
+    // #62: track whether the user is parked near the bottom.
+    // Only a change of the scroll position itself counts: new
+    // lines growing maxValue under a stationary view must not
+    // read as "user scrolled away", or following would switch
+    // itself off on the first refresh tick. Scrolling up past the
+    // near-bottom band pauses following; scrolling back into the
+    // band (or the programmatic jump to the very bottom) resumes
+    // it. The band is in pixels, a few log lines tall.
+    LaunchedEffect(scrollState) {
+        var prevValue = scrollState.value
+        snapshotFlow { scrollState.value to scrollState.maxValue }
+            .collect { position ->
+                val value = position.first
+                val maxValue = position.second
+                if (value != prevValue) {
+                    followBottom = maxValue - value <= NEAR_BOTTOM_PX
+                }
+                prevValue = value
+            }
+    }
+
+    // Keep the newest line in view on open and on every refresh
+    // tick, but only while the auto-scroll switch is on AND the
+    // user is still following the bottom (#62): someone who
+    // scrolled up to read old lines is left where they are.
+    // Switching source re-arms following (see the tab clicks), so
+    // the other log opens at its newest line. Typing in the
+    // search box deliberately does not jump anywhere: the view
+    // keeps its position (clamped if the filtered text shrinks)
+    // instead of being thrown to the bottom on every keystroke.
+    // The small delay lets the scroll state learn the new content
+    // height first; followBottom is read after it, so a scroll-up
+    // inside that window is still honoured.
+    LaunchedEffect(autoScroll, tick, source) {
         if (autoScroll) {
             delay(60)
-            scrollState.scrollTo(scrollState.maxValue)
+            if (followBottom) {
+                scrollState.scrollTo(scrollState.maxValue)
+            }
         }
     }
 
@@ -142,13 +184,22 @@ internal fun LogsPage(
                 LogTab("应用", source == "app") {
                     source = "app"
                     confirmClear = false
+                    // #62: the other log opens at its newest line.
+                    followBottom = true
                 }
                 LogTab("核心", source == "core") {
                     source = "core"
                     confirmClear = false
+                    followBottom = true
                 }
                 LogTab("自动刷新", autoRefresh) { autoRefresh = !autoRefresh }
-                LogTab("自动滚到底", autoScroll) { autoScroll = !autoScroll }
+                LogTab("自动滚到底", autoScroll) {
+                    autoScroll = !autoScroll
+                    // #62: switching auto-scroll on is an explicit
+                    // "take me to the bottom and follow", even if
+                    // the user had scrolled up before.
+                    if (autoScroll) followBottom = true
+                }
                 LogTab("导出", false) {
                     val target = pickLogExportFile(source)
                     if (target != null) {
@@ -258,7 +309,9 @@ private fun tailLines(file: File, maxLines: Int): List<String> {
  * sources are plain text, so the level is read from the line itself
  * (the core writes level=error / level=warning; the app log uses
  * words like 错误 / 失败）. A line with no level marker keeps the
- * default color.
+ * default color. Matching is by containment, not line start, so
+ * the app log's "[yyyy-MM-dd HH:mm:ss] [INFO]" prefix (#61) does
+ * not hide the level words behind it.
  */
 private fun logLineColor(line: String): Color {
     val lower = line.lowercase()
