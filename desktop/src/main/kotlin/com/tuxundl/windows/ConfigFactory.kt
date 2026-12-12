@@ -60,6 +60,13 @@ object ConfigFactory {
         // The caller passes a hex token; it is written verbatim as
         // the top-level secret value.
         controllerSecret: String = "",
+        // Linux TUN only: the core then runs as root (pkexec, or
+        // the app itself is root), so profile-controlled keys
+        // that make a root process open extra listeners or read
+        // and write arbitrary paths are clamped below. Windows
+        // TUN keeps its historical config byte for byte — the
+        // caller passes this only for Linux TUN.
+        clampRootTun: Boolean = false,
     ): String {
         // Whitelist first: an illegal value falls back to the default
         // and can never carry an injected top-level key into the config.
@@ -87,7 +94,8 @@ object ConfigFactory {
         out = overrideTopLevel(out, "allow-lan", "false")
         out = overrideTopLevel(out, "log-level", safeLogLevel)
         out = overrideTopLevel(out, "mode", safeMode)
-        out = forceTun(out, tunMode)
+        if (clampRootTun) out = clampRootTunKeys(out)
+        out = forceTun(out, tunMode, clampRootTun)
 
         return out
     }
@@ -313,17 +321,29 @@ object ConfigFactory {
      * tun: blocks (in any normalized spelling) are removed — the
      * first block's other keys are the ones kept.
      */
-    private fun forceTun(yaml: String, tunMode: Boolean): String {
+    private fun forceTun(
+        yaml: String,
+        tunMode: Boolean,
+        strict: Boolean = false,
+    ): String {
         val lines = yaml.lines()
         val first = lines.indexOfFirst { topLevelKey(it) == "tun" }
         if (first < 0) {
-            return if (tunMode) yaml.trimEnd() + "\n\n" + TUN_BLOCK else yaml
+            if (!tunMode) return yaml
+            // TUN_BLOCK already carries auto-route and the
+            // any:53 dns-hijack; strict (Linux root core) also
+            // pins the device name so a profile cannot rename
+            // the interface out from under the routing setup.
+            val block = if (strict) TUN_BLOCK + "  device: Meta\n" else TUN_BLOCK
+            return yaml.trimEnd() + "\n\n" + block
         }
         val firstEnd = blockEnd(lines, first, parentIndent = 0)
         // A flow-style "tun: {...}" line cannot hold nested keys: the
         // inline value is dropped so the forced keys below have
         // somewhere to go (the block lines, if any, are kept).
-        val block = forceTunBlock(lines.subList(first + 1, firstEnd), tunMode)
+        val block = forceTunBlock(
+            lines.subList(first + 1, firstEnd), tunMode, strict,
+        )
         val tail = stripTopLevel(lines.subList(firstEnd, lines.size), "tun").first
         return (lines.subList(0, first) + "tun:" + block + tail)
             .joinToString("\n")
@@ -331,7 +351,11 @@ object ConfigFactory {
 
     /** The child lines of the kept tun: block with enable (and, when
      *  TUN is on, stack) forced to one canonical occurrence each. */
-    private fun forceTunBlock(block: List<String>, tunMode: Boolean): List<String> {
+    private fun forceTunBlock(
+        block: List<String>,
+        tunMode: Boolean,
+        strict: Boolean = false,
+    ): List<String> {
         val content = block.filterNot { isBlankOrComment(it) }
         val childIndent = content.minOfOrNull { indentOf(it) }
         val hasMapping = childIndent != null && content.any {
@@ -345,13 +369,154 @@ object ConfigFactory {
             // the output invalid YAML. Write just the forced keys.
             val forced = mutableListOf("  enable: $tunMode")
             if (tunMode) forced.add("  stack: system")
+            if (tunMode && strict) {
+                forced.add("  device: Meta")
+                forced.add("  auto-route: true")
+                forced.add("  auto-detect-interface: true")
+                forced.add("  dns-hijack:")
+                forced.add("    - any:53")
+            }
             return forced
         }
         var kept = overrideChildKey(block, childIndent, "enable", tunMode.toString())
         if (tunMode) {
             kept = overrideChildKey(kept, childIndent, "stack", "system")
         }
+        if (tunMode && strict) {
+            // Linux root core: the profile must not be able to
+            // turn auto-routing off, point DNS hijack elsewhere,
+            // or rename the device — TUN would report connected
+            // while traffic (or DNS) bypasses the core.
+            kept = overrideChildKey(kept, childIndent, "device", "Meta")
+            kept = overrideChildKey(kept, childIndent, "auto-route", "true")
+            kept = overrideChildKey(
+                kept, childIndent, "auto-detect-interface", "true",
+            )
+            kept = overrideChildLines(
+                kept, childIndent, "dns-hijack",
+                listOf("dns-hijack:", "  - any:53"),
+            )
+        }
         return kept
+    }
+
+    /**
+     * Linux TUN root-core clamps (see [build]'s clampRootTun):
+     * extra inbound listeners and controller transports are
+     * removed, the mixed port binds loopback only, provider
+     * cache paths are dropped (the core then caches under its
+     * own home instead of a profile-chosen path a root process
+     * would write), and a profile DNS listener is pinned to
+     * loopback. Subscription content that only an unprivileged
+     * core would act on is untouched in every other mode.
+     */
+    private fun clampRootTunKeys(yaml: String): String {
+        var out = yaml
+        for (key in listOf(
+            "external-ui", "external-ui-url", "listeners",
+            "external-controller-tls", "external-controller-unix",
+            "external-controller-pipe",
+            "port", "socks-port", "redir-port", "tproxy-port",
+        )) {
+            out = removeTopLevel(out, key)
+        }
+        out = overrideTopLevel(out, "bind-address", "127.0.0.1")
+        out = stripProviderPaths(out, "proxy-providers")
+        out = stripProviderPaths(out, "rule-providers")
+        out = clampDnsListen(out)
+        return out
+    }
+
+    /** Drop every nested `path:` inside the [topKey] block. */
+    private fun stripProviderPaths(yaml: String, topKey: String): String {
+        val lines = yaml.lines()
+        val kept = ArrayList<String>(lines.size)
+        var inBlock = false
+        var i = 0
+        while (i < lines.size) {
+            val line = lines[i]
+            val key = topLevelKey(line)
+            if (key != null) {
+                inBlock = key == topKey
+                if (inBlock) {
+                    // Flow-style providers on the key line itself:
+                    // drop a path entry rather than keep a root
+                    // write target hidden in braces.
+                    kept.add(
+                        line.replace(
+                            Regex("path\\s*:\\s*[^,}]+,?\\s*"),
+                            "",
+                        ),
+                    )
+                    i++
+                    continue
+                }
+            }
+            if (inBlock) {
+                val indent = indentOf(line)
+                if (indent > 0 && !isListItem(line) &&
+                    topLevelKey(line.substring(indent)) == "path"
+                ) {
+                    i = blockEnd(lines, i, parentIndent = indent)
+                    continue
+                }
+            }
+            kept.add(line)
+            i++
+        }
+        return kept.joinToString("\n")
+    }
+
+    /**
+     * Pin an existing dns: listen to loopback. A profile with no
+     * dns block (or no listen in it) is left alone — inventing a
+     * DNS setup is not this clamp's job.
+     */
+    private fun clampDnsListen(yaml: String): String {
+        val lines = yaml.lines()
+        val out = ArrayList<String>(lines.size)
+        var i = 0
+        while (i < lines.size) {
+            if (topLevelKey(lines[i]) != "dns") {
+                out.add(lines[i])
+                i++
+                continue
+            }
+            val end = blockEnd(lines, i, parentIndent = 0)
+            val inline = lines[i].substringAfter(':', "")
+                .substringBefore('#').trim()
+            if (inline.isNotEmpty()) {
+                // Flow-style dns: {...}: rewrite a listen value
+                // in place, keep the rest of the flow mapping.
+                out.add(
+                    lines[i].replace(
+                        Regex("(listen\\s*:\\s*)[^,}]+"),
+                        "\$1" + "127.0.0.1:1053",
+                    ),
+                )
+                out.addAll(lines.subList(i + 1, end))
+            } else {
+                val block = lines.subList(i + 1, end)
+                val content = block.filterNot { isBlankOrComment(it) }
+                val childIndent = content.minOfOrNull { indentOf(it) }
+                val hasListen = childIndent != null && content.any {
+                    indentOf(it) == childIndent && !isListItem(it) &&
+                        topLevelKey(it.substring(childIndent)) == "listen"
+                }
+                out.add(lines[i])
+                if (hasListen && childIndent != null) {
+                    out.addAll(
+                        overrideChildKey(
+                            block, childIndent, "listen", "127.0.0.1:1053",
+                        ),
+                    )
+                } else {
+                    out.addAll(block)
+                }
+            }
+            i = end
+        }
+        return out.joinToString("\n")
     }
 
     /**
@@ -366,6 +531,20 @@ object ConfigFactory {
         childIndent: Int,
         key: String,
         value: String,
+    ): List<String> = overrideChildLines(
+        block, childIndent, key, listOf("$key: $value"),
+    )
+
+    /**
+     * [overrideChildKey] for a value that needs several lines
+     * (dns-hijack's list): [valueLines] are unindented, the first
+     * is the key line and the rest are indented under it.
+     */
+    private fun overrideChildLines(
+        block: List<String>,
+        childIndent: Int,
+        key: String,
+        valueLines: List<String>,
     ): List<String> {
         val kept = ArrayList<String>(block.size)
         var firstPos = -1
@@ -384,7 +563,10 @@ object ConfigFactory {
         }
         val indent = " ".repeat(childIndent)
         val at = if (firstPos >= 0) firstPos else kept.size
-        kept.add(at, "$indent$key: $value")
+        val rendered = valueLines.mapIndexed { index, line ->
+            if (index == 0) "$indent$line" else "$indent  ${line.trimStart()}"
+        }
+        kept.addAll(at, rendered)
         return kept
     }
 

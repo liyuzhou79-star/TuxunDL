@@ -4,11 +4,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.PosixFilePermission
+import java.nio.file.attribute.PosixFilePermissions
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.time.LocalDateTime
@@ -45,7 +48,12 @@ object CoreBridge {
      */
     val defaultWorkDir: File = when {
         Platform.isLinux -> {
-            val xdgBase = System.getenv("XDG_DATA_HOME")?.takeIf { it.isNotBlank() }
+            // XDG spec: a relative XDG_DATA_HOME is invalid and
+            // must be ignored — honouring it would scatter the
+            // data dir relative to whatever cwd the launcher
+            // happened to use.
+            val xdgBase = System.getenv("XDG_DATA_HOME")
+                ?.takeIf { it.startsWith("/") }
                 ?: File(System.getProperty("user.home"), ".local/share").path
             File(xdgBase, "tuxundl")
         }
@@ -84,7 +92,7 @@ object CoreBridge {
             val pointer = dataDirPointer
             if (pointer.exists()) {
                 pointer.readText().trim()
-                    .takeIf { it.isNotEmpty() }
+                    .takeIf { it.isNotEmpty() && File(it).isAbsolute }
                     ?.let { File(it) }
             } else {
                 null
@@ -131,7 +139,7 @@ object CoreBridge {
             return false
         }
         return runCatching {
-            to.mkdirs()
+            ensurePrivateDir(to)
             check(to.isDirectory) { "target is not a directory" }
             if (from.exists()) {
                 from.listFiles()?.forEach { child ->
@@ -149,10 +157,15 @@ object CoreBridge {
             if (to == canonical(defaultWorkDir)) {
                 dataDirPointer.delete()
             } else {
-                defaultWorkDir.mkdirs()
-                dataDirPointer.writeText(to.absolutePath)
+                ensurePrivateDir(defaultWorkDir)
+                // Atomic: a crash mid-write must not leave a
+                // truncated pointer that strands the data.
+                check(writeTextAtomic(dataDirPointer, to.absolutePath)) {
+                    "pointer write failed"
+                }
             }
             workDir = to
+            tightenDataPermissions()
             true
         }.getOrDefault(false)
     }
@@ -196,6 +209,19 @@ object CoreBridge {
      */
     @Volatile
     var lastStartError: String? = null
+        private set
+
+    /**
+     * Why a start that DID bring the core up is still not a
+     * working connection — on Linux, the system proxy could not
+     * be set automatically (no GNOME, or gsettings refused), so
+     * traffic goes direct until the user sets 127.0.0.1:<port>
+     * by hand. Compose state so the home-page banner (Main)
+     * observes it; set on such a start, cleared at the next
+     * start attempt and when the core stops. Null on Windows
+     * and macOS, whose behaviour is unchanged.
+     */
+    var lastStartWarning: String? by mutableStateOf(null)
         private set
 
     /** True when nothing is bound to the port yet. */
@@ -284,8 +310,11 @@ object CoreBridge {
         // 不会跑——那条路无解，靠下次启动时的
         // isOrphanCoreRunning()/stopOrphanCore() 兜底。
         Runtime.getRuntime().addShutdownHook(
-            Thread({ stop() }, "tuxundl-shutdown-hook"),
+            Thread({ stopFromShutdownHook() }, "tuxundl-shutdown-hook"),
         )
+        // Stock data dirs/files from older versions may be
+        // world-readable; tighten once at startup (Linux only).
+        tightenDataPermissions()
     }
 
     /**
@@ -351,6 +380,53 @@ object CoreBridge {
     ): Boolean {
         if (running) return true
         lastStartError = null
+        lastStartWarning = null
+
+        // Running the whole app as root on Linux: the GNOME
+        // system proxy belongs to root's session, not the
+        // desktop user's, so system-proxy mode would report
+        // connected while the user's traffic goes direct —
+        // refuse it plainly. TUN is kept: the core needs root
+        // anyway and then simply runs directly, no pkexec.
+        if (Platform.isLinux && Elevation.isRoot()) {
+            if (!tunMode) {
+                val message = "连接失败：检测到 TuxunDL 正以 root 身份运行，" +
+                    "系统代理模式已拒绝——它改的是 root 会话的代理设置，" +
+                    "你的桌面流量不会走核心，报“已连接”就是假的。" +
+                    "请用普通用户重新打开 TuxunDL，或者改用 TUN 模式"
+                log("WARNING: app running as root (euid=0); " +
+                    "system-proxy mode refused")
+                log(message)
+                lastStartError = message
+                return false
+            }
+            log("WARNING: app running as root (euid=0); " +
+                "TUN core will run directly as root, no pkexec")
+        }
+
+        // Linux TUN pre-flight, before anything is written or
+        // launched: a usable /dev/net/tun, and pkexec when the
+        // core still needs elevating. Failing here names the
+        // missing piece instead of a core that starts, cannot
+        // create its tunnel, and routes nothing.
+        if (tunMode && Platform.isLinux) {
+            if (!Elevation.tunDeviceUsable()) {
+                val message = "连接失败：这台机器的 /dev/net/tun 不存在或打不开，" +
+                    "TUN 模式开不了虚拟网卡（容器里常见：需要 --device=/dev/net/tun " +
+                    "并放开 NET_ADMIN）。补上设备，或者改用系统代理模式"
+                log(message)
+                lastStartError = message
+                return false
+            }
+            if (!Elevation.isRoot() && !Elevation.pkexecAvailable()) {
+                val message = "连接失败：Linux 的 TUN 模式要用 pkexec " +
+                    "以管理员身份启动核心，但这台机器上没找到 pkexec。" +
+                    "安装 polkit（pkexec），或者改用系统代理模式"
+                log(message)
+                lastStartError = message
+                return false
+            }
+        }
         // #33: activeControllerPort is deliberately NOT overwritten
         // here. The leftover cleanup below must probe the port the
         // retained core was started with; the new controllerPort is
@@ -476,7 +552,7 @@ object CoreBridge {
         // #31: config.yaml is replaced atomically; a failed write
         // leaves the previous config intact and is reported, never
         // thrown up through the power button.
-        workDir.mkdirs()
+        ensurePrivateDir(workDir)
         val configFile = File(workDir, "config.yaml")
         // #107: a fresh secret for every start, so a core left
         // over from an earlier session (or any other local
@@ -490,6 +566,9 @@ object CoreBridge {
                 SettingsStore.logLevel(),
                 SettingsStore.coreMode(),
                 controllerSecret,
+                // Linux TUN runs the core as root: clamp the
+                // profile keys a root core must not obey.
+                clampRootTun = tunMode && Platform.isLinux,
             )
             writeTextAtomic(configFile, text)
         }.getOrElse {
@@ -515,21 +594,33 @@ object CoreBridge {
             "-f", configFile.absolutePath,
         )
         pkexecKillPattern = null
-        if (tunMode && Platform.isLinux && !Elevation.isRoot()) {
-            if (!Elevation.pkexecAvailable()) {
-                val message = "连接失败：Linux 的 TUN 模式要用 pkexec " +
-                    "以管理员身份启动核心，但这台机器上没找到 pkexec。" +
-                    "安装 polkit（pkexec），或者改用系统代理模式"
-                log(message)
-                lastStartError = message
-                return false
-            }
+        var pkexecTunHome: File? = null
+        if (tunMode && Platform.isLinux && Elevation.isRoot()) {
+            // Root app, TUN kept: core runs directly, but still
+            // in tun-home so root-created cache files never
+            // block later unprivileged runs in the data dir.
             val tunHome = File(workDir, "tun-home")
-            tunHome.mkdirs()
+            ensurePrivateDir(tunHome)
             command = listOf(
-                "pkexec", exe.absolutePath, "-d", tunHome.absolutePath,
+                exe.absolutePath, "-d", tunHome.absolutePath,
                 "-f", configFile.absolutePath,
             )
+        }
+        if (tunMode && Platform.isLinux && !Elevation.isRoot()) {
+            // pkexec presence was pre-flighted above.
+            val tunHome = File(workDir, "tun-home")
+            ensurePrivateDir(tunHome)
+            pkexecTunHome = tunHome
+            command = pkexecCoreCommand(exe, tunHome, configFile)
+                ?: run {
+                    val message = "连接失败：核心文件哈希复验没能准备好" +
+                        "（读不了核心文件，或缺 sha256sum），" +
+                        "TUN 没启动。检查核心文件完整性后重试，" +
+                        "或者改用系统代理模式"
+                    log(message)
+                    lastStartError = message
+                    return false
+                }
             // #33: pkill -f takes a regex; escape both paths so
             // their dots and friends cannot match another mihomo
             // started from a look-alike folder, and anchor at the
@@ -542,6 +633,7 @@ object CoreBridge {
         // #13: core.log 启动时若超 5 MB 先轮转再追加，避免它无限长大。
         val coreLog = File(workDir, "core.log")
         rotateLogIfOversized(coreLog)
+        createPrivateFileIfAbsent(coreLog)
         // #29: remember where this run's log output begins, so a
         // bind failure can be read back without mistaking an older
         // run's identical error for this one's.
@@ -554,11 +646,22 @@ object CoreBridge {
         activeControllerPort = controllerPort
         activeControllerSecret = controllerSecret
         val started = runCatching {
-            ProcessBuilder(command)
+            val builder = ProcessBuilder(command)
                 .directory(workDir)
                 .redirectErrorStream(true)
                 .redirectOutput(ProcessBuilder.Redirect.appendTo(coreLog))
-                .start()
+            if (Platform.isLinux) {
+                // A *_proxy inherited from the desktop session
+                // (often pointing at this very core from a
+                // previous run, or at another client) must not
+                // steer the core's own outbound dials into a
+                // loop. The core gets its routing from the
+                // config, never from the environment.
+                builder.environment().keys.removeAll {
+                    it.lowercase().endsWith("_proxy")
+                }
+            }
+            builder.start()
         }.getOrElse {
             log("failed to launch core: ${it.message}")
             pkexecKillPattern = null
@@ -570,7 +673,21 @@ object CoreBridge {
             "http://127.0.0.1:$controllerPort",
             controllerSecret,
         )
-        if (!client.waitReady()) {
+        // pkexec: waiting for the user to type their password
+        // is not the core failing to start, so authorization
+        // gets its own minutes-long budget, separate from the
+        // API budget that starts once the core process exists.
+        val tunHomeForWait = pkexecTunHome
+        val waitOutcome = if (tunHomeForWait != null) {
+            waitReadyPkexec(
+                started, client, exe, tunHomeForWait, controllerPort,
+            )
+        } else if (client.waitReady()) {
+            WaitOutcome.READY
+        } else {
+            WaitOutcome.FAILED
+        }
+        if (waitOutcome != WaitOutcome.READY) {
             // #28/#29: kill with the same timed escalation as stop(),
             // and only drop the reference once death is confirmed.
             // A core that refuses to die stays referenced (and the
@@ -581,22 +698,62 @@ object CoreBridge {
                 coreLog, coreLogOffset, mixedPort, controllerPort,
             )
             val processStopped = terminateProcess(started)
-            val pkexecStopped = killPkexecCore()
+            var pkexecStopped = killPkexecCore()
+            if (waitOutcome == WaitOutcome.AUTH_TIMEOUT &&
+                tunHomeForWait != null
+            ) {
+                // The authorization may have completed in the
+                // same instant we gave up: the core can appear
+                // after the cleanup above already saw a quiet
+                // controller and dropped the kill pattern.
+                // Re-probe after a delay; a core that answers
+                // now gets its pattern back, so 断开 can still
+                // stop it, and the message says so.
+                delay(3_000)
+                if (controllerAnswers(controllerPort)) {
+                    pkexecKillPattern = "^${regexEscape(exe.absolutePath)}" +
+                        " -d ${regexEscape(tunHomeForWait.absolutePath)}"
+                    pkexecStopped = false
+                    log(
+                        "core answered after the authorization " +
+                            "timeout cleanup; kill pattern restored",
+                    )
+                }
+            }
+            val authCancelled = tunHomeForWait != null &&
+                !started.isAlive &&
+                runCatching { started.exitValue() }.getOrNull()
+                    ?.let { it == 126 || it == 127 } == true
             if (processStopped && pkexecStopped) {
                 process = null
                 api = null
                 running = false
-                if (bindError != null) {
-                    log(bindError)
-                    lastStartError = bindError
+                val message = bindError ?: when {
+                    authCancelled ->
+                        "连接失败：管理员授权被取消了，TUN 核心没有启动。" +
+                            "想用 TUN 的话再点一次连接，授权框里输入密码确认"
+                    waitOutcome == WaitOutcome.AUTH_TIMEOUT ->
+                        "连接失败：等管理员授权等太久了，TUN 没启动。" +
+                            "再点一次连接，授权框出现后尽快输入密码"
+                    else -> null
+                }
+                if (message != null) {
+                    log(message)
+                    lastStartError = message
                 }
             } else {
                 api = null
                 running = false
-                val message = bindError ?: (
+                val message = bindError ?: if (
+                    waitOutcome == WaitOutcome.AUTH_TIMEOUT
+                ) {
+                    "连接失败：等管理员授权超时后核心却启动了，" +
+                        "而且还没停掉，端口可能还被它占着。" +
+                        "先点一次断开把它停掉，再重新连接"
+                } else {
                     "连接失败：核心没能正常启动，而且还没停掉，" +
                         "端口可能还被它占着。先点一次断开把它停掉，再重新连接"
-                    )
+                }
                 log(message)
                 lastStartError = message
             }
@@ -629,7 +786,23 @@ object CoreBridge {
             }
             // Linux/macOS keep the honest manual-proxy path: no
             // GNOME desktop or no usable network service is not a
-            // core failure, and the log line says what to set.
+            // core failure. On Linux the warning is also carried
+            // to the UI (lastStartWarning) so "connected" is
+            // never shown while traffic still goes direct;
+            // macOS keeps its log-only behaviour.
+            if (Platform.isLinux) {
+                val supported = runCatching { SystemProxy.isSupported() }
+                    .getOrDefault(false)
+                lastStartWarning = if (supported) {
+                    "核心已启动，但系统代理没能自动设置，流量暂时不会走核心。" +
+                        "手动把系统代理设为 127.0.0.1:$mixedPort 才能用这条连接"
+                } else {
+                    "核心已启动，但这台机器没有可自动设置的系统代理" +
+                        "（需要 GNOME 桌面），流量暂时不会走核心。" +
+                        "手动把系统代理设为 127.0.0.1:$mixedPort 才能用这条连接"
+                }
+                log("WARNING: ${lastStartWarning}")
+            }
             log(
                 if (Platform.isLinux) {
                     "the system proxy was NOT set automatically: on " +
@@ -667,8 +840,30 @@ object CoreBridge {
         }
     }
 
+    /**
+     * Shutdown-hook stop: never pops a pkexec authorization
+     * dialog while the JVM is going away. The wrapper gets its
+     * SIGTERM and the proxy is restored without a prompt; a
+     * root core that survives is logged and left for the next
+     * start's orphan handling, which can ask then.
+     */
+    private fun stopFromShutdownHook() {
+        val acquired = runCatching {
+            lifecycleLock.tryAcquire(5, TimeUnit.SECONDS)
+        }.getOrDefault(false)
+        if (!acquired) {
+            log("shutdown hook: lifecycle busy, skipping core stop")
+            return
+        }
+        try {
+            stopLocked(allowPkexecPrompt = false)
+        } finally {
+            lifecycleLock.release()
+        }
+    }
+
     /** [stop] with the lifecycle permit already held. */
-    private fun stopLocked(): Boolean {
+    private fun stopLocked(allowPkexecPrompt: Boolean = true): Boolean {
         val proxyRestored = runCatching {
             val ok = SystemProxy.disable()
             // On Linux without GNOME / macOS without a usable
@@ -687,12 +882,13 @@ object CoreBridge {
         }
         val proc = process
         val processStopped = proc == null || terminateProcess(proc)
-        val pkexecStopped = killPkexecCore()
+        val pkexecStopped = killPkexecCore(allowPkexecPrompt)
         val coreStopped = processStopped && pkexecStopped
         if (coreStopped) {
             process = null
             api = null
             running = false
+            lastStartWarning = null
         } else {
             // #27: never pretend a core that is still alive has
             // disconnected. The reference (and the pkexec pattern)
@@ -793,6 +989,15 @@ object CoreBridge {
     private fun writeTextAtomic(file: File, text: String): Boolean {
         val tmp = File(file.parentFile, "${file.name}.tmp")
         val result = runCatching {
+            // The tmp file is created and tightened to 0600
+            // BEFORE any content lands in it (Linux), so the
+            // secret-bearing config is never briefly
+            // world-readable between write and rename.
+            if (Platform.isLinux) {
+                runCatching { tmp.delete() }
+                check(tmp.createNewFile()) { "tmp create failed" }
+                setPrivateFilePermissions(tmp)
+            }
             tmp.writeText(text)
             try {
                 Files.move(
@@ -813,8 +1018,116 @@ object CoreBridge {
                     "${result.exceptionOrNull()?.message}",
             )
             runCatching { tmp.delete() }
+        } else {
+            setPrivateFilePermissions(file)
         }
         return result.isSuccess
+    }
+
+    // ---- sensitive-file permissions (Linux only) ----
+    //
+    // config.yaml carries the controller secret, profiles and
+    // subscriptions carry node credentials, backups carry both.
+    // On Linux the data dir and its profiles/backups folders
+    // are 0700 and those files 0600. Windows and macOS keep
+    // their historical behaviour untouched.
+
+    private val privateDirPermissions: Set<PosixFilePermission> =
+        PosixFilePermissions.fromString("rwx------")
+    private val privateFilePermissions: Set<PosixFilePermission> =
+        PosixFilePermissions.fromString("rw-------")
+
+    /** mkdirs plus 0700 on Linux; plain mkdirs elsewhere. */
+    internal fun ensurePrivateDir(dir: File) {
+        runCatching {
+            if (Platform.isLinux && !dir.exists()) {
+                // Parents (e.g. ~/.local/share) keep their
+                // own permissions; only our dir is tightened.
+                dir.absoluteFile.parentFile?.mkdirs()
+                Files.createDirectory(
+                    dir.toPath(),
+                    PosixFilePermissions.asFileAttribute(
+                        privateDirPermissions,
+                    ),
+                )
+            } else {
+                dir.mkdirs()
+            }
+            if (Platform.isLinux && dir.isDirectory &&
+                Files.getPosixFilePermissions(dir.toPath()) !=
+                privateDirPermissions
+            ) {
+                Files.setPosixFilePermissions(
+                    dir.toPath(), privateDirPermissions,
+                )
+            }
+        }
+    }
+
+    /** 0600 on Linux, no-op elsewhere. Best-effort. */
+    internal fun setPrivateFilePermissions(file: File) {
+        if (!Platform.isLinux) return
+        runCatching {
+            if (file.isFile &&
+                Files.getPosixFilePermissions(file.toPath()) !=
+                privateFilePermissions
+            ) {
+                Files.setPosixFilePermissions(
+                    file.toPath(), privateFilePermissions,
+                )
+            }
+        }
+    }
+
+    /** Create [file] empty at 0600 when absent (Linux). */
+    private fun createPrivateFileIfAbsent(file: File) {
+        if (!Platform.isLinux) return
+        runCatching {
+            if (!file.exists()) {
+                file.parentFile?.let { ensurePrivateDir(it) }
+                if (file.createNewFile()) {
+                    setPrivateFilePermissions(file)
+                }
+            }
+        }
+    }
+
+    /**
+     * Tighten stock sensitive files once per call site
+     * (startup, data-dir move): directories 0700, the known
+     * secret-bearing files and everything under profiles/ and
+     * backups/ 0600. Other writers (subscriptions, backups)
+     * create their tmp files inside these 0700 folders, so
+     * their content is covered even before their own rename;
+     * they can also call [setPrivateFilePermissions] /
+     * [ensurePrivateDir] directly. Linux only, best-effort,
+     * never throws into startup.
+     */
+    internal fun tightenDataPermissions() {
+        if (!Platform.isLinux) return
+        runCatching {
+            ensurePrivateDir(workDir)
+            ensurePrivateDir(defaultWorkDir)
+            for (name in listOf("profiles", "backups", "tun-home")) {
+                val dir = File(workDir, name)
+                if (dir.exists()) ensurePrivateDir(dir)
+            }
+            for (name in listOf(
+                "config.yaml", "subscriptions.json",
+                "subscriptions.json.corrupt", "settings.json",
+                "settings.json.corrupt", "current-subscription-id.txt",
+                "app.log", "app.log.1", "core.log", "core.log.1",
+                DATA_DIR_POINTER_NAME,
+            )) {
+                setPrivateFilePermissions(File(workDir, name))
+                setPrivateFilePermissions(File(defaultWorkDir, name))
+            }
+            for (name in listOf("profiles", "backups")) {
+                File(workDir, name).walkTopDown()
+                    .filter { it.isFile }
+                    .forEach { setPrivateFilePermissions(it) }
+            }
+        }
     }
 
     /**
@@ -901,10 +1214,41 @@ object CoreBridge {
         // instead of the old unauthenticated 200. That is still
         // "a core is sitting on the port" and must take the same
         // orphan-confirmation path — never read as a free port
-        // just because we cannot authenticate to it.
-        return probeControllerSync(activeControllerPort) !=
-            ControllerAnswer.NONE
+        // just because we cannot authenticate to it. But a 401
+        // alone could also be some other guarded service that
+        // grabbed the port, so on Linux the listener's process
+        // name is checked when it is visible: a visible
+        // non-mihomo listener is not our orphan. An invisible
+        // one (a root TUN core ss cannot attribute for us)
+        // stays an orphan candidate — stopOrphanCore's pkexec
+        // pattern only ever matches our own core, so nothing
+        // else can be killed by mistake.
+        val answer = probeControllerSync(activeControllerPort)
+        if (answer == ControllerAnswer.NONE) return false
+        if (answer == ControllerAnswer.UNAUTHORIZED && Platform.isLinux) {
+            val pid = findPidListeningOn(activeControllerPort)
+            val cmdline = pid?.let { processCmdline(it) }
+            if (cmdline != null && "mihomo" !in cmdline) {
+                log(
+                    "isOrphanCoreRunning: port $activeControllerPort " +
+                        "answers 401 but pid $pid is not mihomo; " +
+                        "not treating it as an orphan core",
+                )
+                return false
+            }
+        }
+        return true
     }
+
+    /** /proc/<pid>/cmdline as one space-joined string, or null. */
+    private fun processCmdline(pid: Long): String? = runCatching {
+        val raw = File("/proc/$pid/cmdline").readBytes()
+        if (raw.isEmpty()) {
+            null
+        } else {
+            String(raw, Charsets.UTF_8).replace('\u0000', ' ').trim()
+        }
+    }.getOrNull()
 
     /**
      * #5：杀掉孤儿核心。按控制器端口找 PID 再杀，尽力而为：找不到 PID、
@@ -916,39 +1260,126 @@ object CoreBridge {
     fun stopOrphanCore(): Boolean {
         val controllerPort = activeControllerPort
         val pid = findPidListeningOn(controllerPort)
-        if (pid == null) {
-            log(
-                "stopOrphanCore: no process found listening on " +
-                    "controller port $controllerPort",
-            )
-            return false
-        }
         val ownPid = ProcessHandle.current().pid()
         val childPid = process?.pid()
-        if (pid == ownPid || pid == childPid) {
+        if (pid != null && (pid == ownPid || pid == childPid)) {
             log("stopOrphanCore: refusing to kill our own process (pid $pid)")
             return false
         }
-        val killed = runCatching {
-            ProcessHandle.of(pid).map { it.destroyForcibly() }.orElse(false)
-        }.getOrDefault(false)
-        if (!killed) {
+        if (pid != null) {
+            // Never kill by port alone: on Linux the listener's
+            // command line must actually be a mihomo before any
+            // signal is sent (another program may have taken
+            // the port since the orphan check).
+            val cmdline = if (Platform.isLinux) processCmdline(pid) else null
+            if (cmdline != null && "mihomo" !in cmdline) {
+                log(
+                    "stopOrphanCore: pid $pid on controller port " +
+                        "$controllerPort is not mihomo, refusing to kill it",
+                )
+                return false
+            }
+            if (terminatePid(pid, controllerPort)) return true
             log(
-                "stopOrphanCore: failed to kill pid $pid on " +
-                    "controller port $controllerPort",
+                "stopOrphanCore: could not stop pid $pid directly" +
+                    if (Platform.isLinux) {
+                        " (a root TUN core needs pkexec), falling through"
+                    } else {
+                        ""
+                    },
             )
-            return false
+            if (!Platform.isLinux) return false
+        } else {
+            log(
+                "stopOrphanCore: no process found listening on " +
+                    "controller port $controllerPort" +
+                    if (Platform.isLinux) {
+                        " (a root core is invisible to ss/lsof " +
+                            "without rights), trying pkexec"
+                    } else {
+                        ""
+                    },
+            )
+            if (!Platform.isLinux) return false
         }
-        repeat(20) {
-            if (isPortFree(controllerPort)) return true
+        // Linux TUN orphan: root-owned, so neither ss nor a
+        // plain signal can reach it. pkexec pkill with the same
+        // anchored, escaped pattern the live core uses — it can
+        // only ever match this app's own core home — SIGTERM
+        // first, SIGKILL only if the port stays busy.
+        return killOrphanViaPkexec(controllerPort)
+    }
+
+    /**
+     * SIGTERM, wait for the port, then SIGKILL. True only when
+     * the controller port is actually free afterwards.
+     */
+    private fun terminatePid(pid: Long, controllerPort: Int): Boolean {
+        val handle = ProcessHandle.of(pid).orElse(null) ?: return false
+        if (!handle.isAlive) return isPortFree(controllerPort)
+        val termSent = runCatching { handle.destroy() }.getOrDefault(false)
+        if (termSent && waitPortFree(controllerPort, 2_000)) return true
+        if (!handle.isAlive) return isPortFree(controllerPort)
+        val killSent = runCatching { handle.destroyForcibly() }
+            .getOrDefault(false)
+        if (killSent && waitPortFree(controllerPort, 2_000)) return true
+        return !handle.isAlive && isPortFree(controllerPort)
+    }
+
+    private fun waitPortFree(port: Int, timeoutMs: Long): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            if (isPortFree(port)) return true
             Thread.sleep(100)
         }
+        return isPortFree(port)
+    }
+
+    /** pkexec pkill route for a root TUN orphan; see above. */
+    private fun killOrphanViaPkexec(controllerPort: Int): Boolean {
+        if (!Elevation.pkexecAvailable()) {
+            log("stopOrphanCore: pkexec unavailable, orphan left running")
+            return false
+        }
+        val exe = coreExecutable()
+        val tunHome = File(workDir, "tun-home")
+        val pattern = "^${regexEscape(exe.absolutePath)}" +
+            " -d ${regexEscape(tunHome.absolutePath)}"
+        for (signal in listOf("-TERM", "-KILL")) {
+            val exit = runPkexecPkill(pattern, signal)
+            log("stopOrphanCore: pkexec pkill $signal exited with $exit")
+            if (waitPortFree(controllerPort, 2_000)) return true
+            // 126/127: authorization cancelled/refused — a
+            // second prompt for SIGKILL would just nag.
+            if (exit == 126 || exit == 127) break
+        }
         log(
-            "stopOrphanCore: killed pid $pid but controller port " +
-                "$controllerPort is still busy",
+            "stopOrphanCore: controller port $controllerPort " +
+                "still busy after pkexec pkill",
         )
         return false
     }
+
+    /**
+     * One pkexec pkill, waited on with a bound: the
+     * authorization dialog gets minutes, not forever. Null on
+     * timeout (wrapper destroyed) or launch failure.
+     */
+    private fun runPkexecPkill(pattern: String, signal: String): Int? =
+        runCatching {
+            val proc = ProcessBuilder(
+                Elevation.helperPath("pkexec"),
+                Elevation.helperPath("pkill"),
+                signal, "-f", pattern,
+            ).redirectErrorStream(true).start()
+            if (proc.waitFor(90, TimeUnit.SECONDS)) {
+                proc.exitValue()
+            } else {
+                log("pkexec pkill $signal timed out waiting for authorization")
+                proc.destroyForcibly()
+                null
+            }
+        }.getOrNull()
 
     /**
      * 找出正在监听 [port] 的进程 PID。Windows 上走 netstat -ano，
@@ -979,19 +1410,35 @@ object CoreBridge {
                 // ss -ltnp prints users:(("mihomo",pid=1234,fd=...))
                 // in the last column; fall back to lsof when ss is absent.
                 val fromSs = runCatching {
-                    ProcessBuilder("ss", "-ltnp")
+                    ProcessBuilder(Elevation.helperPath("ss"), "-ltnp")
                         .redirectErrorStream(true)
                         .start()
                         .inputStream.bufferedReader().readText()
                 }.getOrNull()
                     ?.lineSequence()
-                    ?.firstOrNull { it.contains(":$port") && it.contains("LISTEN") }
+                    // Exact column match: State, Recv-Q, Send-Q,
+                    // Local Address:Port, Peer, Process. A
+                    // substring search for ":$port" also hits
+                    // peer addresses and longer ports (19090
+                    // contains :9090's digits), which could hand
+                    // back a stranger's PID to kill.
+                    ?.map { it.trim().split(Regex("\\s+")) }
+                    ?.firstOrNull { parts ->
+                        parts.size >= 5 &&
+                            parts[0] == "LISTEN" &&
+                            parts[3].substringAfterLast(':') ==
+                            port.toString()
+                    }
+                    ?.joinToString(" ")
                     ?.let {
                         Regex("pid=(\\d+)").find(it)
                             ?.groupValues?.getOrNull(1)?.toLongOrNull()
                     }
                 fromSs ?: runCatching {
-                    ProcessBuilder("lsof", "-t", "-i", ":$port", "-sTCP:LISTEN")
+                    ProcessBuilder(
+                        Elevation.helperPath("lsof"),
+                        "-t", "-i", ":$port", "-sTCP:LISTEN",
+                    )
                         .redirectErrorStream(true)
                         .start()
                         .inputStream.bufferedReader().readText()
@@ -1096,40 +1543,34 @@ object CoreBridge {
      * dialog keeps the pattern, logs the pkill exit code, and
      * returns false so a retry stop() can try again.
      */
-    private fun killPkexecCore(): Boolean {
+    private fun killPkexecCore(allowPrompt: Boolean = true): Boolean {
         val pattern = pkexecKillPattern ?: return true
         val controllerPort = activeControllerPort
-        // A bare TCP connect, no HTTP and no secret (#107): any
-        // listener at all — including our own core answering 401
-        // to a stale secret — counts as "still answering", which
-        // is the safe direction for a kill confirmation.
-        fun controllerAnswers(): Boolean = runCatching {
-            java.net.Socket().use { socket ->
-                socket.connect(
-                    java.net.InetSocketAddress("127.0.0.1", controllerPort),
-                    300,
-                )
-                true
-            }
-        }.getOrDefault(false)
-        if (!controllerAnswers()) {
+        if (!controllerAnswers(controllerPort)) {
             // Already dead (it went down with the wrapper): no
             // authorization dialog needed, pattern can go.
             pkexecKillPattern = null
             return true
         }
-        val killExit = runCatching {
-            ProcessBuilder("pkexec", "pkill", "-f", pattern)
-                .redirectErrorStream(true)
-                .start()
-                .waitFor()
-        }.getOrNull()
+        if (!allowPrompt) {
+            // Shutdown hook: no authorization dialog while the
+            // JVM exits. The root core is left for the next
+            // start's orphan handling, which can ask then.
+            log(
+                "pkexec core still answering on controller port " +
+                    "$controllerPort at shutdown; not prompting, " +
+                    "next start's orphan handling will offer cleanup",
+            )
+            return false
+        }
+        val killExit = runPkexecPkill(pattern, "-TERM")
         if (killExit != 0) {
             // 126/127 from pkexec mean the authorization was
             // cancelled or refused; 1 from pkill means nothing
-            // matched. Either way the exit code is logged, not
-            // discarded, and death is still re-checked below
-            // before the pattern is dropped.
+            // matched; null means the wait timed out. Either
+            // way the outcome is logged, not discarded, and
+            // death is still re-checked below before the
+            // pattern is dropped.
             log(
                 "pkexec pkill exited with $killExit " +
                     "(authorization cancelled, or no process matched); " +
@@ -1138,7 +1579,7 @@ object CoreBridge {
         }
         // Give the root core a moment to actually release the port.
         repeat(20) {
-            if (!controllerAnswers()) {
+            if (!controllerAnswers(controllerPort)) {
                 pkexecKillPattern = null
                 return true
             }
@@ -1150,6 +1591,138 @@ object CoreBridge {
                 "keeping the kill pattern for a retry stop()",
         )
         return false
+    }
+
+    /**
+     * A bare TCP connect, no HTTP and no secret (#107): any
+     * listener at all — including our own core answering 401
+     * to a stale secret — counts as "still answering", which
+     * is the safe direction for a kill confirmation.
+     */
+    private fun controllerAnswers(controllerPort: Int): Boolean =
+        runCatching {
+            java.net.Socket().use { socket ->
+                socket.connect(
+                    java.net.InetSocketAddress("127.0.0.1", controllerPort),
+                    300,
+                )
+                true
+            }
+        }.getOrDefault(false)
+
+    /** How a pkexec launch's wait ended. */
+    private enum class WaitOutcome { READY, FAILED, AUTH_TIMEOUT }
+
+    /**
+     * Wait for a pkexec-launched core, with authorization and
+     * API readiness on separate clocks: while no core process
+     * exists yet the user may still be typing their password,
+     * so that phase gets five minutes (and ends at once if the
+     * pkexec wrapper exits — cancelled or refused); once the
+     * core process is seen, the usual 15-second API budget
+     * runs from there. A core that never appears within the
+     * authorization budget is AUTH_TIMEOUT, which the caller
+     * cleans up and then re-probes, in case authorization
+     * completed in the same instant.
+     */
+    private suspend fun waitReadyPkexec(
+        started: Process,
+        client: MihomoApi,
+        exe: File,
+        tunHome: File,
+        controllerPort: Int,
+    ): WaitOutcome {
+        val authDeadline = System.currentTimeMillis() + 5 * 60_000L
+        var coreSeenAt: Long? = null
+        while (true) {
+            if (!started.isAlive) {
+                // Wrapper gone: either authorization was
+                // refused, or the core started and died. One
+                // last probe covers a core that outlived its
+                // wrapper and is already answering.
+                return if (client.waitReady(attempts = 5, totalTimeoutMs = 1_000)) {
+                    WaitOutcome.READY
+                } else {
+                    WaitOutcome.FAILED
+                }
+            }
+            if (client.waitReady(attempts = 5, totalTimeoutMs = 1_000)) {
+                return WaitOutcome.READY
+            }
+            val now = System.currentTimeMillis()
+            if (coreSeenAt == null &&
+                (controllerAnswers(controllerPort) ||
+                    coreProcessRunning(exe, tunHome))
+            ) {
+                coreSeenAt = now
+                log("pkexec authorization done, core process is up; " +
+                    "waiting for its API")
+            }
+            val seenAt = coreSeenAt
+            if (seenAt != null && now - seenAt > 15_000) {
+                return WaitOutcome.FAILED
+            }
+            if (seenAt == null && now > authDeadline) {
+                return WaitOutcome.AUTH_TIMEOUT
+            }
+            delay(200)
+        }
+    }
+
+    /**
+     * True when a process whose command line is this core with
+     * this tun home exists. Root processes' cmdline is normally
+     * readable; under hidepid it is not, and the controller
+     * probe in the caller covers that case instead.
+     */
+    private fun coreProcessRunning(exe: File, tunHome: File): Boolean =
+        runCatching {
+            File("/proc").listFiles { file ->
+                file.name.all { it.isDigit() }
+            }?.any { procDir ->
+                val cmdline = processCmdline(procDir.name.toLong())
+                cmdline != null &&
+                    cmdline.startsWith(exe.absolutePath) &&
+                    tunHome.absolutePath in cmdline
+            } == true
+        }.getOrDefault(false)
+
+    /**
+     * The pkexec command for the TUN core, with the core's
+     * SHA-256 re-verified inside the same pkexec invocation,
+     * immediately before exec: ensureBundled verified the file
+     * unprivileged, but between that check and the root exec
+     * another process could have swapped it. The shell only
+     * ever execs the exact bytes whose hash was computed here;
+     * a mismatch exits non-zero and nothing runs as root.
+     * Null when the hash or sha256sum cannot be had — the
+     * caller then refuses TUN rather than launch unverified.
+     */
+    private fun pkexecCoreCommand(
+        exe: File,
+        tunHome: File,
+        configFile: File,
+    ): List<String>? {
+        val hash = runCatching {
+            exe.inputStream().use { sha256Hex(it) }
+        }.getOrNull() ?: return null
+        val sha256sum = Elevation.helperPath("sha256sum")
+        if (!File(sha256sum).isFile) {
+            log("sha256sum not found at an absolute path; " +
+                "refusing to launch the TUN core unverified")
+            return null
+        }
+        fun quoted(path: String): String =
+            "'" + path.replace("'", "'\\''") + "'"
+        val check = "echo " + quoted("$hash  ${exe.absolutePath}") +
+            " | " + quoted(sha256sum) + " -c - >/dev/null 2>&1" +
+            " && exec \"\$@\""
+        return listOf(
+            Elevation.helperPath("pkexec"),
+            Elevation.helperPath("sh"), "-c", check, "sh",
+            exe.absolutePath, "-d", tunHome.absolutePath,
+            "-f", configFile.absolutePath,
+        )
     }
 
     /**
@@ -1269,8 +1842,9 @@ object CoreBridge {
      */
     internal fun log(message: String) {
         runCatching {
-            workDir.mkdirs()
+            ensurePrivateDir(workDir)
             val file = File(workDir, "app.log")
+            createPrivateFileIfAbsent(file)
             // #13: app.log 超 5 MB 时轮转为 app.log.1 再新建。
             rotateLogIfOversized(file)
             val stamp = LocalDateTime.now().format(logStampFormat)

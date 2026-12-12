@@ -35,17 +35,77 @@ object Elevation {
     /** True when this platform can run the core with TUN at all. */
     fun tunSupported(): Boolean = isWindows() || isLinux()
 
-    /** True when this process already runs as root (Linux). */
-    fun isRoot(): Boolean {
-        if (!isLinux()) return false
-        if (System.getProperty("user.name") == "root") return true
+    /**
+     * Absolute path for a system helper (pkexec, pkill, ss, ...):
+     * /usr/bin first, then /bin, and only then the bare name for a
+     * PATH lookup. A writable directory early in PATH must never
+     * be able to shadow the binary that runs with, or asks for,
+     * root rights.
+     */
+    internal fun helperPath(name: String): String {
+        for (dir in listOf("/usr/bin", "/bin")) {
+            val candidate = File(dir, name)
+            if (candidate.isFile && candidate.canExecute()) {
+                return candidate.absolutePath
+            }
+        }
+        return name
+    }
+
+    /**
+     * This process's effective uid, read from /proc/self/status
+     * (the Uid line is real, effective, saved, fs — the second
+     * number is the one that decides what we may do). The
+     * user.name property is never trusted: it is a plain JVM
+     * property any launcher flag can spoof. Falls back to
+     * `id -u`; null when neither answers.
+     */
+    fun effectiveUid(): Int? {
+        if (!isLinux()) return null
+        val fromProc = runCatching {
+            File("/proc/self/status").readLines()
+                .firstOrNull { it.startsWith("Uid:") }
+                ?.split(Regex("\\s+"))
+                ?.getOrNull(2)?.toIntOrNull()
+        }.getOrNull()
+        if (fromProc != null) return fromProc
         return runCatching {
-            val proc = ProcessBuilder("id", "-u")
+            val proc = ProcessBuilder(helperPath("id"), "-u")
                 .redirectErrorStream(true).start()
             val out = proc.inputStream.bufferedReader().readText().trim()
-            proc.waitFor()
-            out == "0"
-        }.getOrDefault(false)
+            if (proc.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)) {
+                out.toIntOrNull()
+            } else {
+                proc.destroyForcibly()
+                null
+            }
+        }.getOrNull()
+    }
+
+    /** True when this process already runs as root (Linux). */
+    fun isRoot(): Boolean = effectiveUid() == 0
+
+    /**
+     * TUN pre-flight: /dev/net/tun must exist and be openable.
+     * A permission refusal for this unprivileged process still
+     * counts as usable — the core runs as root (pkexec, or the
+     * app itself already is root) and root opens it regardless;
+     * what must fail here is a kernel/container with no tun
+     * device at all, which would otherwise surface only as a
+     * core that starts and silently routes nothing.
+     */
+    fun tunDeviceUsable(): Boolean {
+        if (!isLinux()) return false
+        val device = File("/dev/net/tun")
+        if (!device.exists() || device.isDirectory) return false
+        return runCatching {
+            java.io.RandomAccessFile(device, "rw").close()
+            true
+        }.getOrElse { e ->
+            val message = e.message.orEmpty()
+            message.contains("Permission denied", ignoreCase = true) ||
+                message.contains("Operation not permitted", ignoreCase = true)
+        }
     }
 
     /**
@@ -57,10 +117,15 @@ object Elevation {
     fun pkexecAvailable(): Boolean {
         if (!isLinux()) return false
         return runCatching {
-            val proc = ProcessBuilder("pkexec", "--version")
+            val proc = ProcessBuilder(helperPath("pkexec"), "--version")
                 .redirectErrorStream(true).start()
             proc.inputStream.bufferedReader().readText()
-            proc.waitFor() == 0
+            if (proc.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)) {
+                proc.exitValue() == 0
+            } else {
+                proc.destroyForcibly()
+                false
+            }
         }.getOrDefault(false)
     }
 
