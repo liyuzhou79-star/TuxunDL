@@ -8,6 +8,7 @@ import com.tuxundl.android.service.store.ServiceStore
 import com.tuxundl.android.service.util.CustomDnsSettings
 import com.tuxundl.android.service.util.customDnsFile
 import com.tuxundl.android.service.util.customDnsStatusFile
+import com.tuxundl.android.service.util.importedDir
 import com.tuxundl.android.service.util.loadCustomDns
 import com.tuxundl.android.service.util.loadInjectStatus
 import kotlinx.coroutines.Dispatchers
@@ -28,12 +29,18 @@ import org.json.JSONObject
  * CustomDns status sidecar, never guessed. [manuallyModified] means
  * the user changed a preset field by hand, which turned the switch
  * off automatically; it clears on the next successful enable.
+ * [noProxyTarget] means the switch is on but the active profile
+ * gives the core no usable proxy exit to pin DNS dials to (audit
+ * #8: MATCH missing, pointing at DIRECT/GLOBAL, or naming nothing
+ * the profile defines), so DNS may still go direct — the switch
+ * row says so instead of claiming protection it cannot provide.
  */
 data class DnsAntiLeakState(
     val enabled: Boolean,
     val customDnsActive: Boolean,
     val notEffective: Boolean,
     val manuallyModified: Boolean,
+    val noProxyTarget: Boolean,
 )
 
 /**
@@ -268,12 +275,51 @@ object DnsAntiLeak {
             loadInjectStatus(context.customDnsStatusFile()) != null
         }
 
+        val noProxyTarget = enabled && withContext(Dispatchers.IO) {
+            !hasUsableProxyTarget(context)
+        }
+
         return DnsAntiLeakState(
             enabled = enabled,
             customDnsActive = customActive,
             notEffective = notEffective,
             manuallyModified = !enabled && uiStore.privacyDnsAntiLeakManualModified,
+            noProxyTarget = noProxyTarget,
         )
+    }
+
+    /**
+     * Audit #8, app-side mirror of the core's pin decision: the
+     * core pins DNS dials to the profile's MATCH target only when
+     * that target is a real proxy/group the profile defines.
+     * Anything else (no active profile, no MATCH, DIRECT/GLOBAL/
+     * REJECT, a name the profile never defines — e.g. a provider
+     * node) means DNS may still go direct and the UI must say so.
+     * Text scan only; an unreadable config counts as unusable
+     * rather than guessing protection.
+     */
+    private fun hasUsableProxyTarget(context: Context): Boolean {
+        val uuid = ServiceStore(context).activeProfile ?: return false
+        val config = context.importedDir.resolve(uuid.toString())
+            .resolve("config.yaml")
+        val text = runCatching { config.readText() }.getOrNull()
+            ?: return false
+
+        val matchTarget = Regex(
+            """(?m)^\s*-\s*['"]?MATCH\s*,\s*([^,'"\s]+)""",
+        ).find(text)?.groupValues?.get(1) ?: return false
+
+        if (matchTarget in setOf("DIRECT", "GLOBAL", "REJECT") ||
+            '#' in matchTarget
+        ) {
+            return false
+        }
+
+        val definedNames = Regex(
+            """(?m)^\s*-?\s*name:\s*['"]?([^'"\n]+?)['"]?\s*$""",
+        ).findAll(text).map { it.groupValues[1].trim() }.toSet()
+
+        return matchTarget in definedNames
     }
 
     private suspend fun readCustomDnsActive(context: Context): Boolean =

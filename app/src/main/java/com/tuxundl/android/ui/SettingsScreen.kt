@@ -165,6 +165,9 @@ class SettingsUiState {
     /** Override DNS was hand-edited; anti-leak turned itself off. */
     var dnsAntiLeakManual by mutableStateOf(false)
 
+    /** No usable proxy exit to pin DNS to; DNS may go direct (#8). */
+    var dnsAntiLeakNoProxyTarget by mutableStateOf(false)
+
     /** True while a DNS anti-leak toggle is being written. */
     var dnsAntiLeakBusy by mutableStateOf(false)
 
@@ -414,6 +417,7 @@ fun SettingsScreen(
                 customDnsActive = state.dnsAntiLeakCustomDns,
                 notEffective = state.dnsAntiLeakNotEffective,
                 manuallyModified = state.dnsAntiLeakManual,
+                noProxyTarget = state.dnsAntiLeakNoProxyTarget,
                 enabled = state.privacyOverrideLoaded &&
                     !state.dnsAntiLeakBusy,
                 onCheckedChange = { enable ->
@@ -1006,6 +1010,7 @@ internal fun SettingsUiState.applyDnsAntiLeak(state: DnsAntiLeakState) {
     dnsAntiLeakCustomDns = state.customDnsActive
     dnsAntiLeakNotEffective = state.notEffective
     dnsAntiLeakManual = state.manuallyModified
+    dnsAntiLeakNoProxyTarget = state.noProxyTarget
 }
 
 /** Copies one [DnsAntiLeakState] snapshot into More Privacy. */
@@ -1014,6 +1019,7 @@ internal fun MorePrivacyUiState.applyDnsAntiLeak(state: DnsAntiLeakState) {
     dnsAntiLeakCustomDns = state.customDnsActive
     dnsAntiLeakNotEffective = state.notEffective
     dnsAntiLeakManual = state.manuallyModified
+    dnsAntiLeakNoProxyTarget = state.noProxyTarget
 }
 
 /**
@@ -1087,6 +1093,7 @@ internal fun DnsAntiLeakSwitchRow(
     customDnsActive: Boolean,
     notEffective: Boolean,
     manuallyModified: Boolean,
+    noProxyTarget: Boolean,
     enabled: Boolean,
     onCheckedChange: (Boolean) -> Unit,
 ) {
@@ -1103,7 +1110,7 @@ internal fun DnsAntiLeakSwitchRow(
         )
         AnimatedVisibility(
             visible = customDnsActive || notEffective ||
-                manuallyModified,
+                manuallyModified || noProxyTarget,
             enter = expandVertically() + fadeIn(),
             exit = shrinkVertically() + fadeOut(),
         ) {
@@ -1125,6 +1132,15 @@ internal fun DnsAntiLeakSwitchRow(
                     Text(
                         text = stringResource(
                             R.string.privacy_dns_anti_leak_not_effective,
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                if (noProxyTarget) {
+                    Text(
+                        text = stringResource(
+                            R.string.privacy_dns_antileak_no_proxy_target,
                         ),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error,

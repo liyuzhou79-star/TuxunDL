@@ -338,6 +338,7 @@
     <string name="privacy_dns_anti_leak_summary">Truy vấn DNS bắt buộc đi qua proxy và được mã hóa, để nhà mạng không thấy tên miền bạn truy cập. Có hiệu lực ở lần kết nối tiếp theo.</string>
     <string name="privacy_dns_anti_leak_custom_dns">Danh sách máy chủ do DNS tùy chỉnh quản lý</string>
     <string name="privacy_dns_anti_leak_not_effective">Chưa có hiệu lực với hồ sơ hiện tại</string>
+    <string name="privacy_dns_antileak_no_proxy_target">Hồ sơ hiện tại không có lối ra proxy khả dụng, DNS vẫn có thể đi trực tiếp</string>
     <string name="privacy_dns_anti_leak_manual">Đã bị thay đổi thủ công trong cài đặt ghi đè; chống rò rỉ đã tắt</string>
     <string name="privacy_dns_anti_leak_restored">Đã khôi phục cài đặt DNS gốc; có hiệu lực ở lần kết nối tiếp theo</string>
     <string name="privacy_fetch_via_proxy">Cập nhật hồ sơ qua proxy</string>

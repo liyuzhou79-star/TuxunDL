@@ -338,6 +338,7 @@
     <string name="privacy_dns_anti_leak_summary">Forces DNS queries through the proxy with encryption, so your carrier cannot see the domains you visit. Applies on next connect.</string>
     <string name="privacy_dns_anti_leak_custom_dns">Server list is managed by custom DNS</string>
     <string name="privacy_dns_anti_leak_not_effective">Not effective for the current profile</string>
+    <string name="privacy_dns_antileak_no_proxy_target">The current profile has no usable proxy exit, DNS may still go direct</string>
     <string name="privacy_dns_anti_leak_manual">Changed manually in override settings; leak protection is off</string>
     <string name="privacy_dns_anti_leak_restored">Original DNS settings restored; applies on next connect</string>
     <string name="privacy_fetch_via_proxy">Update profiles via proxy</string>

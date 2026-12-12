@@ -113,6 +113,9 @@ class MorePrivacyUiState {
     /** Override DNS was hand-edited; anti-leak turned itself off. */
     var dnsAntiLeakManual by mutableStateOf(false)
 
+    /** No usable proxy exit to pin DNS to; DNS may go direct (#8). */
+    var dnsAntiLeakNoProxyTarget by mutableStateOf(false)
+
     /** True while a DNS anti-leak toggle is being written. */
     var dnsAntiLeakBusy by mutableStateOf(false)
 
@@ -272,6 +275,7 @@ fun MorePrivacyScreen(
                 customDnsActive = state.dnsAntiLeakCustomDns,
                 notEffective = state.dnsAntiLeakNotEffective,
                 manuallyModified = state.dnsAntiLeakManual,
+                noProxyTarget = state.dnsAntiLeakNoProxyTarget,
                 enabled = state.overrideLoaded &&
                     !state.dnsAntiLeakBusy,
                 onCheckedChange = { enable ->
