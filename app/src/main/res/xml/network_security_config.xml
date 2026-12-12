@@ -1,10 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<network-security-config xmlns:tools="http://schemas.android.com/tools"
-    tools:ignore="AcceptsUserCertificates">
+<!-- #128: system CAs only. User-installed CAs used to be trusted
+     for every domain, so a capture CA on the device could read the
+     update check and WebView traffic. Subscription fetching runs
+     in the Go core and never consulted this file, so removing the
+     user trust anchor does not affect it. -->
+<network-security-config>
     <base-config>
         <trust-anchors>
             <certificates src="system" />
-            <certificates src="user" />
         </trust-anchors>
     </base-config>
 </network-security-config>

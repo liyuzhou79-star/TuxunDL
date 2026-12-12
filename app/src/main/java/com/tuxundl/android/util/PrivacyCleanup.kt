@@ -234,10 +234,22 @@ object PrivacyCleanup {
      * Log retention sweep (1.7.24): delete log files older than
      * `privacy_log_retention_days` (0 = off, default 30), and crash
      * records of the same age except the newest one, which is always
-     * kept. Called once per app start from MainApplication (UI
-     * process), throttled to at most one real check per day; the
-     * last-check stamp lives in its own private preferences file
-     * ([RETENTION_PREFS]) because it is bookkeeping, not a setting.
+     * kept (the settings wording says so, #126). Called once per app
+     * start from MainApplication (UI process), throttled to at most
+     * one real check per day; the last-check stamp lives in its own
+     * private preferences file ([RETENTION_PREFS]) because it is
+     * bookkeeping, not a setting.
+     *
+     * #126: file mtime alone never aged out the current log file —
+     * the writer keeps appending to it, so its mtime is always
+     * fresh while lines far past the retention sit inside. Files
+     * that survive the mtime delete therefore get their expired
+     * lines truncated by the timestamp each line carries
+     * ([truncateExpiredLogLines]); the writer also rotates daily
+     * now, so this mainly drains files written before that. The
+     * last-check stamp is written only after a fully successful
+     * sweep — it used to go first, so one failed delete bought a
+     * whole extra day.
      *
      * Synchronous file IO — call it off the main thread.
      */
@@ -250,15 +262,26 @@ object PrivacyCleanup {
         val now = System.currentTimeMillis()
         val lastCheck = prefs.getLong(KEY_LAST_RETENTION_CHECK, 0L)
         if (now - lastCheck in 0 until RETENTION_CHECK_INTERVAL_MS) return
-        prefs.edit().putLong(KEY_LAST_RETENTION_CHECK, now).apply()
 
         val cutoff = now - days.toLong() * DAY_MS
+        var failed = false
 
         runCatching {
             context.logsDir.listFiles()?.forEach { file ->
-                if (file.lastModified() < cutoff) file.deleteRecursively()
+                if (!file.isFile) {
+                    if (file.lastModified() < cutoff &&
+                        !file.deleteRecursively()
+                    ) {
+                        failed = true
+                    }
+                } else if (file.lastModified() < cutoff) {
+                    if (!file.delete()) failed = true
+                } else if (!truncateExpiredLogLines(file, cutoff)) {
+                    failed = true
+                }
             }
         }.onFailure { error ->
+            failed = true
             Log.w("PrivacyCleanup log retention failed: $error", error)
         }
 
@@ -270,11 +293,100 @@ object PrivacyCleanup {
                 ?: emptyList()
             // Always keep the newest record, however old it is.
             records.drop(1).forEach { file ->
-                if (file.lastModified() < cutoff) file.delete()
+                if (file.lastModified() < cutoff && !file.delete()) {
+                    failed = true
+                }
             }
         }.onFailure { error ->
+            failed = true
             Log.w("PrivacyCleanup crash retention failed: $error", error)
         }
+
+        // #126: stamp only after the sweep actually succeeded, so
+        // a failed delete/truncate retries on the next start
+        // instead of waiting out the daily throttle.
+        if (!failed) {
+            prefs.edit().putLong(KEY_LAST_RETENTION_CHECK, now).apply()
+        }
+    }
+
+    /**
+     * Drop the lines of [file] whose own timestamp is older than
+     * [cutoff] (#126). Log lines are "millis:LEVEL:message"; a
+     * line without a parseable leading timestamp is a continuation
+     * of the previous one (multi-line messages) and shares its
+     * fate. Returns false when the file could not be rewritten.
+     *
+     * The rewrite truncates the same file in place rather than
+     * renaming a replacement over it: the log writer in the
+     * background process holds this file open in append mode, and
+     * appends land at the current end of the same inode, so new
+     * lines keep flowing into the truncated file. A rename would
+     * strand the writer on the unlinked old file.
+     */
+    private fun truncateExpiredLogLines(
+        file: File,
+        cutoff: Long,
+    ): Boolean {
+        // Stream raw lines (bytes, newline included) so a huge
+        // log file never lands in memory whole. Declared before
+        // use: Kotlin local functions cannot be forward-referenced
+        // from the lambdas below.
+        fun forEachRawLine(action: (ByteArray) -> Unit) {
+            file.inputStream().buffered().use { input ->
+                val line = java.io.ByteArrayOutputStream()
+                while (true) {
+                    val byte = input.read()
+                    if (byte < 0) break
+                    line.write(byte)
+                    if (byte == '\n'.code) {
+                        action(line.toByteArray())
+                        line.reset()
+                    }
+                }
+                if (line.size() > 0) action(line.toByteArray())
+            }
+        }
+
+        fun stampOf(line: ByteArray): Long? {
+            val colon = line.indexOf(':'.code.toByte())
+            if (colon <= 0) return null
+            return String(line, 0, colon, Charsets.US_ASCII)
+                .toLongOrNull()
+        }
+
+        // First pass: is anything expired at all? Most days the
+        // answer is no and the file is left completely alone.
+        var keepCurrent = true
+        var droppedAny = false
+        val scanned = runCatching {
+            forEachRawLine { line ->
+                stampOf(line)?.let { keepCurrent = it >= cutoff }
+                if (!keepCurrent) droppedAny = true
+            }
+        }.isSuccess
+        if (!scanned) return false
+        if (!droppedAny) return true
+
+        // Second pass: rewrite in place. Kept lines are written
+        // back over the same file at an offset that never passes
+        // the read offset, then the tail is truncated away.
+        return runCatching {
+            java.io.RandomAccessFile(file, "rw").use { raf ->
+                var writePos = 0L
+                var keep = true
+                forEachRawLine { line ->
+                    stampOf(line)?.let { keep = it >= cutoff }
+                    if (keep) {
+                        raf.seek(writePos)
+                        raf.write(line)
+                        writePos += line.size
+                    }
+                }
+                raf.setLength(writePos)
+            }
+            true
+        }.getOrDefault(false)
     }
 
     private const val SAVED_CONNECTIONS_FILE = "saved-connections.json"

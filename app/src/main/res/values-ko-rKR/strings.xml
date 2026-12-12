@@ -116,6 +116,7 @@
     <string name="backup_exported">백업을 저장했습니다.</string>
     <string name="backup_export_failed">백업에 실패했습니다. 다시 시도하세요.</string>
     <string name="backup_invalid">이 파일은 TuxunDL 백업이 아닙니다.</string>
+    <string name="backup_envelope_weak">이 백업은 암호화 설정이 너무 약해 가져오지 않았습니다. 현재 버전으로 다시 내보낸 뒤 새 파일을 가져오세요.</string>
     <string name="backup_result_profiles">구성: %1$d개 복원됨, %2$d개 건너뜀, %3$d개 실패.</string>
     <string name="backup_result_rules">사용자 지정 규칙 파일: %1$d개 복원됨.</string>
     <string name="backup_result_dns_yes">사용자 지정 DNS: 복원됨.</string>
@@ -379,16 +380,16 @@
     <string name="privacy_clear_done">선택한 기록을 지웠습니다</string>
     <string name="privacy_log_retention">로그 자동 정리</string>
     <string name="privacy_log_retention_off">끄기</string>
-    <string name="privacy_log_retention_days">%1$d일 보관</string>
+    <string name="privacy_log_retention_days">%1$d일 보관 (최신 충돌 기록은 항상 보관)</string>
     <string name="privacy_clipboard_clear">클립보드 자동 지우기</string>
-    <string name="privacy_clipboard_clear_summary">이 앱에서 복사한 내용은 클립보드에 그 내용이 그대로 있을 때만 60초 후 지워집니다. 앱이 백그라운드에서 클립보드를 읽을 수 없거나 60초 안에 프로세스가 종료되면 지워지지 않습니다. 나중에 복사한 내용을 실수로 지우지 않기 위해서입니다.</string>
+    <string name="privacy_clipboard_clear_summary">이 앱의 복사 버튼으로 복사한 내용은 클립보드에 그 내용이 그대로 있을 때만 60초 후 지워집니다. 앱이 백그라운드에서 클립보드를 읽을 수 없거나 60초 안에 프로세스가 종료되면 지워지지 않습니다. 나중에 복사한 내용을 실수로 지우지 않기 위해서입니다. 텍스트 입력란을 길게 눌러 복사한 내용은 해당되지 않습니다.</string>
     <string name="privacy_clipboard_copied">복사했습니다. 60초 후 자동으로 지워집니다</string>
     <string name="privacy_no_traffic_history">트래픽 기록 남기지 않기</string>
     <string name="privacy_no_traffic_history_summary">트래픽 통계를 저장하지 않으며, 그래프에는 현재 세션만 표시됩니다.</string>
     <string name="privacy_no_traffic_history_confirm">켜면 지금까지 기록된 트래픽 기록이 삭제됩니다. 계속할까요?</string>
     <string name="privacy_no_traffic_history_empty">트래픽 기록이 꺼져 있습니다</string>
     <string name="privacy_no_traffic_history_go_close">개인정보 더 보기에서 끄기</string>
-    <string name="privacy_backup_password_too_short">비밀번호는 6자 이상이어야 합니다</string>
+    <string name="privacy_backup_password_too_short">비밀번호는 8자 이상이어야 합니다</string>
     <string name="privacy_backup_password_mismatch">두 비밀번호가 일치하지 않습니다</string>
     <string name="privacy_backup_password_show">표시</string>
     <string name="privacy_backup_password_hide">숨기기</string>
@@ -439,6 +440,8 @@
     <string name="app_lock_biometric_prompt_title">TuxunDL 잠금 해제</string>
     <string name="app_lock_biometric_prompt_subtitle">본인인지 확인하세요</string>
     <string name="app_lock_biometric_negative">다른 방법 사용</string>
+    <string name="app_lock_biometric_first_bind">지문 잠금 해제를 사용하려면 비밀을 한 번 입력하세요</string>
+    <string name="app_lock_biometric_rebind">지문이 변경되었습니다. 비밀을 한 번 입력해 지문 잠금 해제를 다시 사용하세요</string>
     <string name="app_lock_use_biometric">지문 사용</string>
     <string name="update_check_failed_rate_limited">업데이트 확인에 실패했습니다. 너무 자주 확인하여 GitHub 속도 제한이 적용되고 있습니다. 잠시 후 다시 시도하세요.</string>
     <string name="update_check_failed_server_code">업데이트 확인에 실패했습니다. 서버에서 오류가 반환되었습니다(코드 %1$d). 나중에 다시 시도하세요.</string>

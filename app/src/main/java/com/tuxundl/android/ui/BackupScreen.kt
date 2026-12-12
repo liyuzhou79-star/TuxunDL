@@ -505,7 +505,7 @@ private fun BackupPasswordField(
 
 /**
  * Set the export password (1.7.24): password + confirmation, at
- * least 6 characters and matching, or the export button stays
+ * least 8 characters and matching, or the export button stays
  * disabled. The warning says plainly that a forgotten password
  * cannot be recovered.
  */
@@ -516,7 +516,9 @@ private fun ExportPasswordDialog(
 ) {
     var password by remember { mutableStateOf("") }
     var confirm by remember { mutableStateOf("") }
-    val tooShort = password.length < 6
+    // #127: 8, not 6 — a 6-digit password is offline-guessable
+    // even at 210,000 PBKDF2 iterations.
+    val tooShort = password.length < 8
     val mismatch = confirm.isNotEmpty() && confirm != password
     val valid = !tooShort && confirm == password
 

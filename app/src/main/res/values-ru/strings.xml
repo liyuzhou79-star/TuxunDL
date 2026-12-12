@@ -116,6 +116,7 @@
     <string name="backup_exported">Резервная копия сохранена.</string>
     <string name="backup_export_failed">Не удалось создать резервную копию. Попробуйте снова.</string>
     <string name="backup_invalid">Это не резервная копия TuxunDL.</string>
+    <string name="backup_envelope_weak">Эта копия зашифрована со слишком слабыми параметрами, поэтому она не была импортирована. Экспортируйте её заново в текущей версии и импортируйте новый файл.</string>
     <string name="backup_result_profiles">Профили: восстановлено %1$d, пропущено %2$d, не удалось %3$d.</string>
     <string name="backup_result_rules">Файлы пользовательских правил: восстановлено %1$d.</string>
     <string name="backup_result_dns_yes">Пользовательский DNS: восстановлен.</string>
@@ -379,16 +380,16 @@
     <string name="privacy_clear_done">Выбранные записи очищены</string>
     <string name="privacy_log_retention">Автоматическая очистка журналов</string>
     <string name="privacy_log_retention_off">Выкл.</string>
-    <string name="privacy_log_retention_days">Хранить %1$d дн.</string>
+    <string name="privacy_log_retention_days">Хранить %1$d дн. (последняя запись о сбое сохраняется всегда)</string>
     <string name="privacy_clipboard_clear">Автоматически очищать буфер обмена</string>
-    <string name="privacy_clipboard_clear_summary">Содержимое, скопированное в этом приложении, очищается через 60 секунд, только если в буфере обмена всё ещё оно. Если приложение в фоне и не может прочитать буфер обмена или его процесс завершится в течение этих 60 секунд, ничего не очищается — чтобы случайно не удалить то, что вы скопировали позже.</string>
+    <string name="privacy_clipboard_clear_summary">Содержимое, скопированное кнопкой копирования в этом приложении, очищается через 60 секунд, только если в буфере обмена всё ещё оно. Если приложение в фоне и не может прочитать буфер обмена или его процесс завершится в течение этих 60 секунд, ничего не очищается — чтобы случайно не удалить то, что вы скопировали позже. Текст, скопированный долгим нажатием на текстовое поле, сюда не входит.</string>
     <string name="privacy_clipboard_copied">Скопировано — будет удалено через 60 секунд</string>
     <string name="privacy_no_traffic_history">Не записывать историю трафика</string>
     <string name="privacy_no_traffic_history_summary">Статистика трафика не сохраняется; график показывает только текущий сеанс.</string>
     <string name="privacy_no_traffic_history_confirm">Включение удалит уже записанную историю трафика. Продолжить?</string>
     <string name="privacy_no_traffic_history_empty">Запись истории трафика отключена</string>
     <string name="privacy_no_traffic_history_go_close">Отключить в разделе «Ещё о конфиденциальности»</string>
-    <string name="privacy_backup_password_too_short">Пароль должен быть не короче 6 символов</string>
+    <string name="privacy_backup_password_too_short">Пароль должен быть не короче 8 символов</string>
     <string name="privacy_backup_password_mismatch">Пароли не совпадают</string>
     <string name="privacy_backup_password_show">Показать</string>
     <string name="privacy_backup_password_hide">Скрыть</string>
@@ -439,6 +440,8 @@
     <string name="app_lock_biometric_prompt_title">Разблокировать TuxunDL</string>
     <string name="app_lock_biometric_prompt_subtitle">Подтвердите, что это вы</string>
     <string name="app_lock_biometric_negative">Другим способом</string>
+    <string name="app_lock_biometric_first_bind">Введите секрет один раз, чтобы включить разблокировку отпечатком</string>
+    <string name="app_lock_biometric_rebind">Отпечатки изменились: введите секрет один раз, чтобы снова включить разблокировку отпечатком</string>
     <string name="app_lock_use_biometric">Использовать отпечаток</string>
     <string name="update_check_failed_rate_limited">Не удалось проверить обновления: слишком частые проверки, GitHub ограничивает запросы. Попробуйте позже.</string>
     <string name="update_check_failed_server_code">Не удалось проверить обновления: сервер вернул ошибку (код %1$d). Попробуйте позже.</string>

@@ -116,6 +116,7 @@
     <string name="backup_exported">Đã lưu bản sao lưu.</string>
     <string name="backup_export_failed">Sao lưu thất bại. Vui lòng thử lại.</string>
     <string name="backup_invalid">Đây không phải là bản sao lưu TuxunDL.</string>
+    <string name="backup_envelope_weak">Bản sao lưu này được mã hóa với cài đặt quá yếu nên không được nhập. Hãy xuất lại bằng phiên bản hiện tại rồi nhập tệp mới.</string>
     <string name="backup_result_profiles">Hồ sơ: đã khôi phục %1$d, đã bỏ qua %2$d, thất bại %3$d.</string>
     <string name="backup_result_rules">Tệp quy tắc tùy chỉnh: đã khôi phục %1$d.</string>
     <string name="backup_result_dns_yes">DNS tùy chỉnh: đã khôi phục.</string>
@@ -379,16 +380,16 @@
     <string name="privacy_clear_done">Đã xóa các bản ghi đã chọn</string>
     <string name="privacy_log_retention">Tự động dọn nhật ký</string>
     <string name="privacy_log_retention_off">Tắt</string>
-    <string name="privacy_log_retention_days">Giữ %1$d ngày</string>
+    <string name="privacy_log_retention_days">Giữ %1$d ngày (bản ghi sự cố mới nhất luôn được giữ)</string>
     <string name="privacy_clipboard_clear">Tự động xóa bộ nhớ tạm</string>
-    <string name="privacy_clipboard_clear_summary">Nội dung sao chép trong ứng dụng này sẽ bị xóa sau 60 giây, miễn là bộ nhớ tạm vẫn chứa đúng nội dung đó. Nếu ứng dụng ở nền và không đọc được bộ nhớ tạm, hoặc tiến trình của nó kết thúc trong 60 giây đó, sẽ không có gì bị xóa — để không xóa nhầm nội dung bạn sao chép sau đó.</string>
+    <string name="privacy_clipboard_clear_summary">Nội dung sao chép bằng nút sao chép trong ứng dụng này sẽ bị xóa sau 60 giây, miễn là bộ nhớ tạm vẫn chứa đúng nội dung đó. Nếu ứng dụng ở nền và không đọc được bộ nhớ tạm, hoặc tiến trình của nó kết thúc trong 60 giây đó, sẽ không có gì bị xóa — để không xóa nhầm nội dung bạn sao chép sau đó. Nội dung sao chép bằng cách nhấn giữ ô văn bản không thuộc phạm vi này.</string>
     <string name="privacy_clipboard_copied">Đã sao chép — sẽ tự xóa sau 60 giây</string>
     <string name="privacy_no_traffic_history">Không ghi lịch sử lưu lượng</string>
     <string name="privacy_no_traffic_history_summary">Thống kê lưu lượng không được lưu; biểu đồ chỉ hiển thị phiên hiện tại.</string>
     <string name="privacy_no_traffic_history_confirm">Bật tính năng này sẽ xóa lịch sử lưu lượng đã ghi. Tiếp tục?</string>
     <string name="privacy_no_traffic_history_empty">Đang tắt ghi lịch sử lưu lượng</string>
     <string name="privacy_no_traffic_history_go_close">Tắt trong mục Quyền riêng tư khác</string>
-    <string name="privacy_backup_password_too_short">Mật khẩu phải có ít nhất 6 ký tự</string>
+    <string name="privacy_backup_password_too_short">Mật khẩu phải có ít nhất 8 ký tự</string>
     <string name="privacy_backup_password_mismatch">Hai mật khẩu không khớp</string>
     <string name="privacy_backup_password_show">Hiện</string>
     <string name="privacy_backup_password_hide">Ẩn</string>
@@ -439,6 +440,8 @@
     <string name="app_lock_biometric_prompt_title">Mở khóa TuxunDL</string>
     <string name="app_lock_biometric_prompt_subtitle">Xác minh đó là bạn</string>
     <string name="app_lock_biometric_negative">Dùng cách khác</string>
+    <string name="app_lock_biometric_first_bind">Nhập bí mật một lần để bật mở khóa bằng vân tay</string>
+    <string name="app_lock_biometric_rebind">Vân tay của bạn đã thay đổi, hãy nhập bí mật một lần để bật lại mở khóa bằng vân tay</string>
     <string name="app_lock_use_biometric">Dùng vân tay</string>
     <string name="update_check_failed_rate_limited">Kiểm tra cập nhật thất bại: kiểm tra quá thường xuyên nên GitHub đang giới hạn. Hãy thử lại sau một lúc.</string>
     <string name="update_check_failed_server_code">Kiểm tra cập nhật thất bại: máy chủ trả về lỗi (mã %1$d). Vui lòng thử lại sau.</string>

@@ -116,6 +116,7 @@
     <string name="backup_exported">Backup saved.</string>
     <string name="backup_export_failed">Backup failed. Please try again.</string>
     <string name="backup_invalid">This file is not a TuxunDL backup.</string>
+    <string name="backup_envelope_weak">This backup was encrypted with settings that are too weak, so it was not imported. Export it again with the current version, then import the new file.</string>
     <string name="backup_result_profiles">Profiles: %1$d restored, %2$d skipped, %3$d failed.</string>
     <string name="backup_result_rules">Custom rule files: %1$d restored.</string>
     <string name="backup_result_dns_yes">Custom DNS: restored.</string>
@@ -379,16 +380,16 @@
     <string name="privacy_clear_done">Selected records cleared</string>
     <string name="privacy_log_retention">Automatic log cleanup</string>
     <string name="privacy_log_retention_off">Off</string>
-    <string name="privacy_log_retention_days">Keep %1$d days</string>
+    <string name="privacy_log_retention_days">Keep %1$d days (the newest crash record is always kept)</string>
     <string name="privacy_clipboard_clear">Clear clipboard automatically</string>
-    <string name="privacy_clipboard_clear_summary">Content copied in this app is cleared after 60 seconds, as long as the clipboard still holds that same content. If the app is in the background and cannot read the clipboard, or its process ends within those 60 seconds, nothing is cleared — so content you copied afterwards is never deleted by mistake.</string>
+    <string name="privacy_clipboard_clear_summary">Content copied with a copy button in this app is cleared after 60 seconds, as long as the clipboard still holds that same content. If the app is in the background and cannot read the clipboard, or its process ends within those 60 seconds, nothing is cleared — so content you copied afterwards is never deleted by mistake. Text copied by long-pressing a text field is not covered.</string>
     <string name="privacy_clipboard_copied">Copied — clears automatically in 60 seconds</string>
     <string name="privacy_no_traffic_history">Don\'t record traffic history</string>
     <string name="privacy_no_traffic_history_summary">Traffic statistics are not saved; the traffic chart only shows the current session.</string>
     <string name="privacy_no_traffic_history_confirm">Turning this on deletes the traffic history recorded so far. Continue?</string>
     <string name="privacy_no_traffic_history_empty">Traffic history recording is off</string>
     <string name="privacy_no_traffic_history_go_close">Turn it off in More privacy</string>
-    <string name="privacy_backup_password_too_short">Password must be at least 6 characters</string>
+    <string name="privacy_backup_password_too_short">Password must be at least 8 characters</string>
     <string name="privacy_backup_password_mismatch">The two passwords do not match</string>
     <string name="privacy_backup_password_show">Show</string>
     <string name="privacy_backup_password_hide">Hide</string>
@@ -439,6 +440,8 @@
     <string name="app_lock_biometric_prompt_title">Unlock TuxunDL</string>
     <string name="app_lock_biometric_prompt_subtitle">Verify it is you</string>
     <string name="app_lock_biometric_negative">Use other way</string>
+    <string name="app_lock_biometric_first_bind">Enter your secret once to enable fingerprint unlock</string>
+    <string name="app_lock_biometric_rebind">Your fingerprints changed, so enter your secret once to re-enable fingerprint unlock</string>
     <string name="app_lock_use_biometric">Use fingerprint</string>
     <string name="update_check_failed_rate_limited">Update check failed: checked too often and GitHub is rate limiting. Try again in a while.</string>
     <string name="update_check_failed_server_code">Update check failed: the server returned an error (code %1$d). Please try again later.</string>
