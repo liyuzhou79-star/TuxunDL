@@ -2,8 +2,11 @@ package com.tuxundl.android.ui
 
 import android.content.Intent
 import android.net.Uri
-import androidx.annotation.DrawableRes
-import androidx.compose.foundation.clickable
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -19,7 +22,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
@@ -37,7 +39,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.KeyboardType
@@ -120,20 +121,11 @@ class SettingsUiState {
     /** Custom dialer recovery code; empty = default (1.7.20). */
     var hideIconRecoveryCode by mutableStateOf("")
 
-    /** Hide the app from the recents list (mirrors UiStore, 1.5.0). */
-    var hideFromRecents by mutableStateOf(false)
-
     /** True once the persistent override has been read (1.5.0). */
     var privacyOverrideLoaded by mutableStateOf(false)
 
-    /** Persistent-override allow-lan as shown in the privacy section. */
-    var allowLan by mutableStateOf(false)
-
     /** Persistent-override ipv6 as shown in the privacy section. */
     var ipv6Enabled by mutableStateOf(true)
-
-    /** Persistent-override sniffer switch (privacy section). */
-    var snifferEnabled by mutableStateOf(false)
 
     /** Whether the app lock is configured (privacy section, 1.5.0). */
     var appLockEnabled by mutableStateOf(false)
@@ -177,10 +169,7 @@ fun SettingsScreen(
     onLanguageChange: (String) -> Unit,
     onHideAppIconChange: (Boolean) -> Unit,
     onHideIconRecoveryCodeChange: (String) -> Unit,
-    onHideFromRecentsChange: (Boolean) -> Unit,
-    onAllowLanChange: (Boolean) -> Unit,
     onIpv6Change: (Boolean) -> Unit,
-    onSnifferChange: (Boolean) -> Unit,
     onAppLockChanged: () -> Unit,
     onAppLockBiometricChange: (Boolean) -> Unit,
     onBack: () -> Unit,
@@ -306,37 +295,6 @@ fun SettingsScreen(
                 },
                 onClick = { showRecoveryCodeEditor = true },
             )
-            SettingsSwitchCard(
-                icon = DesignR.drawable.ic_baseline_stack,
-                title = stringResource(DesignR.string.hide_from_recents_title),
-                summary = stringResource(DesignR.string.hide_from_recents_desc),
-                checked = state.hideFromRecents,
-                onCheckedChange = onHideFromRecentsChange,
-            )
-            SettingsSwitchCard(
-                icon = DesignR.drawable.ic_baseline_dns,
-                title = stringResource(DesignR.string.allow_lan),
-                summary = stringResource(R.string.privacy_allow_lan_summary),
-                checked = state.allowLan,
-                onCheckedChange = onAllowLanChange,
-                enabled = state.privacyOverrideLoaded,
-            )
-            SettingsSwitchCard(
-                icon = DesignR.drawable.ic_baseline_vpn_lock,
-                title = stringResource(DesignR.string.ipv6),
-                summary = stringResource(R.string.privacy_ipv6_summary),
-                checked = state.ipv6Enabled,
-                onCheckedChange = onIpv6Change,
-                enabled = state.privacyOverrideLoaded,
-            )
-            SettingsSwitchCard(
-                icon = DesignR.drawable.ic_baseline_search,
-                title = stringResource(R.string.privacy_sniffer),
-                summary = stringResource(R.string.privacy_sniffer_summary),
-                checked = state.snifferEnabled,
-                onCheckedChange = onSnifferChange,
-                enabled = state.privacyOverrideLoaded,
-            )
             SettingsEntryCard(
                 icon = DesignR.drawable.ic_baseline_key,
                 title = stringResource(R.string.app_lock),
@@ -362,7 +320,13 @@ fun SettingsScreen(
             // Biometric unlock (1.6.1): only offered when the lock
             // is on AND this device has a strong biometric enrolled;
             // on any other device the row simply does not exist.
-            if (state.appLockEnabled && state.biometricAvailable) {
+            // 1.7.21: expands/collapses instead of jumping the list.
+            AnimatedVisibility(
+                visible = state.appLockEnabled &&
+                    state.biometricAvailable,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut(),
+            ) {
                 SettingsSwitchCard(
                     icon = DesignR.drawable.ic_baseline_fingerprint,
                     title = stringResource(R.string.app_lock_biometric),
@@ -373,6 +337,25 @@ fun SettingsScreen(
                     onCheckedChange = onAppLockBiometricChange,
                 )
             }
+            // IPv6 stays in the main privacy section (user's call,
+            // 2026-12-12); the lower-weight rows moved to More
+            // Privacy in 1.7.21.
+            SettingsSwitchCard(
+                icon = DesignR.drawable.ic_baseline_vpn_lock,
+                title = stringResource(DesignR.string.ipv6),
+                summary = stringResource(R.string.privacy_ipv6_summary),
+                checked = state.ipv6Enabled,
+                onCheckedChange = onIpv6Change,
+                enabled = state.privacyOverrideLoaded,
+            )
+            SettingsEntryCard(
+                icon = DesignR.drawable.ic_baseline_shield,
+                title = stringResource(R.string.privacy_more),
+                summary = stringResource(R.string.privacy_more_summary),
+                onClick = {
+                    onRequest(SettingsDesign.Request.StartMorePrivacy)
+                },
+            )
 
             SettingsSectionTitle(
                 text = stringResource(R.string.settings_group_alerts),
@@ -626,111 +609,27 @@ fun SettingsScreen(
     }
 
     if (showHideIconConfirm) {
-        AlertDialog(
-            onDismissRequest = { showHideIconConfirm = false },
-            title = { Text(text = stringResource(R.string.hide_icon_confirm_title)) },
-            text = {
-                Text(
-                    text = stringResource(
-                        R.string.hide_icon_confirm_body,
-                        state.hideIconRecoveryCode.ifEmpty {
-                            UiStore.DEFAULT_RECOVERY_CODE
-                        },
-                    ),
-                )
+        HideIconConfirmDialog(
+            recoveryCode = state.hideIconRecoveryCode,
+            onConfirm = {
+                showHideIconConfirm = false
+                onHideAppIconChange(true)
             },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showHideIconConfirm = false
-                        onHideAppIconChange(true)
-                    },
-                ) {
-                    Text(text = stringResource(R.string.hide_icon_confirm_action))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showHideIconConfirm = false }) {
-                    Text(text = stringResource(DesignR.string.cancel))
-                }
-            },
+            onDismiss = { showHideIconConfirm = false },
         )
     }
 
     if (showRecoveryCodeEditor) {
-        var codeInput by remember {
-            mutableStateOf(state.hideIconRecoveryCode)
-        }
-        var codeError by remember { mutableStateOf(false) }
-        AlertDialog(
-            onDismissRequest = { showRecoveryCodeEditor = false },
-            title = {
-                Text(text = stringResource(R.string.recovery_code_edit_title))
+        RecoveryCodeEditorDialog(
+            recoveryCode = state.hideIconRecoveryCode,
+            onSave = { code ->
+                showRecoveryCodeEditor = false
+                onHideIconRecoveryCodeChange(code)
             },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = stringResource(R.string.recovery_code_edit_hint),
-                    )
-                    OutlinedTextField(
-                        value = codeInput,
-                        onValueChange = { input ->
-                            codeInput = input.filter { it.isDigit() }.take(10)
-                            codeError = false
-                        },
-                        singleLine = true,
-                        isError = codeError,
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Number,
-                        ),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    if (codeError) {
-                        Text(
-                            text = stringResource(
-                                R.string.recovery_code_edit_error,
-                            ),
-                            color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                    if (state.hideIconRecoveryCode.isNotEmpty()) {
-                        TextButton(
-                            onClick = {
-                                showRecoveryCodeEditor = false
-                                onHideIconRecoveryCodeChange("")
-                            },
-                        ) {
-                            Text(
-                                text = stringResource(
-                                    R.string.recovery_code_reset_default,
-                                ),
-                            )
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        if (codeInput.length in 4..10) {
-                            showRecoveryCodeEditor = false
-                            onHideIconRecoveryCodeChange(codeInput)
-                        } else {
-                            codeError = true
-                        }
-                    },
-                ) {
-                    Text(text = stringResource(R.string.save))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showRecoveryCodeEditor = false }) {
-                    Text(text = stringResource(DesignR.string.cancel))
-                }
-            },
+            onDismiss = { showRecoveryCodeEditor = false },
         )
     }
+
 
     // A manual check that finds a release opens the same full-screen
     // update page as the startup check.
@@ -995,107 +894,4 @@ private fun ThresholdDialog(
             }
         },
     )
-}
-
-/** Group heading between settings sections. */
-@Composable
-private fun SettingsSectionTitle(text: String, first: Boolean = false) {
-    Text(
-        text = text,
-        style = MaterialTheme.typography.titleSmall,
-        color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.padding(
-            start = 4.dp,
-            top = if (first) 0.dp else 12.dp,
-        ),
-    )
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun SettingsEntryCard(
-    @DrawableRes icon: Int,
-    title: String,
-    summary: String? = null,
-    trailing: @Composable (() -> Unit)? = null,
-    onClick: () -> Unit,
-) {
-    TuxunCard(
-        onClick = onClick,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            Icon(
-                painter = painterResource(icon),
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-            )
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium,
-                )
-                if (summary != null) {
-                    Text(
-                        text = summary,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-            if (trailing != null) {
-                trailing()
-            }
-        }
-    }
-}
-
-/** A settings card with a title, a small note and the app-wide switch. */
-@Composable
-private fun SettingsSwitchCard(
-    @DrawableRes icon: Int,
-    title: String,
-    summary: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-    enabled: Boolean = true,
-) {
-    TuxunCard(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            Icon(
-                painter = painterResource(icon),
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-            )
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium,
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = summary,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            TuxunSwitch(
-                checked = checked,
-                onCheckedChange = onCheckedChange,
-                enabled = enabled,
-            )
-        }
-    }
 }

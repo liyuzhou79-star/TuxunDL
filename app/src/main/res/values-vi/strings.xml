@@ -324,6 +324,16 @@
     <string name="privacy_ipv6_summary">Tắt sẽ ép dùng IPv4 và giảm rủi ro rò rỉ IPv6. Dùng chung cấu hình ghi đè — áp dụng khi kết nối lần sau.</string>
     <string name="privacy_sniffer">Nghe lén lưu lượng</string>
     <string name="privacy_sniffer_summary">Xác định tên miền thực đằng sau các kết nối để quy tắc định tuyến khớp chính xác hơn. Dùng chung cấu hình ghi đè — áp dụng khi kết nối lần sau.</string>
+    <string name="privacy_more">Quyền riêng tư khác</string>
+    <string name="privacy_more_summary">Mọi cài đặt riêng tư ở một nơi, gồm ẩn khỏi mục gần đây, cho phép LAN và đánh hơi lưu lượng.</string>
+    <string name="privacy_group_leak">Chống rò rỉ</string>
+    <string name="privacy_group_peek">Chống nhìn trộm</string>
+    <string name="privacy_anti_screenshot">Chặn chụp màn hình</string>
+    <string name="privacy_anti_screenshot_summary">Không thể chụp hoặc quay màn hình trong ứng dụng này, và hình thu nhỏ ở mục gần đây sẽ trống.</string>
+    <string name="privacy_anti_screenshot_by_lock">Luôn bật khi khóa ứng dụng đang được đặt.</string>
+    <string name="privacy_hide_notification">Ẩn chi tiết thông báo</string>
+    <string name="privacy_hide_notification_summary">Thông báo kết nối chỉ hiện đã kết nối — không tên hồ sơ hay lưu lượng, và không hiện gì trên màn hình khóa.</string>
+    <string name="privacy_relock_need_lock">Hãy đặt khóa ứng dụng trước</string>
     <string name="hide_icon_confirm_title">Ẩn biểu tượng ứng dụng?</string>
     <string name="hide_icon_confirm_body">Biểu tượng TuxunDL sẽ biến mất khỏi màn hình chính.\n\nĐể quay lại, hãy bấm *#*#%1$s#*#* trong ứng dụng Điện thoại: biểu tượng sẽ hiện lại và một thông báo sẽ xuất hiện — chạm vào thông báo để mở TuxunDL.\n\nMột số ứng dụng Điện thoại không chuyển mã cho ứng dụng. Nếu bấm số không có phản ứng, hãy vào Cài đặt → Ứng dụng → TuxunDL → Mở.</string>
     <string name="hide_icon_confirm_action">Ẩn</string>

@@ -134,6 +134,17 @@ class UiStore(context: Context) {
     val effectiveRecoveryCode: String
         get() = hideIconRecoveryCode.ifEmpty { DEFAULT_RECOVERY_CODE }
 
+    /**
+     * Block screenshots / screen recording and blank the recents
+     * thumbnail (1.7.21, More Privacy). Combined with the app lock
+     * into one FLAG_SECURE decision in AppLockManager: either one
+     * on means the flag is set.
+     */
+    var privacyAntiScreenshot: Boolean by store.boolean(
+        key = "privacy_anti_screenshot",
+        defaultValue = false,
+    )
+
     var proxyExcludeNotSelectable by store.boolean(
         key = "proxy_exclude_not_selectable",
         defaultValue = false,

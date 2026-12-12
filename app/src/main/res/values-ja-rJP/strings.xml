@@ -324,6 +324,16 @@
     <string name="privacy_ipv6_summary">オフにするとIPv4のみが使用され、IPv6リークのリスクが減ります。オーバーライド設定を共有します。次回接続時に適用されます。</string>
     <string name="privacy_sniffer">トラフィックスニッフィング</string>
     <string name="privacy_sniffer_summary">接続の背後にある実際のドメインを識別し、ルーティングルールの一致精度を高めます。オーバーライド設定を共有します。次回接続時に適用されます。</string>
+    <string name="privacy_more">その他のプライバシー</string>
+    <string name="privacy_more_summary">プライバシー設定はすべてここにあります。最近のタスクから隠す、LAN 許可、トラフィック スニッフィングを含みます。</string>
+    <string name="privacy_group_leak">漏えい防止</string>
+    <string name="privacy_group_peek">のぞき見防止</string>
+    <string name="privacy_anti_screenshot">スクリーンショット防止</string>
+    <string name="privacy_anti_screenshot_summary">このアプリ内ではスクリーンショットと画面録画ができなくなり、最近のタスクのサムネイルは空白になります。</string>
+    <string name="privacy_anti_screenshot_by_lock">アプリロック設定中は常に有効です。</string>
+    <string name="privacy_hide_notification">通知の詳細を隠す</string>
+    <string name="privacy_hide_notification_summary">接続通知には接続済みとだけ表示され、プロファイル名や通信量は表示されません。ロック画面にも何も表示されません。</string>
+    <string name="privacy_relock_need_lock">先にアプリロックを設定してください</string>
     <string name="hide_icon_confirm_title">アプリアイコンを非表示にしますか？</string>
     <string name="hide_icon_confirm_body">TuxunDL のアイコンがホーム画面から消えます。\n\n戻るときは電話アプリで *#*#%1$s#*#* と入力してください。アイコンが復活し、通知が表示されます。通知をタップすると TuxunDL が開きます。\n\n電話アプリによってはコードがアプリに渡らないことがあります。入力しても反応がない場合は、「設定 → アプリ → TuxunDL → 開く」から開いてください。</string>
     <string name="hide_icon_confirm_action">非表示</string>

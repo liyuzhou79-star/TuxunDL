@@ -5,6 +5,7 @@
     <string name="clash_service_status_channel">TuxunDL Status</string>
     <string name="notification_title_running">TuxunDL running · %1$s</string>
     <string name="notification_no_profile">No profile selected</string>
+    <string name="privacy_notification_connected">Connected</string>
     <string name="notification_traffic_now" translatable="false">"↑ %1$s  ↓ %2$s"</string>
     <string name="notification_traffic_total">Used ↑ %1$s  ↓ %2$s</string>
     <string name="profile_service_status">Profile Service Status</string>

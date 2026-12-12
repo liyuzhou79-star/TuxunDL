@@ -171,6 +171,11 @@
             android:exported="false"
             android:label="@string/custom_dns" />
         <activity
+            android:name=".MorePrivacyActivity"
+            android:configChanges="uiMode"
+            android:exported="false"
+            android:label="@string/privacy_more" />
+        <activity
             android:name=".BackupActivity"
             android:configChanges="uiMode"
             android:exported="false"

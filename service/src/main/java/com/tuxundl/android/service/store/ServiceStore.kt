@@ -65,4 +65,16 @@ class ServiceStore(context: Context) {
         key = "dynamic_notification",
         defaultValue = true
     )
+
+    /**
+     * Hide connection details in the notification (1.7.21, More
+     * Privacy): title only says connected, no profile name, rates
+     * or totals, and nothing on the lock screen. Lives here rather
+     * than UiStore because the notification modules run in the
+     * background process; this store is the cross-process one.
+     */
+    var privacyHideNotification by store.boolean(
+        key = "privacy_hide_notification",
+        defaultValue = false
+    )
 }

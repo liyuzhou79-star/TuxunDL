@@ -3,6 +3,7 @@
     <string name="clash_service_status_channel">TuxunDL 狀態</string>
     <string name="notification_title_running">TuxunDL 運行中 · %1$s</string>
     <string name="notification_no_profile">未選擇設定檔</string>
+    <string name="privacy_notification_connected">已連線</string>
     <string name="notification_traffic_total">已用 ↑ %1$s  ↓ %2$s</string>
     <string name="running">執行中</string>
     <string name="format_update_complete">更新 %s 成功</string>

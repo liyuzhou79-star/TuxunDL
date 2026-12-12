@@ -27,6 +27,16 @@ object AppLock {
     fun isConfigured(store: UiStore): Boolean =
         store.appLockEnabled && store.appLockHash.isNotEmpty()
 
+    /**
+     * The one FLAG_SECURE decision (1.7.21): the app lock and the
+     * anti-screenshot switch share the flag, so either one on sets
+     * it and only both off clears it. Every place that adds or
+     * clears the flag goes through here — two independent toggles
+     * must never fight over the same window flag.
+     */
+    fun secureFlagEnabled(store: UiStore): Boolean =
+        isConfigured(store) || store.privacyAntiScreenshot
+
     /** Store a new secret (setup and change both go through here). */
     fun setSecret(store: UiStore, type: Int, secret: String) {
         val salt = ByteArray(16)
@@ -102,7 +112,7 @@ object AppLockManager {
                 ) {
                     if (activity is AppLockActivity) {
                         lockScreenAlive = true
-                    } else if (AppLock.isConfigured(UiStore(activity))) {
+                    } else if (AppLock.secureFlagEnabled(UiStore(activity))) {
                         activity.window.addFlags(
                             WindowManager.LayoutParams.FLAG_SECURE,
                         )
@@ -160,14 +170,14 @@ object AppLockManager {
 
     /**
      * Add or clear FLAG_SECURE on every live activity after the lock
-     * is toggled in settings, so the change applies without waiting
-     * for activities to be recreated.
+     * or the anti-screenshot switch is toggled in settings, so the
+     * change applies without waiting for activities to be recreated.
      */
     fun refreshSecureFlags() {
         ApplicationObserver.createdActivities.forEach { activity ->
             if (activity is AppLockActivity) return@forEach
 
-            if (AppLock.isConfigured(UiStore(activity))) {
+            if (AppLock.secureFlagEnabled(UiStore(activity))) {
                 activity.window.addFlags(
                     WindowManager.LayoutParams.FLAG_SECURE,
                 )

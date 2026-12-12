@@ -324,6 +324,16 @@
     <string name="privacy_ipv6_summary">Off forces IPv4 and reduces IPv6 leak risk. Shares the override config — applies on next connect.</string>
     <string name="privacy_sniffer">Traffic sniffing</string>
     <string name="privacy_sniffer_summary">Identifies the real domain behind connections so routing rules match better. Shares the override config — applies on next connect.</string>
+    <string name="privacy_more">More privacy</string>
+    <string name="privacy_more_summary">All privacy settings in one place, including hide from recents, allow LAN and traffic sniffing.</string>
+    <string name="privacy_group_leak">Prevent leaks</string>
+    <string name="privacy_group_peek">Prevent peeking</string>
+    <string name="privacy_anti_screenshot">Block screenshots</string>
+    <string name="privacy_anti_screenshot_summary">Screenshots and screen recording are blocked in this app, and the recents thumbnail stays blank.</string>
+    <string name="privacy_anti_screenshot_by_lock">Always on while the app lock is set.</string>
+    <string name="privacy_hide_notification">Hide notification details</string>
+    <string name="privacy_hide_notification_summary">The connection notification only says connected — no profile name or traffic, and nothing on the lock screen.</string>
+    <string name="privacy_relock_need_lock">Set up the app lock first</string>
     <string name="hide_icon_confirm_title">Hide the app icon?</string>
     <string name="hide_icon_confirm_body">The TuxunDL icon will disappear from your home screen.\n\nTo get back in, dial *#*#%1$s#*#* in the phone app: the icon comes back and a notification appears — tap it to open TuxunDL.\n\nSome phone apps never pass the code through. If dialing does nothing, go to Settings → Apps → TuxunDL → Open.</string>
     <string name="hide_icon_confirm_action">Hide</string>

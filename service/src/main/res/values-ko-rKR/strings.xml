@@ -18,6 +18,7 @@
     <string name="profile_updating">구성 파일 업데이트 중</string>
     <string name="notification_title_running">TuxunDL 연결 중 · %1$s</string>
     <string name="notification_no_profile">선택된 구성이 없습니다</string>
+    <string name="privacy_notification_connected">연결됨</string>
     <string name="notification_traffic_total">사용량 ↑ %1$s ↓ %2$s</string>
     <string name="format_update_failure_retry">%1$s 업데이트 실패: %2$s. %3$s에 다시 시도합니다(2회 중 %4$d번째).</string>
     <string name="format_update_failure_final">%1$s 업데이트 실패: %2$s. 2번 재시도했습니다. 다음 예약 업데이트 %3$s.</string>

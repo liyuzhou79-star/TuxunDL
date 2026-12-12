@@ -324,6 +324,16 @@
     <string name="privacy_ipv6_summary">끄면 IPv4만 사용되며 IPv6 유출 위험이 줄어듭니다. 재정의 설정을 공유하며 다음 연결 시 적용됩니다.</string>
     <string name="privacy_sniffer">트래픽 스니핑</string>
     <string name="privacy_sniffer_summary">연결 뒤에 있는 실제 도메인을 식별하여 라우팅 규칙이 더 잘 일치하도록 합니다. 재정의 설정을 공유하며 다음 연결 시 적용됩니다.</string>
+    <string name="privacy_more">개인정보 더보기</string>
+    <string name="privacy_more_summary">모든 개인정보 설정이 여기에 있습니다. 최근 작업에서 숨기기, LAN 허용, 트래픽 스니핑 포함.</string>
+    <string name="privacy_group_leak">유출 방지</string>
+    <string name="privacy_group_peek">훔쳐보기 방지</string>
+    <string name="privacy_anti_screenshot">스크린샷 차단</string>
+    <string name="privacy_anti_screenshot_summary">이 앱에서는 스크린샷과 화면 녹화가 차단되고 최근 작업 썸네일이 비어 있게 됩니다.</string>
+    <string name="privacy_anti_screenshot_by_lock">앱 잠금이 설정된 동안 항상 켜져 있습니다.</string>
+    <string name="privacy_hide_notification">알림 세부 정보 숨기기</string>
+    <string name="privacy_hide_notification_summary">연결 알림에는 연결됨만 표시되고 프로필 이름과 트래픽은 표시되지 않으며 잠금 화면에도 아무것도 표시되지 않습니다.</string>
+    <string name="privacy_relock_need_lock">먼저 앱 잠금을 설정하세요</string>
     <string name="hide_icon_confirm_title">앱 아이콘을 숨길까요?</string>
     <string name="hide_icon_confirm_body">TuxunDL 아이콘이 홈 화면에서 사라집니다.\n\n다시 들어오려면 전화 앱에서 *#*#%1$s#*#* 를 입력하세요. 아이콘이 복원되고 알림이 표시되며, 알림을 누르면 TuxunDL이 열립니다.\n\n일부 전화 앱은 코드를 앱에 전달하지 않습니다. 입력해도 반응이 없으면 「설정 → 앱 → TuxunDL → 열기」로 여세요.</string>
     <string name="hide_icon_confirm_action">숨기기</string>

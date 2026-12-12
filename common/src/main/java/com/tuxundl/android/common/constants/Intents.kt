@@ -25,6 +25,8 @@ object Intents {
     val ACTION_PROFILE_LOADED = "$packageName.intent.action.PROFILE_LOADED"
     val ACTION_PROFILE_LOAD_FAILED = "$packageName.intent.action.PROFILE_LOAD_FAILED"
     val ACTION_OVERRIDE_CHANGED = "$packageName.intent.action.OVERRIDE_CHANGED"
+    val ACTION_PRIVACY_NOTIFICATION_CHANGED =
+        "$packageName.intent.action.PRIVACY_NOTIFICATION_CHANGED"
 
     const val EXTRA_STOP_REASON = "stop_reason"
     const val EXTRA_UUID = "uuid"
