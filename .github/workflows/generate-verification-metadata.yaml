@@ -36,6 +36,9 @@ name: Generate Verification Metadata
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   Generate:
     strategy:
@@ -54,10 +57,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Setup Java
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           distribution: "temurin"
           java-version: 17
@@ -80,9 +83,63 @@ jobs:
           ./gradlew -p desktop ${{ matrix.tasks }} --write-verification-metadata sha256 --no-daemon --stacktrace
 
       - name: Upload generated metadata
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: ${{ success() }}
         with:
           name: verification-metadata-${{ matrix.label }}
           path: desktop/gradle/verification-metadata.xml
+          if-no-files-found: error
+
+  # Android leg (audit #192): same idea for the Android build, whose
+  # gradle/verification-metadata.xml does not exist yet. Runs the
+  # task set CI runs (release + debug assemble and the NewApi lint
+  # gate) so every configuration those builds resolve is recorded,
+  # then uploads the generated file. Commit it by hand after
+  # reviewing the diff; once committed, Gradle verifies every
+  # Android dependency checksum on each build automatically.
+  # Debug-signed on purpose (-PallowDebugSignedRelease=true): this
+  # job must never see the release keystore.
+  GenerateAndroid:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Checkout submodules
+        run: git submodule update --init --recursive --force
+
+      - name: Setup Java
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: "temurin"
+          java-version: 21
+
+      - name: Setup Go
+        uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c
+        with:
+          go-download-base-url: 'https://github.com/MetaCubeX/go/releases/download/build'
+          go-version: '1.26'
+
+      - name: Apply Patches
+        run: |
+          cd $(go env GOROOT)
+          for p in $GITHUB_WORKSPACE/.github/patch/*.patch; do patch --verbose -p 1 < "$p"; done
+
+      - name: Update CA
+        run: |
+          sudo apt-get update && sudo apt-get install ca-certificates
+          sudo update-ca-certificates
+          cp -f /etc/ssl/certs/ca-certificates.crt core/src/foss/golang/clash/component/ca/ca-certificates.crt
+
+      - name: Generate checksums (Android)
+        run: |
+          rm -f gradle/verification-metadata.xml
+          ./gradlew --no-daemon app:assembleAlphaRelease app:assembleAlphaDebug app:lintAlphaDebug -PallowDebugSignedRelease=true --write-verification-metadata sha256 --stacktrace
+
+      - name: Upload generated metadata (Android)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: ${{ success() }}
+        with:
+          name: verification-metadata-android
+          path: gradle/verification-metadata.xml
           if-no-files-found: error

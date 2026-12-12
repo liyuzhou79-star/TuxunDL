@@ -9,7 +9,9 @@ buildscript {
     repositories {
         mavenCentral()
         google()
-        maven("https://raw.githubusercontent.com/MetaCubeX/maven-backup/main/releases")
+        // Pinned to an immutable commit (was the mutable main branch):
+        // golang/kaidl artifacts verified present at this revision.
+        maven("https://raw.githubusercontent.com/MetaCubeX/maven-backup/8202d0a976661c611b13584d176b38f8821f1fa6/releases")
     }
     dependencies {
         classpath(libs.build.android)
@@ -25,7 +27,9 @@ subprojects {
     repositories {
         mavenCentral()
         google()
-        maven("https://raw.githubusercontent.com/MetaCubeX/maven-backup/main/releases")
+        // Pinned to an immutable commit (was the mutable main branch):
+        // golang/kaidl artifacts verified present at this revision.
+        maven("https://raw.githubusercontent.com/MetaCubeX/maven-backup/8202d0a976661c611b13584d176b38f8821f1fa6/releases")
     }
 
     val isApp = name == "app"
@@ -117,7 +121,11 @@ subprojects {
 
         ndkVersion = "29.0.14206865"
 
-        compileSdkVersion(defaultConfig.targetSdk!!)
+        // Decoupled from targetSdk (35, in defaultConfig above) so the
+        // compile level can move without opting into new runtime
+        // behaviour. AGP 8.8 supports at most API 35, so 36 waits for
+        // an AGP/Gradle upgrade; targetSdk stays 35 either way.
+        compileSdkVersion(35)
 
         if (isApp) {
             packagingOptions {
@@ -250,7 +258,16 @@ subprojects {
             named("release") {
                 isMinifyEnabled = isApp
                 isShrinkResources = isApp
-                signingConfig = signingConfigs.findByName("release") ?: signingConfigs["debug"]
+                // No silent debug-signing fallback (audit #193):
+                // without signing.properties the release variant is
+                // unsigned and the task-graph guard below fails any
+                // release packaging task, unless the caller passes
+                // -PallowDebugSignedRelease=true explicitly (CI
+                // Build Debug does; its artifacts are debug-signed
+                // minified builds that cannot upgrade a real install).
+                signingConfig = signingConfigs.findByName("release")
+                    ?: if (project.findProperty("allowDebugSignedRelease")?.toString() == "true")
+                        signingConfigs["debug"] else null
                 proguardFiles(
                     getDefaultProguardFile("proguard-android-optimize.txt"),
                     "proguard-rules.pro"
@@ -265,6 +282,16 @@ subprojects {
             dataBinding {
                 isEnabled = name != "hideapi"
             }
+        }
+
+        // Lint gate (audit #195): NewApi only to start with, so CI
+        // catches calls above minSdk 21 without drowning in the
+        // pre-existing full-lint backlog. Widen checkOnly once the
+        // backlog is triaged. Tor-page SDK guards are tracked
+        // separately; encrypted storage already guards API 23+.
+        lint {
+            checkOnly += "NewApi"
+            abortOnError = true
         }
 
         if (isApp) {
@@ -291,6 +318,33 @@ subprojects {
         compileOptions {
             sourceCompatibility = JavaVersion.VERSION_21
             targetCompatibility = JavaVersion.VERSION_21
+        }
+    }
+
+    // Audit #193 guard: packaging a release variant without the real
+    // release signing config must fail loudly instead of silently
+    // producing a debug-signed (or unsigned) APK that looks official.
+    // Debug/lint/compile tasks are unaffected.
+    val thisProject = this
+    val hasReleaseSigning = rootProject.file("signing.properties").exists()
+    val allowDebugSignedRelease =
+        project.findProperty("allowDebugSignedRelease")?.toString() == "true"
+    if (!hasReleaseSigning && !allowDebugSignedRelease) {
+        gradle.taskGraph.whenReady {
+            val packagingRelease = allTasks.any { task ->
+                task.project == thisProject &&
+                    task.name.contains("Release") &&
+                    listOf("assemble", "bundle", "package", "sign", "install")
+                        .any { task.name.startsWith(it) }
+            }
+            if (packagingRelease) {
+                throw org.gradle.api.GradleException(
+                    "Release packaging requires signing.properties (release " +
+                        "signing config). Refusing to fall back to debug " +
+                        "signing; pass -PallowDebugSignedRelease=true only " +
+                        "for throwaway CI artifacts."
+                )
+            }
         }
     }
 }
