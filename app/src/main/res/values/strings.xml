@@ -495,4 +495,12 @@
     <string name="crash_record_cleared">Cleared.</string>
     <string name="crash_record_read_failed">The record file is damaged and cannot be read.</string>
     <string name="crash_geo_failed">The map data failed to copy, so the proxy may not start. See Settings → Last crash record for details.</string>
+    <string name="external_control_locked">App is locked — unlock it first</string>
+    <string name="install_config_confirm_title">Add this subscription?</string>
+    <string name="install_config_confirm_body">A link wants to add a subscription to TuxunDL. Check the name and address before confirming.</string>
+    <string name="install_config_name_label">Name</string>
+    <string name="install_config_url_label">Subscription address</string>
+    <string name="install_config_confirm">Add</string>
+    <string name="install_config_cancel">Cancel</string>
+    <string name="app_lock_cooldown">Too many wrong attempts — try again in %1$d s</string>
 </resources>

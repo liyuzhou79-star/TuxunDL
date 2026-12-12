@@ -520,7 +520,11 @@ class UiStore(context: Context) {
         defaultValue = ""
     )
 
-    /** Salted SHA-256 (hex) of the app-lock secret (1.5.0). */
+    /**
+     * App-lock secret hash (1.5.0; PBKDF2 since 1.7.26, stored as
+     * "pbkdf2$<iterations>$<hex>"; a bare hex value is a legacy
+     * single-round SHA-256, migrated on the next successful unlock).
+     */
     var appLockHash: String by store.string(
         key = "app_lock_hash",
         defaultValue = ""
@@ -544,6 +548,27 @@ class UiStore(context: Context) {
     var appLockBiometric: Boolean by store.boolean(
         key = "app_lock_biometric",
         defaultValue = true
+    )
+
+    /**
+     * Consecutive failed app-lock attempts (1.7.26, audit #15).
+     * Persisted so restarting the app does not reset the count;
+     * cleared by any successful unlock.
+     */
+    var appLockFailCount: Int by store.int(
+        key = "app_lock_fail_count",
+        defaultValue = 0
+    )
+
+    /**
+     * Epoch millis until which secret entry is cooling down after
+     * repeated failures (1.7.26, audit #15); 0 = not cooling down.
+     * Wall-clock so the cooldown survives a restart; biometric
+     * unlock is not subject to it.
+     */
+    var appLockCooldownUntil: Long by store.long(
+        key = "app_lock_cooldown_until",
+        defaultValue = 0L
     )
 
     companion object {

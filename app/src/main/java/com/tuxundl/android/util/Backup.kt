@@ -615,7 +615,7 @@ fun decryptBackupJson(envelopeText: String, password: String): String {
  * by hand because SecretKeyFactory's PBKDF2WithHmacSHA256 only
  * exists on API 26+ and minSdk is 21; the password is UTF-8.
  */
-private fun deriveBackupKey(
+internal fun deriveBackupKey(
     password: String,
     salt: ByteArray,
     iterations: Int,

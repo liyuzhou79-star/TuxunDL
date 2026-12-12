@@ -493,4 +493,12 @@
     <string name="crash_record_cleared">Đã xóa.</string>
     <string name="crash_record_read_failed">Tệp bản ghi bị hỏng và không thể đọc.</string>
     <string name="crash_geo_failed">Sao chép dữ liệu bản đồ thất bại, nên proxy có thể không khởi động. Xem Cài đặt → Bản ghi sự cố gần nhất để biết chi tiết.</string>
+    <string name="external_control_locked">Ứng dụng đã khóa — hãy mở khóa trước</string>
+    <string name="install_config_confirm_title">Thêm đăng ký này?</string>
+    <string name="install_config_confirm_body">Một liên kết muốn thêm đăng ký vào TuxunDL. Hãy kiểm tra tên và địa chỉ trước khi xác nhận.</string>
+    <string name="install_config_name_label">Tên</string>
+    <string name="install_config_url_label">Địa chỉ đăng ký</string>
+    <string name="install_config_confirm">Thêm</string>
+    <string name="install_config_cancel">Hủy</string>
+    <string name="app_lock_cooldown">Nhập sai quá nhiều lần — thử lại sau %1$d giây</string>
 </resources>

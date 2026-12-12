@@ -493,4 +493,12 @@
     <string name="crash_record_cleared">지웠습니다.</string>
     <string name="crash_record_read_failed">기록 파일이 손상되어 읽을 수 없습니다.</string>
     <string name="crash_geo_failed">지도 데이터 복사에 실패하여 프록시가 시작되지 않을 수 있습니다. 설정 → 마지막 크래시 기록에서 자세한 내용을 확인하세요.</string>
+    <string name="external_control_locked">앱이 잠겨 있습니다. 먼저 잠금을 해제하세요</string>
+    <string name="install_config_confirm_title">이 구독을 추가할까요?</string>
+    <string name="install_config_confirm_body">링크가 TuxunDL에 구독을 추가하려고 합니다. 확인하기 전에 이름과 주소를 확인하세요.</string>
+    <string name="install_config_name_label">이름</string>
+    <string name="install_config_url_label">구독 주소</string>
+    <string name="install_config_confirm">추가</string>
+    <string name="install_config_cancel">취소</string>
+    <string name="app_lock_cooldown">잘못 입력한 횟수가 너무 많습니다. %1$d초 후에 다시 시도하세요</string>
 </resources>

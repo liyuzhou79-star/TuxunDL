@@ -44,6 +44,20 @@
     <uses-permission android:name="android.permission.INTERACT_ACROSS_USERS"
         tools:ignore="ProtectedPermissions" />
 
+    <!-- External control (1.7.26, audit #14): START/STOP/TOGGLE_CLASH
+         are for this app's own widget and launcher shortcuts only.
+         A signature-level permission means other apps cannot start
+         ExternalControlActivity at all; the widget's PendingIntent
+         and the dynamic shortcuts are created by this app itself, so
+         they carry this app's identity and keep working. The
+         clash://install-config entry lives in its own activity
+         (InstallConfigActivity) because browsers must be able to
+         open it; it asks the user before creating anything. -->
+    <permission
+        android:name="com.tuxundl.android.permission.CONTROL_CLASH"
+        android:protectionLevel="signature" />
+    <uses-permission android:name="com.tuxundl.android.permission.CONTROL_CLASH" />
+
     <application
         android:name=".MainApplication"
         android:allowBackup="false"
@@ -96,18 +110,8 @@
             android:exported="true"
             android:label="@string/external_control_activity"
             android:noHistory="true"
+            android:permission="com.tuxundl.android.permission.CONTROL_CLASH"
             android:theme="@android:style/Theme.Translucent.NoTitleBar.Fullscreen">
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-
-                <data android:scheme="clash"/>
-                <data android:scheme="clashmeta"/>
-                <data android:scheme="tuxundl"/>
-                <data android:host="install-config"/>
-            </intent-filter>
             <intent-filter>
                 <action android:name="com.tuxundl.android.action.START_CLASH" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -119,6 +123,33 @@
             <intent-filter>
                 <action android:name="com.tuxundl.android.action.TOGGLE_CLASH" />
                 <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+        <!-- clash://install-config (1.7.26, audit #14): split out of
+             ExternalControlActivity so the control actions above can
+             sit behind the signature permission while subscription
+             links stay openable from a browser. Opening a link only
+             shows a confirmation with the full address and name;
+             nothing is created until the user confirms, and a locked
+             app lock refuses outright. -->
+        <activity
+            android:name=".InstallConfigActivity"
+            android:configChanges="uiMode"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:label="@string/external_control_activity"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+
+                <data android:scheme="clash"/>
+                <data android:scheme="clashmeta"/>
+                <data android:scheme="tuxundl"/>
+                <data android:host="install-config"/>
             </intent-filter>
         </activity>
         <activity

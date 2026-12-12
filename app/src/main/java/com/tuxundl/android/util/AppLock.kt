@@ -12,11 +12,24 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 
 /**
- * App lock secrets (1.5.0). Only a salted SHA-256 of the secret is
+ * App lock secrets (1.5.0). Only a salted hash of the secret is
  * ever stored (salt + hash live in [UiStore]); the secret itself is
  * never written anywhere. Pattern secrets are the visited dot
  * indices joined by commas, PINs their digit string, passwords the
  * typed text.
+ *
+ * Since 1.7.26 (audit #15) the hash is PBKDF2-HMAC-SHA256 at the
+ * backup envelope's iteration count ([BACKUP_KDF_ITERATIONS]),
+ * reusing its [deriveBackupKey]; the stored value is
+ * "pbkdf2$<iterations>$<hex>". A bare hex value is a legacy
+ * single-round SHA-256 from before 1.7.26: it still verifies, and
+ * a successful unlock migrates it to PBKDF2 in place. Failed
+ * attempts are counted persistently and, from the fifth failure,
+ * secret entry cools down for 30 seconds, doubling per further
+ * failure up to a 30-minute cap. Biometric unlock is deliberately
+ * not cooled down — it is not guessable online and the system
+ * rate-limits it itself; a biometric success clears the count
+ * like a correct secret does.
  */
 object AppLock {
     const val TYPE_PATTERN = 0
@@ -39,24 +52,55 @@ object AppLock {
 
     /** Store a new secret (setup and change both go through here). */
     fun setSecret(store: UiStore, type: Int, secret: String) {
-        val salt = ByteArray(16)
-            .also { SecureRandom().nextBytes(it) }
-            .toHex()
-        store.appLockSalt = salt
-        store.appLockHash = hash(salt, secret)
+        val salt = newSalt()
+        store.appLockSalt = salt.toHex()
+        store.appLockHash = pbkdf2Hash(salt, secret)
         store.appLockType = type
         store.appLockEnabled = true
+        recordSuccess(store)
     }
 
-    /** Constant-time check of a candidate against the stored hash. */
+    /**
+     * Constant-time check of a candidate against the stored hash.
+     * A legacy SHA-256 hash that matches is migrated to PBKDF2
+     * (fresh salt) before returning; if that write fails the legacy
+     * hash stays and the unlock still succeeds — migration must
+     * never lock the owner out.
+     */
     fun verify(store: UiStore, secret: String): Boolean {
-        if (store.appLockHash.isEmpty()) return false
+        val stored = store.appLockHash
+        if (stored.isEmpty()) return false
 
-        val candidate = hash(store.appLockSalt, secret)
-        return MessageDigest.isEqual(
-            candidate.toByteArray(Charsets.UTF_8),
-            store.appLockHash.toByteArray(Charsets.UTF_8),
-        )
+        val salt = store.appLockSalt.hexToBytes() ?: return false
+
+        return if (stored.startsWith(PBKDF2_PREFIX)) {
+            val iterations = stored
+                .removePrefix(PBKDF2_PREFIX)
+                .substringBefore('$')
+                .toIntOrNull()
+                ?.takeIf { it in 1..MAX_KDF_ITERATIONS }
+                ?: return false
+            val expected = stored.substringAfterLast('$')
+            val candidate = deriveBackupKey(secret, salt, iterations).toHex()
+            MessageDigest.isEqual(
+                candidate.toByteArray(Charsets.UTF_8),
+                expected.toByteArray(Charsets.UTF_8),
+            )
+        } else {
+            val candidate = legacyHash(store.appLockSalt, secret)
+            val matches = MessageDigest.isEqual(
+                candidate.toByteArray(Charsets.UTF_8),
+                stored.toByteArray(Charsets.UTF_8),
+            )
+            if (matches) {
+                runCatching {
+                    val freshSalt = newSalt()
+                    store.appLockSalt = freshSalt.toHex()
+                    store.appLockHash = pbkdf2Hash(freshSalt, secret)
+                }
+            }
+            matches
+        }
     }
 
     /** Remove the lock entirely (only after verifying the old secret). */
@@ -64,12 +108,81 @@ object AppLock {
         store.appLockEnabled = false
         store.appLockHash = ""
         store.appLockSalt = ""
+        recordSuccess(store)
     }
 
-    private fun hash(salt: String, secret: String): String =
+    /**
+     * Count one failed attempt (persisted) and arm the cooldown
+     * once failures reach [FAILURES_BEFORE_COOLDOWN]: 30 seconds,
+     * doubling per further failure, capped at [MAX_COOLDOWN_MS].
+     * Returns the cooldown now in force, in seconds (0 = none).
+     * Callers count finished attempts only — the PIN pad's
+     * intermediate length checks are counted by the lock screen
+     * itself, since a wrong 4-digit prefix is a finished guess of
+     * a 4-digit PIN even though entry continues.
+     */
+    fun recordFailure(store: UiStore): Int {
+        val count = store.appLockFailCount + 1
+        store.appLockFailCount = count
+
+        if (count < FAILURES_BEFORE_COOLDOWN) return 0
+
+        val doublings = (count - FAILURES_BEFORE_COOLDOWN)
+            .coerceAtMost(MAX_COOLDOWN_DOUBLINGS)
+        val cooldownMs = (FIRST_COOLDOWN_MS shl doublings)
+            .coerceAtMost(MAX_COOLDOWN_MS)
+        store.appLockCooldownUntil = System.currentTimeMillis() + cooldownMs
+        return cooldownRemainingSeconds(store)
+    }
+
+    /** Any successful unlock (secret or biometric) resets the count. */
+    fun recordSuccess(store: UiStore) {
+        store.appLockFailCount = 0
+        store.appLockCooldownUntil = 0L
+    }
+
+    /** Seconds of secret-entry cooldown left; 0 when entry is open. */
+    fun cooldownRemainingSeconds(store: UiStore): Int {
+        val remainingMs = store.appLockCooldownUntil -
+            System.currentTimeMillis()
+        if (remainingMs <= 0L) return 0
+        return ((remainingMs + 999L) / 1000L).toInt()
+    }
+
+    private const val PBKDF2_PREFIX = "pbkdf2\$"
+
+    // Same sanity cap the backup envelope applies to a file-supplied
+    // iteration count, so a tampered store cannot stall unlock.
+    private const val MAX_KDF_ITERATIONS = 2_000_000
+
+    private const val FAILURES_BEFORE_COOLDOWN = 5
+    private const val FIRST_COOLDOWN_MS = 30_000L
+    private const val MAX_COOLDOWN_MS = 30L * 60_000L
+
+    // 30s doubled 6 times is 32 minutes, already past the cap.
+    private const val MAX_COOLDOWN_DOUBLINGS = 6
+
+    private fun newSalt(): ByteArray =
+        ByteArray(16).also { SecureRandom().nextBytes(it) }
+
+    private fun pbkdf2Hash(salt: ByteArray, secret: String): String =
+        PBKDF2_PREFIX + BACKUP_KDF_ITERATIONS + "\$" +
+            deriveBackupKey(secret, salt, BACKUP_KDF_ITERATIONS).toHex()
+
+    /** Pre-1.7.26 hash, kept only to verify (and migrate) old stores. */
+    private fun legacyHash(salt: String, secret: String): String =
         MessageDigest.getInstance("SHA-256")
             .digest("$salt:$secret".toByteArray(Charsets.UTF_8))
             .toHex()
+
+    private fun String.hexToBytes(): ByteArray? {
+        if (length % 2 != 0) return null
+        return runCatching {
+            ByteArray(length / 2) { i ->
+                substring(i * 2, i * 2 + 2).toInt(16).toByte()
+            }
+        }.getOrNull()
+    }
 
     private fun ByteArray.toHex(): String =
         joinToString("") { "%02x".format(it) }
