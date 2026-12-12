@@ -965,9 +965,9 @@ object TrafficSampler {
         // throttled to one write every 5 seconds.
         widgetTickCount++
         if (widgetTickCount % 5 == 0) {
-            uiStore.widgetUpRate = upRate
-            uiStore.widgetDownRate = downRate
-            uiStore.widgetUpdatedAt = System.currentTimeMillis()
+            serviceStore.widgetUpRate = upRate
+            serviceStore.widgetDownRate = downRate
+            serviceStore.widgetUpdatedAt = System.currentTimeMillis()
             TuxunWidgetProvider.requestUpdate(app)
         }
 

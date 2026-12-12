@@ -75,14 +75,16 @@ class DialerReceiver : BroadcastReceiver() {
                     .coerceAtMost(MAX_COOLDOWN_MS)
                 editor.putLong(KEY_COOLDOWN_UNTIL, now + cooldownMs)
             }
-            editor.apply()
+            // commit, not apply: the count/cooldown must survive
+            // the process being killed right after a failed try.
+            editor.commit()
             return
         }
 
         guard.edit()
             .putInt(KEY_FAIL_COUNT, 0)
             .putLong(KEY_COOLDOWN_UNTIL, 0L)
-            .apply()
+            .commit()
 
         restoreLauncherIcon(context)
         notifyRecovery(context)

@@ -8,8 +8,8 @@ class SharedPreferenceProvider(private val preferences: SharedPreferences) : Sto
         return preferences.getInt(key, defaultValue)
     }
 
-    override fun setInt(key: String, value: Int) {
-        preferences.edit {
+    override fun setInt(key: String, value: Int, commit: Boolean) {
+        preferences.edit(commit = commit) {
             putInt(key, value)
         }
     }
@@ -18,8 +18,8 @@ class SharedPreferenceProvider(private val preferences: SharedPreferences) : Sto
         return preferences.getLong(key, defaultValue)
     }
 
-    override fun setLong(key: String, value: Long) {
-        preferences.edit {
+    override fun setLong(key: String, value: Long, commit: Boolean) {
+        preferences.edit(commit = commit) {
             putLong(key, value)
         }
     }
@@ -28,8 +28,8 @@ class SharedPreferenceProvider(private val preferences: SharedPreferences) : Sto
         return preferences.getString(key, defaultValue)!!
     }
 
-    override fun setString(key: String, value: String) {
-        preferences.edit {
+    override fun setString(key: String, value: String, commit: Boolean) {
+        preferences.edit(commit = commit) {
             putString(key, value)
         }
     }
@@ -38,8 +38,8 @@ class SharedPreferenceProvider(private val preferences: SharedPreferences) : Sto
         return preferences.getStringSet(key, defaultValue)!!
     }
 
-    override fun setStringSet(key: String, value: Set<String>) {
-        preferences.edit {
+    override fun setStringSet(key: String, value: Set<String>, commit: Boolean) {
+        preferences.edit(commit = commit) {
             putStringSet(key, value)
         }
     }
@@ -48,8 +48,8 @@ class SharedPreferenceProvider(private val preferences: SharedPreferences) : Sto
         return preferences.getBoolean(key, defaultValue)
     }
 
-    override fun setBoolean(key: String, value: Boolean) {
-        preferences.edit {
+    override fun setBoolean(key: String, value: Boolean, commit: Boolean) {
+        preferences.edit(commit = commit) {
             putBoolean(key, value)
         }
     }
