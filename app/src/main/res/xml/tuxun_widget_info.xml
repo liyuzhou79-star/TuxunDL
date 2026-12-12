@@ -1,12 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- #187: updatePeriodMillis is the 30-minute system floor,
      a backstop only; the service also pushes an update on
-     start/stop/blackhole so the widget never sits stale. -->
+     start/stop/blackhole so the widget never sits stale.
+     #220: the full layout's natural height is ~74dp (24dp of
+     vertical padding + three text lines at 15/13/13sp, taller
+     than the 48dp logo/button), so minHeight/minResizeHeight
+     are 74dp and the initial placement is 2 cells tall; the
+     old 40dp/1-cell declaration cropped the three lines.
+     Shorter existing placements fall back to the compact
+     layout in TuxunWidgetProvider. -->
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
     android:minWidth="110dp"
-    android:minHeight="40dp"
+    android:minHeight="74dp"
+    android:minResizeWidth="110dp"
+    android:minResizeHeight="74dp"
     android:targetCellWidth="2"
-    android:targetCellHeight="1"
+    android:targetCellHeight="2"
     android:updatePeriodMillis="1800000"
     android:initialLayout="@layout/widget_tuxun"
     android:previewLayout="@layout/widget_tuxun"
