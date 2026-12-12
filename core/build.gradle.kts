@@ -1,4 +1,3 @@
-import android.databinding.tool.ext.capitalizeUS
 import com.github.kr328.golang.GolangBuildTask
 import com.github.kr328.golang.GolangPlugin
 
@@ -82,12 +81,17 @@ val abis = listOf("arm64-v8a" to "Arm64V8a", "armeabi-v7a" to "ArmeabiV7a", "x86
 
 androidComponents.onVariants { variant ->
     val cmakeName = if (variant.buildType == "debug") "Debug" else "RelWithDebInfo"
+    // Plain Kotlin instead of the data-binding tool's capitalizeUS:
+    // variant names are ASCII (alphaDebug, tvRelease, ...), so
+    // upper-casing the first character spells the Golang task names
+    // below exactly as before.
+    val variantName = variant.name.replaceFirstChar { it.uppercase() }
 
     abis.forEach { (abi, goAbi) ->
         tasks.configureEach {
             if (name.startsWith("buildCMake$cmakeName[$abi]")) {
-                dependsOn("externalGolangBuild${variant.name.capitalizeUS()}$goAbi")
-                println("Set up dependency: $name -> externalGolangBuild${variant.name.capitalizeUS()}$goAbi")
+                dependsOn("externalGolangBuild$variantName$goAbi")
+                println("Set up dependency: $name -> externalGolangBuild$variantName$goAbi")
             }
         }
     }
