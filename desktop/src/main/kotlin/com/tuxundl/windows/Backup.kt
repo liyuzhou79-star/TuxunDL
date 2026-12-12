@@ -8,14 +8,17 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 /**
  * Backup and restore: the subscription list and all settings as one
  * JSON file the user keeps wherever they like. Fetched subscription
  * configs are not part of the backup — after a restore they are
- * re-fetched from the subscription URLs. The file holds no secrets:
- * this app has none to begin with (settings are modes and ports,
- * subscriptions are names and URLs).
+ * re-fetched from the subscription URLs. The file is sensitive:
+ * subscription URLs commonly carry a token, and anyone holding the
+ * backup can pull the user's subscriptions with it — keep it like
+ * a credential, not like a plain settings export (audit #68).
  */
 object BackupManager {
 
@@ -108,15 +111,62 @@ object BackupManager {
         val tmp = File(dir, target.name + ".tmp")
         try {
             tmp.writeText(text)
-            // On Windows renameTo fails when the target already
-            // exists, so retry once after removing the old file.
-            val renamed = tmp.renameTo(target) ||
-                (target.exists() && target.delete() && tmp.renameTo(target))
-            check(renamed) { "无法写入备份文件：${target.name}" }
+            // Audit #70: Files.move with REPLACE_EXISTING replaces
+            // the target in place — the old file is never deleted
+            // first, so there is no window where a failed rename
+            // leaves neither the old backup nor the new one. Same
+            // shape as Settings/SubscriptionStore: ATOMIC_MOVE
+            // first, plain move when the filesystem refuses it.
+            try {
+                Files.move(
+                    tmp.toPath(), target.toPath(),
+                    StandardCopyOption.ATOMIC_MOVE,
+                    StandardCopyOption.REPLACE_EXISTING,
+                )
+            } catch (e: Exception) {
+                Files.move(
+                    tmp.toPath(), target.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                )
+            }
         } catch (e: Exception) {
             tmp.delete()
             throw e
         }
+    }
+
+    /**
+     * Audit #72: keep only the newest 4 backups of one kind.
+     * [newestFirst] must already be limited to this app's own name
+     * pattern for that kind, so files the user dropped into the
+     * folder are never touched. [justWritten] is always in the
+     * kept set, even if another file shares its modification time.
+     * Cleanup is best-effort: a failure is logged and never fails
+     * the backup or import that triggered it.
+     */
+    private fun pruneBackups(newestFirst: List<File>, justWritten: File) {
+        runCatching {
+            val ordered = listOf(justWritten) + newestFirst.filter {
+                it.absolutePath != justWritten.absolutePath
+            }
+            ordered.drop(4).forEach { old ->
+                if (!old.delete()) {
+                    CoreBridge.log("清理旧备份失败：${old.name}")
+                }
+            }
+        }.onFailure {
+            CoreBridge.log("清理旧备份失败：${it.message}")
+        }
+    }
+
+    /** Pre-import snapshots on disk, newest first (own pattern only). */
+    private fun listPreImportSnapshots(): List<File> {
+        val dir = autoBackupDir()
+        if (!dir.isDirectory) return emptyList()
+        return dir.listFiles { f ->
+            f.isFile && f.name.startsWith("tuxundl-backup-pre-import-") &&
+                f.name.endsWith(".json")
+        }?.sortedByDescending { it.lastModified() } ?: emptyList()
     }
 
     /** Export the current state as a pre-import snapshot under backups/. */
@@ -132,6 +182,9 @@ object BackupManager {
             settings = SettingsStore.snapshot(),
         )
         writeAtomically(target, json.encodeToString(backup))
+        // Audit #72: snapshots only ever accumulated; keep the
+        // newest 4 (this one included, so rollback is unaffected).
+        pruneBackups(listPreImportSnapshots(), target)
         target
     }
 
@@ -183,6 +236,9 @@ object BackupManager {
         val file = File(dir, "tuxundl-backup-auto-$stamp.json")
         if (export(file).isSuccess) {
             SettingsStore.setLastAutoBackupAt(now)
+            // Audit #72: weekly backups only ever accumulated;
+            // keep the newest 4 auto backups.
+            pruneBackups(listAutoBackups(), file)
         }
     }
 }

@@ -61,7 +61,7 @@ object DesktopUpdateCheck {
     }
 
     private const val RELEASES_URL =
-        "https://api.github.com/repos/liyuzhou79-star/TuxunDL/releases?per_page=30"
+        "https://api.github.com/repos/liyuzhou79-star/TuxunDL/releases?per_page=100"
 
     private const val ATOM_URL =
         "https://github.com/liyuzhou79-star/TuxunDL/releases.atom"
@@ -90,77 +90,126 @@ object DesktopUpdateCheck {
         /** The newest release of this edition is not newer than the running one. */
         object UpToDate : Result
 
-        /** Every data source failed; the check did not succeed. */
+        /** The check produced no verdict; [reason] says why. */
         data class Failed(val reason: String) : Result
     }
 
-    suspend fun check(): Result = withContext(Dispatchers.IO) {
-        checkViaApi()
-            ?: checkViaAtom()
-            ?: Result.Failed("网络不通或接口限流")
+    /**
+     * One source's outcome (audit #69). "Parsed fine but holds no
+     * release of this edition" is its own state: with the release
+     * list spanning every edition, an empty window says nothing
+     * about the network, and must not be reported as a network
+     * failure.
+     */
+    private sealed interface SourceOutcome {
+        /** The source named this edition's newest release. */
+        data class Found(val result: Result) : SourceOutcome
+
+        /** The source answered and parsed, but has no release of this edition. */
+        object NoRelease : SourceOutcome
+
+        /** Network error, bad status, or an unparsable answer. */
+        object Failed : SourceOutcome
     }
 
-    /** Primary source: the REST release list. Null on any failure. */
-    private fun checkViaApi(): Result? {
-        val body = httpGet(RELEASES_URL, "application/vnd.github+json")
-            ?: return null
-
-        val releases = runCatching {
-            Json.parseToJsonElement(body).jsonArray
-        }.getOrNull() ?: return null
-
-        var best: Triple<Int, Int, Int>? = null
-        var bestText: String? = null
-        var bestUrl: String? = null
-        for (release in releases) {
-            val obj = release.jsonObject
-            if (obj["draft"]?.jsonPrimitive?.content == "true") continue
-            val tag = obj["tag_name"]?.jsonPrimitive?.content ?: continue
-            val match = tagPattern.matchEntire(tag) ?: continue
-            val version = Triple(
-                match.groupValues[1].toInt(),
-                match.groupValues[2].toInt(),
-                match.groupValues[3].toInt(),
-            )
-            if (best == null || compare(version, best!!) > 0) {
-                best = version
-                bestText = "${version.first}.${version.second}.${version.third}"
-                bestUrl = obj["html_url"]?.jsonPrimitive?.content
-            }
+    suspend fun check(): Result = withContext(Dispatchers.IO) {
+        val api = checkViaApi()
+        if (api is SourceOutcome.Found) return@withContext api.result
+        val atom = checkViaAtom()
+        if (atom is SourceOutcome.Found) return@withContext atom.result
+        // Either source parsing cleanly with no release of this
+        // edition means the network worked — say that, not
+        // "network down". Only two outright failures are a
+        // network / rate-limit problem.
+        if (api is SourceOutcome.NoRelease || atom is SourceOutcome.NoRelease) {
+            Result.Failed("没找到本版的发布记录，可能还没发布新版")
+        } else {
+            Result.Failed("网络不通或接口限流")
         }
+    }
+
+    /** Primary source: the REST release list. */
+    private fun checkViaApi(): SourceOutcome {
+        val body = httpGet(RELEASES_URL, "application/vnd.github+json")
+            ?: return SourceOutcome.Failed
+
+        // Parse and scan as one step: a malformed entry anywhere
+        // makes the whole answer unparsable, not "no release".
+        val found = runCatching {
+            val releases = Json.parseToJsonElement(body).jsonArray
+            var best: Triple<Int, Int, Int>? = null
+            var bestText: String? = null
+            var bestUrl: String? = null
+            for (release in releases) {
+                val obj = release.jsonObject
+                if (obj["draft"]?.jsonPrimitive?.content == "true") continue
+                val tag = obj["tag_name"]?.jsonPrimitive?.content ?: continue
+                val match = tagPattern.matchEntire(tag) ?: continue
+                val version = Triple(
+                    match.groupValues[1].toInt(),
+                    match.groupValues[2].toInt(),
+                    match.groupValues[3].toInt(),
+                )
+                if (best == null || compare(version, best!!) > 0) {
+                    best = version
+                    bestText = "${version.first}.${version.second}.${version.third}"
+                    bestUrl = obj["html_url"]?.jsonPrimitive?.content
+                }
+            }
+            if (best == null) null else verdict(best!!, bestText!!, bestUrl)
+        }.getOrElse { return SourceOutcome.Failed }
 
         // A parsed list without a single release of this edition is
-        // not a trustworthy "up to date" — let the fallback source try.
-        if (best == null) return null
-
-        return verdict(best!!, bestText!!, bestUrl)
+        // not a trustworthy "up to date" — let the fallback source
+        // try, and remember the parse itself succeeded.
+        return if (found == null) {
+            SourceOutcome.NoRelease
+        } else {
+            SourceOutcome.Found(found)
+        }
     }
 
     /**
      * Fallback source: the releases Atom feed. Carries no draft /
      * prerelease flags, but entries are newest-first public releases
      * and the tag in each entry link is enough to find the newest
-     * version of this edition. Null on any failure.
+     * version of this edition.
      */
-    private fun checkViaAtom(): Result? {
-        val body = httpGet(ATOM_URL, "application/atom+xml") ?: return null
+    private fun checkViaAtom(): SourceOutcome {
+        val body = httpGet(ATOM_URL, "application/atom+xml")
+            ?: return SourceOutcome.Failed
 
-        var best: Triple<Int, Int, Int>? = null
-        var bestTag: String? = null
-        for (match in atomTagPattern.findAll(body)) {
-            val tag = match.groupValues[1]
-            val parts = tag.removePrefix(TAG_PREFIX).split(".")
-            val version = Triple(parts[0].toInt(), parts[1].toInt(), parts[2].toInt())
-            if (best == null || compare(version, best!!) > 0) {
-                best = version
-                bestTag = tag
+        // A 200 that is not a feed at all (a proxy error page, say)
+        // is a parse failure, not "parsed, but no release of this
+        // edition" — only a real feed with no matching tag counts
+        // as the latter.
+        if (!body.contains("<feed")) return SourceOutcome.Failed
+
+        val found = runCatching {
+            var best: Triple<Int, Int, Int>? = null
+            var bestTag: String? = null
+            for (match in atomTagPattern.findAll(body)) {
+                val tag = match.groupValues[1]
+                val parts = tag.removePrefix(TAG_PREFIX).split(".")
+                val version = Triple(parts[0].toInt(), parts[1].toInt(), parts[2].toInt())
+                if (best == null || compare(version, best!!) > 0) {
+                    best = version
+                    bestTag = tag
+                }
             }
+            if (best == null || bestTag == null) {
+                null
+            } else {
+                val bestText = bestTag!!.removePrefix(TAG_PREFIX)
+                verdict(best!!, bestText, TAG_PAGE_PREFIX + bestTag)
+            }
+        }.getOrElse { return SourceOutcome.Failed }
+
+        return if (found == null) {
+            SourceOutcome.NoRelease
+        } else {
+            SourceOutcome.Found(found)
         }
-
-        if (best == null || bestTag == null) return null
-
-        val bestText = bestTag!!.removePrefix(TAG_PREFIX)
-        return verdict(best!!, bestText, TAG_PAGE_PREFIX + bestTag)
     }
 
     /** Compare the newest found version against the running one. */
