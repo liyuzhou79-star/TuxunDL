@@ -185,7 +185,7 @@ private fun applyTorProxy(
         return
     }
     val config = ProxyConfig.Builder()
-        .addProxyRule("127.0.0.1:${TorManager.HTTP_TUNNEL_PORT}")
+        .addProxyRule("127.0.0.1:${TorManager.httpTunnelPort}")
         .build()
     try {
         ProxyController.getInstance().setProxyOverride(
@@ -425,7 +425,10 @@ private fun TorPage(ensureTunnel: suspend () -> Boolean) {
                 if (connected && state.hops.isNotEmpty() && globePoints.isEmpty()) {
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        text = "线路已读到，但节点位置暂时定位失败",
+                        // 1.7.26 #13: guard/middle are deliberately
+                        // never geolocated; only the exit gets a
+                        // point on the globe.
+                        text = "守卫与中间节点不做定位，只显示出口位置",
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center
@@ -868,8 +871,8 @@ private fun DetailsPanel(
                 )
                 Text(
                     text = "进程：${if (state.running) "运行中" else "未运行"} · " +
-                        "SOCKS 127.0.0.1:${TorManager.SOCKS_PORT} · " +
-                        "HTTP 127.0.0.1:${TorManager.HTTP_TUNNEL_PORT}",
+                        "SOCKS 127.0.0.1:${TorManager.socksPort} · " +
+                        "HTTP 127.0.0.1:${TorManager.httpTunnelPort}",
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

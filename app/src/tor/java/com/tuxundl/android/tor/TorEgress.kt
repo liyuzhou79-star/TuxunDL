@@ -3,6 +3,7 @@ package com.tuxundl.android.tor
 import android.content.Context
 import com.tuxundl.android.core.Clash
 import com.tuxundl.android.core.model.ConfigurationOverride
+import com.tuxundl.android.core.model.ProxySort
 import com.tuxundl.android.core.model.TunnelState
 import com.tuxundl.android.util.withClash
 import kotlinx.coroutines.CancellationException
@@ -70,14 +71,26 @@ object TorEgress {
 
     init {
         TorManager.onUnexpectedExit = {
-            if (active) {
-                scope.launch {
-                    disarm()
-                    _state.value = State(
-                        Phase.INTERRUPTED,
-                        "Tor 进程意外退出，全机流量已切回原来的出口"
-                    )
+            // 1.7.26 #10: death mid-switch (STARTING with an
+            // already-bootstrapped Tor, VERIFYING, ARMING) used to
+            // be dropped because only ACTIVE was handled — the
+            // connect flow then confirmed against a dead Tor and
+            // reported ACTIVE while the watchdog quietly reverted
+            // egress. Handle every in-flight phase: invalidate the
+            // connect session so its remaining steps cannot arm or
+            // claim success, cut egress back, and say so.
+            when (_state.value.phase) {
+                Phase.STARTING, Phase.VERIFYING, Phase.ARMING, Phase.ACTIVE -> {
+                    connectSession++
+                    scope.launch {
+                        disarm()
+                        _state.value = State(
+                            Phase.INTERRUPTED,
+                            "Tor 进程意外退出，全机流量已切回原来的出口"
+                        )
+                    }
                 }
+                else -> Unit
             }
         }
     }
@@ -179,8 +192,22 @@ object TorEgress {
                     }
                     return@launch
                 }
+                // 1.7.26 #10: last-moment liveness recheck — Tor
+                // may have died between confirmation and here.
+                val torAlive = TorManager.state.value.let {
+                    it.running && it.bootstrap >= 100
+                }
                 if (sid == connectSession) {
-                    _state.value = State(Phase.ACTIVE)
+                    if (torAlive) {
+                        _state.value = State(Phase.ACTIVE)
+                    } else {
+                        disarm()
+                        TorManager.stop()
+                        _state.value = State(
+                            Phase.FAILED,
+                            "Tor 在切换完成前退出了，已恢复原来的出口"
+                        )
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e // Real cancellation is not a switch failure
@@ -214,15 +241,44 @@ object TorEgress {
         return TorManager.state.value.bootstrap >= 100
     }
 
-    /** Poll the core until the reloaded config reports global mode. */
+    /**
+     * Poll until the switch is proven, not assumed (1.7.26 #9).
+     * The old check only looked at mode == Global, so a tunnel
+     * that was already in Global mode before arming "confirmed"
+     * on the first poll — possibly before the reload landed, or
+     * after a failed reload — while traffic still left through
+     * the profile's own GLOBAL node. Confirmation now needs all
+     * three: the armed marker is present in the session
+     * override, the running core is in Global mode with GLOBAL
+     * reduced to TUXUN-TOR alone (and selected), and Tor itself
+     * is still alive. Anything unreadable counts as unconfirmed;
+     * the timeout takes the existing failure path.
+     */
     private suspend fun confirmTorMode(): Boolean {
         repeat(30) {
-            val mode = try {
-                withClash { queryTunnelState().mode }
-            } catch (e: Exception) {
-                null
+            val torAlive = TorManager.state.value.let {
+                it.running && it.bootstrap >= 100
             }
-            if (mode == TunnelState.Mode.Global) return true
+            if (torAlive) {
+                val confirmed = try {
+                    withClash {
+                        val armed = queryOverride(Clash.OverrideSlot.Session)
+                            .tor?.enabled == true
+                        if (!armed) {
+                            false
+                        } else if (queryTunnelState().mode != TunnelState.Mode.Global) {
+                            false
+                        } else {
+                            val global = queryProxyGroup("GLOBAL", ProxySort.Default)
+                            global.proxies.map { it.name } == listOf("TUXUN-TOR") &&
+                                global.now == "TUXUN-TOR"
+                        }
+                    }
+                } catch (e: Exception) {
+                    false
+                }
+                if (confirmed) return true
+            }
             delay(300)
         }
         return false
@@ -275,7 +331,7 @@ object TorEgress {
             val override = queryOverride(Clash.OverrideSlot.Session)
             override.tor = ConfigurationOverride.TorEgress(
                 enabled = true,
-                socksPort = TorManager.SOCKS_PORT
+                socksPort = TorManager.socksPort
             )
             patchOverride(Clash.OverrideSlot.Session, override)
         }
