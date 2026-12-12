@@ -387,7 +387,10 @@ fun MainScreen(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            KillSwitchBanner()
+            KillSwitchBanner(
+                clashRunning = state.clashRunning,
+                onRequest = onRequest,
+            )
 
             UpdateCard(state = state, onRequest = onRequest)
 
@@ -621,13 +624,22 @@ private fun UpdateCard(
  * purpose, so this says why and offers the two ways out —
  * recover the proxy connection, or disconnect for real (the
  * normal user-stop path, which also clears the blackhole).
+ * The blackhole flags can outlive the service (establish
+ * failed while entering the blackhole: flags persisted,
+ * service stopped), so both buttons clear the flags
+ * themselves instead of only broadcasting to a service that
+ * may not be listening; when the service is running it
+ * clears them again on the stop/recover path, idempotently.
  * State re-reads ServiceStore on resume and on every
  * ACTION_KILL_SWITCH_CHANGED broadcast, so it never disagrees
  * with the service. It sits in the page scroll column above
  * the power circle and never blocks it.
  */
 @Composable
-private fun KillSwitchBanner() {
+private fun KillSwitchBanner(
+    clashRunning: Boolean,
+    onRequest: (MainDesign.Request) -> Unit,
+) {
     val context = LocalContext.current
     var blackhole by remember {
         mutableStateOf(
@@ -648,6 +660,21 @@ private fun KillSwitchBanner() {
             blackhole = store.killSwitchBlackhole
             reason = store.killSwitchReason
         }
+    }
+
+    // Clear the persisted blackhole flags and tell every
+    // listener (this banner included) to re-read them. Safe
+    // whether or not the service is alive to hear it.
+    fun clearBlackholeFlags() {
+        runCatching {
+            val store = ServiceStore(context)
+            store.killSwitchBlackhole = false
+            store.killSwitchReason = ""
+        }
+        context.sendBroadcastSelf(
+            Intent(Intents.ACTION_KILL_SWITCH_CHANGED),
+        )
+        refresh()
     }
 
     PrivacyResumeEffect { refresh() }
@@ -734,7 +761,16 @@ private fun KillSwitchBanner() {
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     TextButton(
-                        onClick = { context.stopClashService() },
+                        onClick = {
+                            // Clear first: if the service already
+                            // died, the stop broadcast has no
+                            // listener and the flags would keep
+                            // this banner up forever. If it is
+                            // running, it stops normally and
+                            // clears the flags again.
+                            clearBlackholeFlags()
+                            context.stopClashService()
+                        },
                         colors = ButtonDefaults.textButtonColors(
                             contentColor =
                                 MaterialTheme.colorScheme.onErrorContainer,
@@ -748,9 +784,29 @@ private fun KillSwitchBanner() {
                     }
                     Button(
                         onClick = {
-                            context.sendBroadcastSelf(
-                                Intent(Intents.ACTION_KILL_SWITCH_RECOVER),
-                            )
+                            if (clashRunning) {
+                                // Service is holding the blackhole
+                                // TUN: it reloads the config and
+                                // swaps the interface back.
+                                context.sendBroadcastSelf(
+                                    Intent(
+                                        Intents.ACTION_KILL_SWITCH_RECOVER,
+                                    ),
+                                )
+                            } else {
+                                // Service is gone (blackhole
+                                // establish failed): nobody hears
+                                // the recover broadcast. Clear the
+                                // flags and take the power button's
+                                // connect path (ToggleStatus ->
+                                // startClash() -> startClashService()
+                                // with its VPN-permission intent
+                                // handling in MainActivity).
+                                clearBlackholeFlags()
+                                onRequest(
+                                    MainDesign.Request.ToggleStatus,
+                                )
+                            }
                         },
                     ) {
                         Text(
