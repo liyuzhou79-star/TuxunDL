@@ -11,6 +11,12 @@ import java.io.File
  * point is a development tool and is not part of the shipped app.
  */
 fun main(args: Array<String>) {
+    // #109: mark this process as a preview before the scene is
+    // built, so HomePage skips its auto-connect effect — a
+    // preview on a machine with real settings must never really
+    // connect the core or pop a TUN UAC prompt just to take a
+    // screenshot.
+    System.setProperty("tuxundl.preview", "true")
     val out = File(args.getOrElse(0) { "tuxundl-home.png" })
     val scene = ImageComposeScene(1100, 750) {
         App()
