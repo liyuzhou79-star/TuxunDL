@@ -16,6 +16,7 @@ import com.tuxundl.android.ui.OverrideSettingsScreen
 import com.tuxundl.android.ui.OverrideUiState
 import com.tuxundl.android.ui.theme.TuxunDLTheme
 import com.tuxundl.android.ui.theme.customSeedColor
+import com.tuxundl.android.util.DnsAntiLeak
 import com.tuxundl.android.util.withClash
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.isActive
@@ -57,6 +58,11 @@ class OverrideSettingsActivity : BaseActivity<OverrideSettingsDesign>() {
             withClash {
                 clearOverride(Clash.OverrideSlot.Persist)
             }
+            // #21: the reset removed the anti-leak preset; the
+            // switch must not keep claiming it is on. (The clear
+            // itself now also broadcasts override-changed from
+            // ClashManager, so the running core reloads.)
+            DnsAntiLeak.onOverrideReset(this@OverrideSettingsActivity)
         }
 
         finish()

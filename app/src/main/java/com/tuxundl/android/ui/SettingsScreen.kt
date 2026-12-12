@@ -58,6 +58,8 @@ import com.tuxundl.android.design.SettingsDesign
 import com.tuxundl.android.design.store.UiStore
 import com.tuxundl.android.service.model.AccessControlMode
 import com.tuxundl.android.service.store.ServiceStore
+import com.tuxundl.android.service.util.cnDirectStatusFile
+import com.tuxundl.android.service.util.loadInjectStatus
 import com.tuxundl.android.util.DnsAntiLeak
 import com.tuxundl.android.util.DnsAntiLeakState
 import com.tuxundl.android.util.UpdateCheckCenter
@@ -66,7 +68,9 @@ import com.tuxundl.android.util.UpdateInfo
 import com.tuxundl.android.util.WindowsInfo
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.tuxundl.android.design.R as DesignR
 
 /** State for the settings home: the manual update-check flow lives here. */
@@ -171,6 +175,10 @@ class SettingsUiState {
     /** True while a DNS anti-leak toggle is being written. */
     var dnsAntiLeakBusy by mutableStateOf(false)
 
+    /** CN direct rules skipped for the current profile (#43);
+     * shown as the routing-rules entry subtitle. */
+    var cnDirectNotEffectiveReason by mutableStateOf<String?>(null)
+
     /** Kill switch (1.7.23, ServiceStore.privacyKillSwitch). */
     var killSwitchEnabled by mutableStateOf(false)
 
@@ -242,6 +250,16 @@ fun SettingsScreen(
                 .onSuccess { state.applyDnsAntiLeak(it) }
             // Kill switch (1.7.23) re-reads the same way, so this
             // row and the More Privacy row never disagree.
+            // #43: CN direct skip state for the rules entry
+            // subtitle, from its status sidecar.
+            runCatching {
+                state.cnDirectNotEffectiveReason =
+                    withContext(Dispatchers.IO) {
+                        loadInjectStatus(
+                            screenContext.cnDirectStatusFile(),
+                        )?.reason
+                    }
+            }
             runCatching {
                 val store = ServiceStore(screenContext)
                 state.killSwitchEnabled = store.privacyKillSwitch
@@ -294,6 +312,13 @@ fun SettingsScreen(
             SettingsEntryCard(
                 icon = DesignR.drawable.ic_baseline_view_list,
                 title = stringResource(R.string.custom_rules),
+                // #43: a skipped CN direct block is visible right
+                // here, not only inside the rules page.
+                summary = state.cnDirectNotEffectiveReason?.let { reason ->
+                    // TODO(i18n): cn_direct_not_effective (app,
+                    // %1$s reason); see RulesScreen.
+                    "China direct routing is not in effect: $reason"
+                },
                 onClick = { onRequest(SettingsDesign.Request.StartRules) },
             )
             SettingsEntryCard(

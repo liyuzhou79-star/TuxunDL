@@ -22,6 +22,7 @@ import com.tuxundl.android.ui.MetaFeatureSettingsScreen
 import com.tuxundl.android.ui.OverrideUiState
 import com.tuxundl.android.ui.theme.TuxunDLTheme
 import com.tuxundl.android.ui.theme.customSeedColor
+import com.tuxundl.android.util.DnsAntiLeak
 import com.tuxundl.android.util.clashDir
 import com.tuxundl.android.util.withClash
 import kotlinx.coroutines.Dispatchers
@@ -93,6 +94,9 @@ class MetaFeatureSettingsActivity : BaseActivity<MetaFeatureSettingsDesign>() {
             withClash {
                 clearOverride(Clash.OverrideSlot.Persist)
             }
+            // #21: same reset hook as the override page — the
+            // anti-leak preset is gone, its switch goes off.
+            DnsAntiLeak.onOverrideReset(this@MetaFeatureSettingsActivity)
         }
 
         finish()

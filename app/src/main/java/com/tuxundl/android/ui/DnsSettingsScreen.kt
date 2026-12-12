@@ -27,6 +27,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.tuxundl.android.R
 import com.tuxundl.android.service.util.CustomDnsSettings
+import com.tuxundl.android.service.util.isValidDnsAddress
 import com.tuxundl.android.util.DnsAntiLeak
 import com.tuxundl.android.design.R as DesignR
 import kotlinx.coroutines.launch
@@ -71,6 +72,8 @@ fun DnsSettingsScreen(
     // lists into the override), then run the normal save/reload.
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val nameserverLabel = stringResource(R.string.dns_nameserver)
+    val fallbackLabel = stringResource(R.string.dns_fallback)
 
     Scaffold(
         snackbarHost = { SnackbarHost(state.snackbarHostState) },
@@ -80,9 +83,26 @@ fun DnsSettingsScreen(
                 onBack = onBack,
                 actions = {
                     IconButton(onClick = {
-                        scope.launch {
-                            DnsAntiLeak.onCustomDnsSaved(context, state.toSettings())
-                            onSave()
+                        // #44: validate every line before saving,
+                        // naming the field and the exact line, so a
+                        // typo is caught here instead of failing
+                        // the whole profile load in the core.
+                        val error = firstInvalidDnsLine(
+                            nameserverLabel,
+                            state.nameserverText,
+                        ) ?: firstInvalidDnsLine(fallbackLabel, state.fallbackText)
+                        if (error != null) {
+                            scope.launch {
+                                state.snackbarHostState.showSnackbar(error)
+                            }
+                        } else {
+                            scope.launch {
+                                DnsAntiLeak.onCustomDnsSaved(
+                                    context,
+                                    state.toSettings(),
+                                )
+                                onSave()
+                            }
                         }
                     }) {
                         Icon(
@@ -150,4 +170,23 @@ fun DnsSettingsScreen(
             }
         }
     }
+}
+
+/**
+ * First invalid line of a custom DNS text field as a ready-to-show
+ * message (#44), or null when every non-blank line is a valid DNS
+ * address. Line numbers count the raw text, blank lines included,
+ * so they match what the user sees in the editor.
+ */
+private fun firstInvalidDnsLine(label: String, text: String): String? {
+    text.split("\n").forEachIndexed { index, raw ->
+        val value = raw.trim()
+        if (value.isNotEmpty() && !isValidDnsAddress(value)) {
+            // TODO(i18n): new key custom_dns_invalid_line (app,
+            // %1$s field, %2$d line, %3$s value) replaces this
+            // hardcoded placeholder in the wrap; see leg C report.
+            return "$label line ${index + 1} is not a valid DNS address: $value"
+        }
+    }
+    return null
 }

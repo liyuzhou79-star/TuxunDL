@@ -12,6 +12,7 @@ import com.tuxundl.android.service.util.customDnsStatusFile
 import com.tuxundl.android.service.util.loadCustomDns
 import com.tuxundl.android.service.util.loadInjectStatus
 import com.tuxundl.android.service.util.saveCustomDns
+import com.tuxundl.android.service.util.validateCustomDns
 import com.tuxundl.android.service.util.sendProfileChanged
 import com.tuxundl.android.ui.DnsSettingsScreen
 import com.tuxundl.android.ui.DnsSettingsUiState
@@ -61,6 +62,22 @@ class DnsSettingsActivity : BaseActivity<AppSettingsDesign>() {
                 }
                 saveRequests.onReceive {
                     val settings = uiState.toSettings()
+
+                    // #44 backstop: the screen validates with raw
+                    // line numbers before asking to save; never
+                    // persist an invalid address even if a future
+                    // caller skips that check.
+                    val errors = validateCustomDns(settings)
+                    if (errors.isNotEmpty()) {
+                        val first = errors.first()
+                        uiState.snackbarHostState.showSnackbar(
+                            // TODO(i18n): custom_dns_invalid_line,
+                            // see DnsSettingsScreen.
+                            message = "${first.field} line ${first.line} " +
+                                "is not a valid DNS address: ${first.value}",
+                        )
+                        return@onReceive
+                    }
 
                     withContext(Dispatchers.IO) {
                         saveCustomDns(customDnsFile(), settings)

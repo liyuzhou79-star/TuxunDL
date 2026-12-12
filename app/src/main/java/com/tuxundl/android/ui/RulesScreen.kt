@@ -39,6 +39,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.tuxundl.android.R
 import com.tuxundl.android.service.util.CustomRule
+import com.tuxundl.android.service.util.validationError
 import com.tuxundl.android.design.R as DesignR
 
 /**
@@ -57,6 +58,10 @@ class RulesUiState {
     /** Reason the rules are not in effect, from the inject status
      * sidecar (1.7.11 #13); null means nothing to flag. */
     var notEffectiveReason by mutableStateOf<String?>(null)
+
+    /** Reason the built-in CN direct rules are not in effect
+     * (#43), from their status sidecar; null means in effect. */
+    var cnDirectNotEffectiveReason by mutableStateOf<String?>(null)
 
     val snackbarHostState = SnackbarHostState()
 }
@@ -101,6 +106,22 @@ fun RulesScreen(
             state.notEffectiveReason?.let { reason ->
                 Text(
                     text = stringResource(R.string.custom_rules_not_effective, reason),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .padding(top = 12.dp),
+                )
+            }
+            // #43: the CN direct skip (flow-style rules:) used to
+            // be log-only; it gets the same visible banner.
+            state.cnDirectNotEffectiveReason?.let { reason ->
+                Text(
+                    // TODO(i18n): new key cn_direct_not_effective
+                    // (app, %1$s reason) replaces this hardcoded
+                    // placeholder in the wrap; see leg C report.
+                    text = "China direct routing is not in effect: $reason",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.error,
                     modifier = Modifier
@@ -303,7 +324,15 @@ private fun RuleEditDialog(
 
     val isMatch = type == "MATCH"
     val showNoResolve = type in CustomRule.NO_RESOLVE_TYPES
-    val valid = target.isNotBlank() && (isMatch || payload.isNotBlank())
+    // #45: the same validation injection applies (type, commas,
+    // CR/LF, CIDR/port shape) gates the confirm button, with the
+    // reason shown under the fields instead of a dead button.
+    val validationError = CustomRule(
+        type = type,
+        payload = if (isMatch) "" else payload.trim(),
+        target = target.trim(),
+    ).validationError()
+    val valid = validationError == null
 
     val targetPresets = buildList {
         add("DIRECT")
@@ -378,6 +407,21 @@ private fun RuleEditDialog(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+
+                if (validationError != null &&
+                    (payload.isNotBlank() || target.isNotBlank())
+                ) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        // TODO(i18n): new key rule_invalid_input
+                        // (app, %1$s reason) replaces this
+                        // hardcoded placeholder in the wrap; see
+                        // leg C report.
+                        text = "Invalid rule: $validationError",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
 
                 if (showNoResolve) {
                     Spacer(modifier = Modifier.height(8.dp))

@@ -16,8 +16,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.tuxundl.android.R
@@ -25,6 +27,8 @@ import com.tuxundl.android.design.NetworkSettingsDesign
 import com.tuxundl.android.design.store.UiStore
 import com.tuxundl.android.service.model.AccessControlMode
 import com.tuxundl.android.service.store.ServiceStore
+import com.tuxundl.android.util.DnsAntiLeak
+import kotlinx.coroutines.launch
 import com.tuxundl.android.design.R as DesignR
 
 /** Compose version of the old NetworkSettingsDesign preference list. */
@@ -50,6 +54,9 @@ fun NetworkSettingsScreen(
     var systemProxy by remember { mutableStateOf(srvStore.systemProxy) }
     var tunStackMode by remember { mutableStateOf(srvStore.tunStackMode) }
     var accessControlMode by remember { mutableStateOf(srvStore.accessControlMode) }
+
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
 
     val optionsUnavailable = stringResource(DesignR.string.options_unavailable)
     LaunchedEffect(running) {
@@ -113,6 +120,13 @@ fun NetworkSettingsScreen(
                     onCheckedChange = {
                         dnsHijacking = it
                         srvStore.dnsHijacking = it
+                        // #21/#66: turning hijacking off by hand
+                        // while DNS leak protection is on turns
+                        // that switch off too, instead of leaving
+                        // it claiming protection DNS no longer has.
+                        scope.launch {
+                            DnsAntiLeak.onDnsHijackingChanged(context, it)
+                        }
                     },
                 )
 
