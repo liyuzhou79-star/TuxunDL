@@ -381,7 +381,7 @@
     <string name="privacy_log_retention_off">끄기</string>
     <string name="privacy_log_retention_days">%1$d일 보관</string>
     <string name="privacy_clipboard_clear">클립보드 자동 지우기</string>
-    <string name="privacy_clipboard_clear_summary">이 앱에서 복사한 내용은 60초 후 클립보드에서 지워집니다.</string>
+    <string name="privacy_clipboard_clear_summary">이 앱에서 복사한 내용은 클립보드에 그 내용이 그대로 있을 때만 60초 후 지워집니다. 앱이 백그라운드에서 클립보드를 읽을 수 없거나 60초 안에 프로세스가 종료되면 지워지지 않습니다. 나중에 복사한 내용을 실수로 지우지 않기 위해서입니다.</string>
     <string name="privacy_clipboard_copied">복사했습니다. 60초 후 자동으로 지워집니다</string>
     <string name="privacy_no_traffic_history">트래픽 기록 남기지 않기</string>
     <string name="privacy_no_traffic_history_summary">트래픽 통계를 저장하지 않으며, 그래프에는 현재 세션만 표시됩니다.</string>
@@ -762,4 +762,16 @@
     <string name="tor_log_handshake_failed">암호화 핸드셰이크가 성립되지 않았습니다. 브리지가 잘못됐거나 연결이 방해받고 있을 수 있습니다</string>
     <string name="tor_log_warning_generic">⚠ 경고가 있습니다. Tor가 계속 시도 중입니다(자세한 내용은 원본 로그 참조)</string>
     <string name="tor_log_error_generic">⛔ 오류가 발생했습니다(자세한 내용은 원본 로그 참조)</string>
+    <string name="operation_failed">작업 실패: %1$s</string>
+    <string name="logcat_service_unavailable">로그 서비스에 연결하지 못했습니다. 다시 시도하세요.</string>
+    <string name="ipv6_toggle_failed">IPv6 스위치를 저장하지 못해 이전 상태로 복원했습니다</string>
+    <string name="geofile_import_too_large">가져오기 실패: 파일이 512 MB 제한을 초과했습니다. 원본 파일은 변경되지 않았습니다.</string>
+    <string name="access_control_restart_timeout">프록시가 10초 안에 멈추지 않아 이 페이지를 닫았습니다. 앱 제어 변경 사항은 다음 연결 때 적용됩니다.</string>
+    <string name="vpn_permission_required_restart">다시 연결하려면 VPN 권한이 필요해 프록시가 자동으로 다시 시작되지 않았습니다.</string>
+    <string name="delete_file_confirm_title">\"%1$s\"을(를) 삭제할까요?</string>
+    <string name="delete_log_confirm_title">로그 \"%1$s\"을(를) 삭제할까요?</string>
+    <string name="delete_log_confirm_title_generic">이 로그를 삭제할까요?</string>
+    <string name="delete_confirm_body">삭제하면 되돌릴 수 없습니다.</string>
+    <string name="backup_import_too_large">백업 파일이 %1$d MB 제한을 초과해 가져오기를 취소했습니다.</string>
+    <string name="fetch_private_direct_note">" (LAN 주소, 직접 연결됨)"</string>
 </resources>

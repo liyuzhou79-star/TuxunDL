@@ -368,7 +368,7 @@
     <string name="privacy_log_retention_off">關閉</string>
     <string name="privacy_log_retention_days">保留 %1$d 天</string>
     <string name="privacy_clipboard_clear">剪貼簿自動清除</string>
-    <string name="privacy_clipboard_clear_summary">本應用程式複製的內容 60 秒後自動從剪貼簿清除。</string>
+    <string name="privacy_clipboard_clear_summary">本應用程式複製的內容會在 60 秒後自動清除，前提是剪貼簿裡仍是這份內容；應用程式退到後台讀不到剪貼簿、或程序在 60 秒內被結束時不會清除，以免誤刪你後來複製的內容。</string>
     <string name="privacy_clipboard_copied">已複製，60 秒後自動清除</string>
     <string name="privacy_no_traffic_history">不記流量歷史</string>
     <string name="privacy_no_traffic_history_summary">不儲存流量統計，流量圖只顯示目前工作階段。</string>
@@ -763,4 +763,16 @@
     <string name="tor_log_handshake_failed">加密握手沒談成，可能是橋不對，或者連接被干擾了</string>
     <string name="tor_log_warning_generic">⚠ 有一條警告，Tor 還在繼續嘗試（細節看原始日誌）</string>
     <string name="tor_log_error_generic">⛔ 出了一條錯誤（細節看原始日誌）</string>
+    <string name="operation_failed">操作失敗：%1$s</string>
+    <string name="logcat_service_unavailable">日誌服務連接失敗，請重試</string>
+    <string name="ipv6_toggle_failed">IPv6 開關沒保存成功，已恢復原來的狀態</string>
+    <string name="geofile_import_too_large">匯入失敗：檔案超過 512 MB 上限，原檔案沒有改動</string>
+    <string name="access_control_restart_timeout">代理沒有在 10 秒內停下，已直接退出；應用控制的改動會在下次連接時生效</string>
+    <string name="vpn_permission_required_restart">需要 VPN 授權才能重新連接，代理沒有自動重啟</string>
+    <string name="delete_file_confirm_title">刪除「%1$s」？</string>
+    <string name="delete_log_confirm_title">刪除日誌「%1$s」？</string>
+    <string name="delete_log_confirm_title_generic">刪除這份日誌？</string>
+    <string name="delete_confirm_body">刪除後無法恢復。</string>
+    <string name="backup_import_too_large">備份檔案超過 %1$d MB 上限，已取消匯入。</string>
+    <string name="fetch_private_direct_note">（區域網路地址，已直連）</string>
 </resources>

@@ -109,6 +109,7 @@ class LogcatActivity : BaseActivity<LogcatDesign>() {
         }
 
         uiState.streaming = false
+        uiState.logFileName = file.fileName
         uiState.messages = messages
         refreshFiltered()
 

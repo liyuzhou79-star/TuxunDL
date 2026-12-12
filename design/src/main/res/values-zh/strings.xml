@@ -321,4 +321,5 @@
     <string name="tun_stack_system">系统协议栈</string>
     <string name="tor_mode">洋葱路由</string>
     <string name="tor_mode_menu">洋葱路由（Tor）</string>
+    <string name="script_mode">脚本模式</string>
 </resources>

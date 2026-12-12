@@ -381,7 +381,7 @@
     <string name="privacy_log_retention_off">Tắt</string>
     <string name="privacy_log_retention_days">Giữ %1$d ngày</string>
     <string name="privacy_clipboard_clear">Tự động xóa bộ nhớ tạm</string>
-    <string name="privacy_clipboard_clear_summary">Nội dung sao chép trong ứng dụng này sẽ bị xóa khỏi bộ nhớ tạm sau 60 giây.</string>
+    <string name="privacy_clipboard_clear_summary">Nội dung sao chép trong ứng dụng này sẽ bị xóa sau 60 giây, miễn là bộ nhớ tạm vẫn chứa đúng nội dung đó. Nếu ứng dụng ở nền và không đọc được bộ nhớ tạm, hoặc tiến trình của nó kết thúc trong 60 giây đó, sẽ không có gì bị xóa — để không xóa nhầm nội dung bạn sao chép sau đó.</string>
     <string name="privacy_clipboard_copied">Đã sao chép — sẽ tự xóa sau 60 giây</string>
     <string name="privacy_no_traffic_history">Không ghi lịch sử lưu lượng</string>
     <string name="privacy_no_traffic_history_summary">Thống kê lưu lượng không được lưu; biểu đồ chỉ hiển thị phiên hiện tại.</string>
@@ -762,4 +762,16 @@
     <string name="tor_log_handshake_failed">Bắt tay mã hóa thất bại; cầu nối có thể sai hoặc kết nối đang bị can thiệp</string>
     <string name="tor_log_warning_generic">⚠ Có một cảnh báo; Tor vẫn đang thử (chi tiết xem nhật ký gốc)</string>
     <string name="tor_log_error_generic">⛔ Có một lỗi (chi tiết xem nhật ký gốc)</string>
+    <string name="operation_failed">Thao tác thất bại: %1$s</string>
+    <string name="logcat_service_unavailable">Không kết nối được tới dịch vụ nhật ký. Vui lòng thử lại.</string>
+    <string name="ipv6_toggle_failed">Không lưu được công tắc IPv6; đã khôi phục trạng thái trước đó</string>
+    <string name="geofile_import_too_large">Nhập thất bại: tệp vượt quá giới hạn 512 MB. Tệp gốc không bị thay đổi.</string>
+    <string name="access_control_restart_timeout">Proxy không dừng trong 10 giây nên trang này đã đóng. Thay đổi kiểm soát ứng dụng sẽ có hiệu lực ở lần kết nối tiếp theo.</string>
+    <string name="vpn_permission_required_restart">Cần quyền VPN để kết nối lại nên proxy không tự khởi động lại.</string>
+    <string name="delete_file_confirm_title">Xóa \"%1$s\"?</string>
+    <string name="delete_log_confirm_title">Xóa nhật ký \"%1$s\"?</string>
+    <string name="delete_log_confirm_title_generic">Xóa nhật ký này?</string>
+    <string name="delete_confirm_body">Không thể hoàn tác.</string>
+    <string name="backup_import_too_large">Tệp sao lưu vượt quá giới hạn %1$d MB. Đã hủy nhập.</string>
+    <string name="fetch_private_direct_note">" (địa chỉ LAN, đã kết nối trực tiếp)"</string>
 </resources>

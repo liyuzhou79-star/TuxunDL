@@ -2,6 +2,7 @@ package com.tuxundl.android.service.clash.module
 
 import android.app.PendingIntent
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import androidx.core.app.NotificationChannelCompat
 import androidx.core.app.NotificationCompat
@@ -11,6 +12,9 @@ import com.tuxundl.android.common.compat.pendingIntentFlags
 import com.tuxundl.android.common.compat.startForegroundCompat
 import com.tuxundl.android.common.constants.Components
 import com.tuxundl.android.common.constants.Intents
+import com.tuxundl.android.common.log.Log
+import com.tuxundl.android.common.util.withAppLanguage
+import com.tuxundl.android.service.KillSwitchNotification
 import com.tuxundl.android.service.R
 import com.tuxundl.android.service.StatusProvider
 import com.tuxundl.android.service.store.ServiceStore
@@ -18,6 +22,11 @@ import kotlinx.coroutines.channels.Channel
 
 class StaticNotificationModule(service: Service) : Module<Unit>(service) {
     private val store = ServiceStore(service)
+
+    // #100: see DynamicNotificationModule.langContext — strings go
+    // through this re-wrappable context, not the service context
+    // frozen in the process-start language.
+    private var langContext: Context = service
 
     private val builder = NotificationCompat.Builder(service, CHANNEL_ID)
         .setSmallIcon(R.drawable.ic_logo_tuxundl)
@@ -50,7 +59,7 @@ class StaticNotificationModule(service: Service) : Module<Unit>(service) {
         val notification = if (hideDetails) {
             builder
                 .setContentTitle(
-                    service.getString(
+                    langContext.getString(
                         R.string.privacy_notification_connected
                     )
                 )
@@ -59,15 +68,15 @@ class StaticNotificationModule(service: Service) : Module<Unit>(service) {
                 .build()
         } else {
             val profileName = StatusProvider.currentProfile
-                ?: service.getString(R.string.notification_no_profile)
+                ?: langContext.getString(R.string.notification_no_profile)
 
             builder
                 .setContentTitle(
-                    service.getString(
+                    langContext.getString(
                         R.string.notification_title_running, profileName
                     )
                 )
-                .setContentText(service.getText(R.string.running))
+                .setContentText(langContext.getText(R.string.running))
                 .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
                 .build()
         }
@@ -84,10 +93,32 @@ class StaticNotificationModule(service: Service) : Module<Unit>(service) {
             addAction(Intents.ACTION_PRIVACY_NOTIFICATION_CHANGED)
         }
 
+        val languageChanged = receiveBroadcast(capacity = Channel.CONFLATED) {
+            addAction(Intents.ACTION_LANGUAGE_CHANGED)
+        }
+
         while (true) {
             kotlinx.coroutines.selects.select<Unit> {
                 loaded.onReceive { render() }
                 privacyChanged.onReceive { render() }
+                languageChanged.onReceive {
+                    // #100: re-wrap in the new language, rename the
+                    // channel to match and repost; never let a
+                    // failure here kill the module.
+                    runCatching {
+                        val tag =
+                            it.getStringExtra(Intents.EXTRA_LANGUAGE) ?: ""
+                        langContext = service.withAppLanguage(tag)
+                        createNotificationChannel(service, langContext)
+                        if (store.killSwitchBlackhole) {
+                            KillSwitchNotification.repost(service, tag)
+                        } else {
+                            render()
+                        }
+                    }.onFailure { e ->
+                        Log.w("Language refresh failed: $e", e)
+                    }
+                }
             }
         }
     }
@@ -95,12 +126,15 @@ class StaticNotificationModule(service: Service) : Module<Unit>(service) {
     companion object {
         const val CHANNEL_ID = "clash_status_channel"
 
-        fun createNotificationChannel(service: Service) {
+        fun createNotificationChannel(
+            service: Service,
+            context: Context = service,
+        ) {
             NotificationManagerCompat.from(service).createNotificationChannel(
                 NotificationChannelCompat.Builder(
                     CHANNEL_ID,
                     NotificationManagerCompat.IMPORTANCE_LOW
-                ).setName(service.getText(R.string.clash_service_status_channel)).build()
+                ).setName(context.getText(R.string.clash_service_status_channel)).build()
             )
         }
 

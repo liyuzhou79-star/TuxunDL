@@ -381,7 +381,7 @@
     <string name="privacy_log_retention_off">オフ</string>
     <string name="privacy_log_retention_days">%1$d 日間保持</string>
     <string name="privacy_clipboard_clear">クリップボードを自動消去</string>
-    <string name="privacy_clipboard_clear_summary">このアプリでコピーした内容は 60 秒後にクリップボードから消去されます。</string>
+    <string name="privacy_clipboard_clear_summary">このアプリでコピーした内容は、クリップボードにその内容が残っている場合に限り 60 秒後に消去されます。アプリがバックグラウンドでクリップボードを読めない場合や、60 秒以内にプロセスが終了した場合は消去されません。後からコピーした内容を誤って消さないためです。</string>
     <string name="privacy_clipboard_copied">コピーしました。60 秒後に自動で消去されます</string>
     <string name="privacy_no_traffic_history">通信量の履歴を記録しない</string>
     <string name="privacy_no_traffic_history_summary">通信量の統計を保存せず、グラフには現在のセッションだけが表示されます。</string>
@@ -762,4 +762,16 @@
     <string name="tor_log_handshake_failed">暗号化ハンドシェイクが成立しませんでした。ブリッジが違うか、接続が妨害されている可能性があります</string>
     <string name="tor_log_warning_generic">⚠ 警告があります。Tor は試行を続けています（詳細は生ログを参照）</string>
     <string name="tor_log_error_generic">⛔ エラーが発生しました（詳細は生ログを参照）</string>
+    <string name="operation_failed">操作に失敗しました: %1$s</string>
+    <string name="logcat_service_unavailable">ログサービスに接続できませんでした。もう一度お試しください。</string>
+    <string name="ipv6_toggle_failed">IPv6 スイッチを保存できませんでした。元の状態に戻しました</string>
+    <string name="geofile_import_too_large">インポートに失敗しました: ファイルが 512 MB の上限を超えています。元のファイルは変更されていません。</string>
+    <string name="access_control_restart_timeout">プロキシが 10 秒以内に停止しなかったため、このページを閉じました。アプリ制御の変更は次回接続時に有効になります。</string>
+    <string name="vpn_permission_required_restart">再接続には VPN の許可が必要なため、プロキシは自動で再起動されませんでした。</string>
+    <string name="delete_file_confirm_title">「%1$s」を削除しますか？</string>
+    <string name="delete_log_confirm_title">ログ「%1$s」を削除しますか？</string>
+    <string name="delete_log_confirm_title_generic">このログを削除しますか？</string>
+    <string name="delete_confirm_body">削除すると元に戻せません。</string>
+    <string name="backup_import_too_large">バックアップファイルが %1$d MB の上限を超えているため、インポートをキャンセルしました。</string>
+    <string name="fetch_private_direct_note">" （LAN アドレスのため直接接続）"</string>
 </resources>

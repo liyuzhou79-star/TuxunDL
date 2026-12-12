@@ -381,7 +381,7 @@
     <string name="privacy_log_retention_off">Выкл.</string>
     <string name="privacy_log_retention_days">Хранить %1$d дн.</string>
     <string name="privacy_clipboard_clear">Автоматически очищать буфер обмена</string>
-    <string name="privacy_clipboard_clear_summary">Содержимое, скопированное в этом приложении, удаляется из буфера обмена через 60 секунд.</string>
+    <string name="privacy_clipboard_clear_summary">Содержимое, скопированное в этом приложении, очищается через 60 секунд, только если в буфере обмена всё ещё оно. Если приложение в фоне и не может прочитать буфер обмена или его процесс завершится в течение этих 60 секунд, ничего не очищается — чтобы случайно не удалить то, что вы скопировали позже.</string>
     <string name="privacy_clipboard_copied">Скопировано — будет удалено через 60 секунд</string>
     <string name="privacy_no_traffic_history">Не записывать историю трафика</string>
     <string name="privacy_no_traffic_history_summary">Статистика трафика не сохраняется; график показывает только текущий сеанс.</string>
@@ -762,4 +762,16 @@
     <string name="tor_log_handshake_failed">Рукопожатие шифрования не удалось; мост может быть неверным или соединение подвергается помехам</string>
     <string name="tor_log_warning_generic">⚠ Есть предупреждение; Tor продолжает попытки (подробности в исходном журнале)</string>
     <string name="tor_log_error_generic">⛔ Произошла ошибка (подробности в исходном журнале)</string>
+    <string name="operation_failed">Операция не выполнена: %1$s</string>
+    <string name="logcat_service_unavailable">Не удалось подключиться к службе журналов. Попробуйте ещё раз.</string>
+    <string name="ipv6_toggle_failed">Не удалось сохранить переключатель IPv6; восстановлено прежнее состояние</string>
+    <string name="geofile_import_too_large">Импорт не выполнен: файл превышает лимит 512 МБ. Исходный файл не изменён.</string>
+    <string name="access_control_restart_timeout">Прокси не остановился за 10 секунд, поэтому страница закрыта. Изменения управления приложениями вступят в силу при следующем подключении.</string>
+    <string name="vpn_permission_required_restart">Для повторного подключения нужно разрешение VPN, поэтому прокси не перезапущен автоматически.</string>
+    <string name="delete_file_confirm_title">Удалить «%1$s»?</string>
+    <string name="delete_log_confirm_title">Удалить журнал «%1$s»?</string>
+    <string name="delete_log_confirm_title_generic">Удалить этот журнал?</string>
+    <string name="delete_confirm_body">Это действие нельзя отменить.</string>
+    <string name="backup_import_too_large">Файл бэкапа превышает лимит %1$d МБ. Импорт отменён.</string>
+    <string name="fetch_private_direct_note">" (адрес локальной сети, подключено напрямую)"</string>
 </resources>
