@@ -132,6 +132,7 @@ object TorLocalStore {
         return synchronized(lock) { loadBridgesLocked(context) }
     }
 
+    @RequiresApi(Build.VERSION_CODES.M)
     private fun loadBridgesLocked(context: Context): List<String> {
         val stored = newPrefs(context).getString(KEY_BRIDGES, null)
         if (stored != null) {
@@ -240,6 +241,7 @@ object TorLocalStore {
      * back decrypts identical. False leaves prior state as the
      * caller found it (a bad copy is rolled back).
      */
+    @RequiresApi(Build.VERSION_CODES.M)
     private fun writeNewLocked(context: Context, raw: String): Boolean {
         return try {
             val prefs = newPrefs(context)
