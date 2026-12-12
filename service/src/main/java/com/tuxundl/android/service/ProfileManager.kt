@@ -119,7 +119,16 @@ class ProfileManager(private val context: Context) : IProfileManager,
 
         if (AgeKeyStore.isSupported()) {
             try {
-                AgeKeyStore.get(context, uuid)?.let { AgeKeyStore.put(context, newUUID, it) }
+                // #69: an unreadable key clones as no key (the
+                // original keeps its own); log it instead of
+                // silently producing a keyless clone.
+                when (val result = AgeKeyStore.read(context, uuid)) {
+                    is AgeKeyStore.ReadResult.Value ->
+                        AgeKeyStore.put(context, newUUID, result.key)
+                    AgeKeyStore.ReadResult.Unreadable ->
+                        Log.w("Clone Age key skipped for $newUUID: store unreadable")
+                    else -> Unit
+                }
             } catch (e: Exception) {
                 // Best-effort: the original keeps its key; the clone
                 // can have one re-entered on its edit page.
@@ -137,7 +146,18 @@ class ProfileManager(private val context: Context) : IProfileManager,
         // updated (name/source/interval), and the old key stays in
         // the store for the next save to retry. A null key means the
         // user cleared it, so the store entry is deleted.
-        if (AgeKeyStore.isSupported()) {
+        //
+        // #69: two cases must NOT touch the entry at all: the
+        // KEEP_EXISTING sentinel (the edit page could not read the
+        // key when it opened, so its empty field says nothing about
+        // the user's intent), and a null arriving while the store
+        // is unreadable (deleting then would be acting on a guess;
+        // the entry survives until a save that can actually read).
+        val keepExistingKey = ageSecretKey == AgeKeyStore.KEEP_EXISTING ||
+            (ageSecretKey == null && AgeKeyStore.isSupported() &&
+                AgeKeyStore.read(context, uuid) ==
+                AgeKeyStore.ReadResult.Unreadable)
+        if (AgeKeyStore.isSupported() && !keepExistingKey) {
             try {
                 AgeKeyStore.put(context, uuid, ageSecretKey)
             } catch (e: Exception) {
@@ -164,7 +184,13 @@ class ProfileManager(private val context: Context) : IProfileManager,
                     total = 0,
                     download = 0,
                     expire = 0,
-                    ageSecretKey = if (AgeKeyStore.isSupported()) null else ageSecretKey,
+                    ageSecretKey = if (AgeKeyStore.isSupported()) {
+                        null
+                    } else {
+                        ageSecretKey?.takeIf {
+                            it != AgeKeyStore.KEEP_EXISTING
+                        }
+                    },
                 )
             )
         } else {
@@ -176,7 +202,13 @@ class ProfileManager(private val context: Context) : IProfileManager,
                 total = 0,
                 download = 0,
                 expire = 0,
-                ageSecretKey = if (AgeKeyStore.isSupported()) null else ageSecretKey,
+                ageSecretKey = if (AgeKeyStore.isSupported()) {
+                    null
+                } else {
+                    ageSecretKey?.takeIf {
+                        it != AgeKeyStore.KEEP_EXISTING
+                    }
+                },
             )
 
             PendingDao().update(newPending)

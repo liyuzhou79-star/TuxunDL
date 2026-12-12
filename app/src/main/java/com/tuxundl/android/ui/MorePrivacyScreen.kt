@@ -469,10 +469,14 @@ fun MorePrivacyScreen(
             SettingsSwitchCard(
                 icon = DesignR.drawable.ic_baseline_hide,
                 title = stringResource(DesignR.string.hide_app_icon_title),
+                // #61: the summary used to print the current
+                // recovery code in plain text; it now only says
+                // whether a custom code is set.
                 summary = stringResource(
-                    R.string.hide_icon_summary,
-                    state.hideIconRecoveryCode.ifEmpty {
-                        UiStore.DEFAULT_RECOVERY_CODE
+                    if (state.hideIconRecoveryCode.isEmpty()) {
+                        R.string.hide_icon_summary_default
+                    } else {
+                        R.string.hide_icon_summary_custom
                     },
                 ),
                 checked = state.hideAppIcon,
@@ -606,6 +610,17 @@ fun MorePrivacyScreen(
                 },
             )
 
+            // #71: the plain-text boundary, stated where the
+            // privacy switches live instead of only in an audit.
+            Text(
+                text = stringResource(
+                    R.string.privacy_credential_storage_note,
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+
             Spacer(modifier = Modifier.height(12.dp))
         }
     }
@@ -653,7 +668,8 @@ fun MorePrivacyScreen(
     if (showClearRecords) {
         ClearRecordsDialog(
             noTrafficHistory = state.noTrafficHistory,
-            onConfirm = { logs, crash, traffic, saved ->
+            onConfirm = { logs, crash, traffic, saved,
+                autoBackups, webView, widget, tor ->
                 showClearRecords = false
                 screenScope.launch {
                     val cleared = runCatching {
@@ -663,6 +679,10 @@ fun MorePrivacyScreen(
                             crash = crash,
                             traffic = traffic,
                             saved = saved,
+                            autoBackups = autoBackups,
+                            webView = webView,
+                            widget = widget,
+                            tor = tor,
                         )
                     }.getOrDefault(0)
                     if (cleared > 0) {
@@ -820,9 +840,12 @@ private fun RelockPickerDialog(
 }
 
 /**
- * One-key clear (1.7.24): category checkboxes — logs, crash
- * records and traffic statistics start checked, saved connections
- * (data the user collected on purpose) start unchecked. While
+ * One-key clear (1.7.24, expanded 1.7.28 #68): category
+ * checkboxes — logs, crash records, traffic statistics, browser
+ * data, widget cache and Tor cache start checked; saved
+ * connections (data the user collected on purpose) and automatic
+ * backups (subscription links, but also the safety net) start
+ * unchecked. While
  * "do not record traffic history" is on there is no traffic
  * history to clear, so that row is disabled and says so.
  */
@@ -834,6 +857,10 @@ private fun ClearRecordsDialog(
         crash: Boolean,
         traffic: Boolean,
         saved: Boolean,
+        autoBackups: Boolean,
+        webView: Boolean,
+        widget: Boolean,
+        tor: Boolean,
     ) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -841,6 +868,13 @@ private fun ClearRecordsDialog(
     var crash by remember { mutableStateOf(true) }
     var traffic by remember { mutableStateOf(true) }
     var saved by remember { mutableStateOf(false) }
+    // #68: automatic backups hold subscription links and are the
+    // user's safety net, so they start unchecked; the browser /
+    // widget / Tor traces are pure residue and start checked.
+    var autoBackups by remember { mutableStateOf(false) }
+    var webView by remember { mutableStateOf(true) }
+    var widget by remember { mutableStateOf(true) }
+    var tor by remember { mutableStateOf(true) }
     val effectiveTraffic = traffic && !noTrafficHistory
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -848,7 +882,11 @@ private fun ClearRecordsDialog(
             Text(text = stringResource(R.string.privacy_clear_records))
         },
         text = {
-            Column {
+            Column(
+                modifier = Modifier.verticalScroll(
+                    rememberScrollState(),
+                ),
+            ) {
                 ClearCheckRow(
                     label = stringResource(R.string.privacy_clear_logs),
                     checked = logs,
@@ -882,13 +920,55 @@ private fun ClearRecordsDialog(
                     enabled = true,
                     onCheckedChange = { saved = it },
                 )
+                ClearCheckRow(
+                    label = stringResource(
+                        R.string.privacy_clear_auto_backups,
+                    ),
+                    checked = autoBackups,
+                    enabled = true,
+                    onCheckedChange = { autoBackups = it },
+                )
+                ClearCheckRow(
+                    label = stringResource(
+                        R.string.privacy_clear_webview,
+                    ),
+                    checked = webView,
+                    enabled = true,
+                    onCheckedChange = { webView = it },
+                )
+                ClearCheckRow(
+                    label = stringResource(
+                        R.string.privacy_clear_widget_cache,
+                    ),
+                    checked = widget,
+                    enabled = true,
+                    onCheckedChange = { widget = it },
+                )
+                ClearCheckRow(
+                    label = stringResource(
+                        R.string.privacy_clear_tor_cache,
+                    ),
+                    checked = tor,
+                    enabled = true,
+                    onCheckedChange = { tor = it },
+                )
             }
         },
         confirmButton = {
             TextButton(
-                enabled = logs || crash || effectiveTraffic || saved,
+                enabled = logs || crash || effectiveTraffic || saved ||
+                    autoBackups || webView || widget || tor,
                 onClick = {
-                    onConfirm(logs, crash, effectiveTraffic, saved)
+                    onConfirm(
+                        logs,
+                        crash,
+                        effectiveTraffic,
+                        saved,
+                        autoBackups,
+                        webView,
+                        widget,
+                        tor,
+                    )
                 },
             ) {
                 Text(
@@ -1018,12 +1098,22 @@ private suspend fun clearSelectedRecords(
     crash: Boolean,
     traffic: Boolean,
     saved: Boolean,
+    autoBackups: Boolean,
+    webView: Boolean,
+    widget: Boolean,
+    tor: Boolean,
 ): Int = withContext(Dispatchers.IO) {
     val categories = buildSet {
         if (logs) add(PrivacyCleanup.ClearCategory.Logs)
         if (crash) add(PrivacyCleanup.ClearCategory.CrashRecords)
         if (traffic) add(PrivacyCleanup.ClearCategory.Traffic)
         if (saved) add(PrivacyCleanup.ClearCategory.SavedConnections)
+        if (autoBackups) {
+            add(PrivacyCleanup.ClearCategory.AutoBackups)
+        }
+        if (webView) add(PrivacyCleanup.ClearCategory.WebViewData)
+        if (widget) add(PrivacyCleanup.ClearCategory.WidgetCache)
+        if (tor) add(PrivacyCleanup.ClearCategory.TorCache)
     }
     PrivacyCleanup.clear(context, categories)
 }

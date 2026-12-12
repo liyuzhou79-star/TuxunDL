@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import com.tuxundl.android.common.compat.registerReceiverCompat
 import com.tuxundl.android.common.constants.Intents
+import com.tuxundl.android.common.constants.Permissions
 import com.tuxundl.android.common.log.Log
 import java.util.*
 
@@ -65,17 +66,23 @@ class Broadcasts(private val context: Application) {
                     receivers.forEach {
                         it.onProfileChanged()
                     }
-                Intents.ACTION_PROFILE_UPDATE_COMPLETED ->
+                // #62: a missing or malformed UUID extra must not
+                // crash the UI process in onReceive; observers
+                // already accept a null uuid.
+                Intents.ACTION_PROFILE_UPDATE_COMPLETED -> {
+                    val uuid = parseUuid(intent)
                     receivers.forEach {
-                        it.onProfileUpdateCompleted(
-                            UUID.fromString(intent.getStringExtra(Intents.EXTRA_UUID)))
+                        it.onProfileUpdateCompleted(uuid)
                     }
-                Intents.ACTION_PROFILE_UPDATE_FAILED ->
+                }
+                Intents.ACTION_PROFILE_UPDATE_FAILED -> {
+                    val uuid = parseUuid(intent)
                     receivers.forEach {
                         it.onProfileUpdateFailed(
-                            UUID.fromString(intent.getStringExtra(Intents.EXTRA_UUID)),
+                            uuid,
                             intent.getStringExtra(Intents.EXTRA_FAIL_REASON))
                     }
+                }
                 Intents.ACTION_PROFILE_LOADED -> {
                     receivers.forEach {
                         it.onProfileLoaded()
@@ -98,11 +105,22 @@ class Broadcasts(private val context: Application) {
         receivers.remove(observer)
     }
 
+    private fun parseUuid(intent: Intent): UUID? =
+        runCatching {
+            UUID.fromString(intent.getStringExtra(Intents.EXTRA_UUID))
+        }.getOrNull()
+
     fun register() {
         if (registered)
             return
 
         try {
+            // #62: require the self-broadcast permission, like
+            // TileService and the service modules already do.
+            // Without it the receiver was exported on API 33+ and
+            // any app could forge "stopped" / "update failed" by
+            // setting the target package to ours (the package check
+            // in onReceive is sender-filled and proves nothing).
             context.registerReceiverCompat(broadcastReceiver, IntentFilter().apply {
                 addAction(Intents.ACTION_SERVICE_RECREATED)
                 addAction(Intents.ACTION_CLASH_STARTING)
@@ -113,7 +131,12 @@ class Broadcasts(private val context: Application) {
                 addAction(Intents.ACTION_PROFILE_UPDATE_FAILED)
                 addAction(Intents.ACTION_PROFILE_LOADED)
                 addAction(Intents.ACTION_PROFILE_LOAD_FAILED)
-            })
+            }, Permissions.RECEIVE_SELF_BROADCASTS, null)
+
+            // #62: the flag was never set, so unregister() always
+            // early-returned and a second register() stacked a
+            // duplicate receiver.
+            registered = true
 
             clashRunning = StatusClient(context).currentProfile() != null
         } catch (e: Exception) {
@@ -131,6 +154,8 @@ class Broadcasts(private val context: Application) {
             clashRunning = false
         } catch (e: Exception) {
             Log.w("Unregister global receiver: $e", e)
+        } finally {
+            registered = false
         }
     }
 }

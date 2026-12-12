@@ -13,6 +13,7 @@ import com.tuxundl.android.common.compat.pendingIntentFlags
 import com.tuxundl.android.common.compat.startForegroundCompat
 import com.tuxundl.android.common.constants.Components
 import com.tuxundl.android.common.constants.Intents
+import com.tuxundl.android.service.store.ServiceStore
 import com.tuxundl.android.service.util.sendBroadcastSelf
 
 /**
@@ -21,10 +22,11 @@ import com.tuxundl.android.service.util.sendBroadcastSelf
  * Posted on the same foreground notification id as the running
  * notification (nf_clash_status) so it replaces it, but on its own
  * high-importance channel: the user must notice that the network is
- * being held down. Visibility is public and the text carries no
- * profile name or traffic, so the hide-notification-details switch
- * does not apply here — this alert must stay readable on the lock
- * screen.
+ * being held down. The text carries no profile name or traffic.
+ * With hide-notification-details on (#67) the visibility drops to
+ * PRIVATE and the reason detail is omitted, so the lock screen
+ * shows that something needs attention without saying why; the
+ * channel stays high-importance either way.
  */
 object KillSwitchNotification {
     const val CHANNEL_ID = "kill_switch_alert_channel"
@@ -46,8 +48,13 @@ object KillSwitchNotification {
     private fun actionIntent(service: Service, action: String): Intent =
         Intent(action).setClass(service, KillSwitchReceiver::class.java)
 
-    private fun build(service: Service, reason: String) =
-        NotificationCompat.Builder(service, CHANNEL_ID)
+    private fun build(service: Service, reason: String): android.app.Notification {
+        // #67: honour hide-notification-details (see class doc).
+        val hideDetails = runCatching {
+            ServiceStore(service).privacyHideNotification
+        }.getOrDefault(false)
+
+        return NotificationCompat.Builder(service, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_logo_tuxundl)
             .setOngoing(true)
             .setColor(service.getColorCompat(R.color.color_tuxundl))
@@ -56,14 +63,20 @@ object KillSwitchNotification {
             .setOnlyAlertOnce(false)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_ERROR)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setVisibility(
+                if (hideDetails) {
+                    NotificationCompat.VISIBILITY_PRIVATE
+                } else {
+                    NotificationCompat.VISIBILITY_PUBLIC
+                }
+            )
             .setForegroundServiceBehavior(
                 NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE
             )
             .setContentTitle(service.getText(R.string.privacy_kill_switch_active))
             .setContentText(service.getText(R.string.privacy_kill_switch_active_body))
             .apply {
-                if (reason.isNotBlank()) {
+                if (reason.isNotBlank() && !hideDetails) {
                     setStyle(
                         NotificationCompat.BigTextStyle().bigText(
                             service.getString(
@@ -107,6 +120,7 @@ object KillSwitchNotification {
                 )
             )
             .build()
+    }
 
     /**
      * Show the alert as the foreground notification, replacing the

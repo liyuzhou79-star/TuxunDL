@@ -223,10 +223,30 @@ class ProfileWorker : BaseService() {
         )
     }
 
+    /**
+     * #67: the hide-notification-details switch covers the update
+     * notifications too, not just the connection one: no profile
+     * name anywhere and nothing on the lock screen
+     * (VISIBILITY_SECRET, same as the connection notification).
+     */
+    private val hideDetails: Boolean
+        get() = runCatching {
+            ServiceStore(this).privacyHideNotification
+        }.getOrDefault(false)
+
+    /** Profile name for a notification, or the app name when hidden. */
+    private fun displayName(name: String): String =
+        if (hideDetails) getString(R.string.launch_name) else name
+
     private fun foreground() {
         val notification = NotificationCompat.Builder(this, SERVICE_CHANNEL)
             .setContentTitle(getString(R.string.profile_updater))
             .setContentText(getString(R.string.running))
+            .apply {
+                if (hideDetails) {
+                    setVisibility(NotificationCompat.VISIBILITY_SECRET)
+                }
+            }
             .setColor(getColorCompat(R.color.color_tuxundl))
             .setSmallIcon(R.drawable.ic_logo_tuxundl)
             .setOngoing(true)
@@ -241,7 +261,12 @@ class ProfileWorker : BaseService() {
 
         val notification = NotificationCompat.Builder(this, STATUS_CHANNEL)
             .setContentTitle(getString(R.string.profile_updating))
-            .setContentText(name)
+            .setContentText(displayName(name))
+            .apply {
+                if (hideDetails) {
+                    setVisibility(NotificationCompat.VISIBILITY_SECRET)
+                }
+            }
             .setColor(getColorCompat(R.color.color_tuxundl))
             .setSmallIcon(R.drawable.ic_logo_tuxundl)
             .setOngoing(true)
@@ -276,6 +301,13 @@ class ProfileWorker : BaseService() {
             .setContentIntent(intent)
             .setAutoCancel(true)
             .setGroup(RESULT_CHANNEL)
+            .apply {
+                // #67: success/failure results name the profile;
+                // with details hidden they stay off the lock screen.
+                if (hideDetails) {
+                    setVisibility(NotificationCompat.VISIBILITY_SECRET)
+                }
+            }
     }
 
     private fun completed(uuid: UUID, name: String, privateDirect: Boolean = false) {
@@ -284,7 +316,10 @@ class ProfileWorker : BaseService() {
         // 1.7.22: a private-IP subscription fetched direct on
         // purpose; say so in the result instead of implying it
         // went through the proxy.
-        val text = getString(R.string.format_update_complete, name) +
+        val text = getString(
+            R.string.format_update_complete,
+            displayName(name),
+        ) +
             if (privateDirect) "（局域网地址，已直连）" else ""
 
         val notification = resultBuilder(id, uuid)
@@ -299,7 +334,14 @@ class ProfileWorker : BaseService() {
     }
 
     private fun failed(uuid: UUID, name: String, reason: String) {
-        notifyFailure(uuid, getString(R.string.format_update_failure, name, reason))
+        notifyFailure(
+            uuid,
+            getString(
+                R.string.format_update_failure,
+                displayName(name),
+                reason,
+            ),
+        )
 
         sendProfileUpdateFailed(uuid, reason)
     }
@@ -311,7 +353,13 @@ class ProfileWorker : BaseService() {
     private fun failedRetry(uuid: UUID, name: String, reason: String, nextTime: Long, attempt: Int) {
         notifyFailure(
             uuid,
-            getString(R.string.format_update_failure_retry, name, reason, formatNextTime(nextTime), attempt)
+            getString(
+                R.string.format_update_failure_retry,
+                displayName(name),
+                reason,
+                formatNextTime(nextTime),
+                attempt,
+            )
         )
 
         sendProfileUpdateFailed(uuid, reason)
@@ -320,7 +368,12 @@ class ProfileWorker : BaseService() {
     private fun failedFinal(uuid: UUID, name: String, reason: String, nextTime: Long) {
         notifyFailure(
             uuid,
-            getString(R.string.format_update_failure_final, name, reason, formatNextTime(nextTime))
+            getString(
+                R.string.format_update_failure_final,
+                displayName(name),
+                reason,
+                formatNextTime(nextTime),
+            )
         )
 
         sendProfileUpdateFailed(uuid, reason)
