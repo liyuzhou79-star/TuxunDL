@@ -317,10 +317,13 @@ class ProfileWorker : BaseService() {
         // purpose; say so in the result instead of implying it
         // went through the proxy.
         val text = getString(
-            R.string.format_update_complete,
+            if (privateDirect) {
+                R.string.format_update_complete_private_direct
+            } else {
+                R.string.format_update_complete
+            },
             displayName(name),
-        ) +
-            if (privateDirect) "（局域网地址，已直连）" else ""
+        )
 
         val notification = resultBuilder(id, uuid)
             .setContentTitle(getString(R.string.update_successfully))

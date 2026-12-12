@@ -187,7 +187,7 @@ object ProfileProcessor {
                     val imported = ImportedDao().queryByUUID(snapshot.uuid)
                     if (imported != snapshot) {
                         throw IllegalStateException(
-                            "订阅在更新期间已被修改或删除，本次更新已取消（不会用旧内容覆盖）"
+                            context.getString(R.string.profile_update_cancelled_changed)
                         )
                     }
 
@@ -347,7 +347,7 @@ object ProfileProcessor {
                 return FetchRoute(0, null, privateDirect = false)
             }
 
-            val (port, auth) = resolveMixedPort()
+            val (port, auth) = resolveMixedPort(context)
             return FetchRoute(port, auth, privateDirect = false)
         }
 
@@ -361,11 +361,11 @@ object ProfileProcessor {
             }
 
             throw IllegalStateException(
-                "订阅更新走代理已开启，但代理未连接，已取消更新（不会直连）"
+                context.getString(R.string.profile_fetch_proxy_not_connected)
             )
         }
 
-        val (port, auth) = resolveMixedPort()
+        val (port, auth) = resolveMixedPort(context)
         return FetchRoute(port, auth, privateDirect = false)
     }
 
@@ -394,7 +394,7 @@ object ProfileProcessor {
      * local listener. No override port is an error, not a reason
      * to guess or go direct.
      */
-    private fun resolveMixedPort(): Pair<Int, String?> {
+    private fun resolveMixedPort(context: Context): Pair<Int, String?> {
         val session = Clash.queryOverride(Clash.OverrideSlot.Session)
         val persist = Clash.queryOverride(Clash.OverrideSlot.Persist)
 
@@ -406,8 +406,7 @@ object ProfileProcessor {
 
         if (port == null || port !in 1..65535) {
             throw IllegalStateException(
-                "订阅更新走代理已开启，但找不到混合端口：" +
-                    "请在覆写设置里填写混合端口后重试（不会直连）"
+                context.getString(R.string.profile_fetch_no_mixed_port)
             )
         }
 

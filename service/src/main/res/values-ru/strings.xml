@@ -43,4 +43,9 @@
     <string name="cn_direct_streaming_skip">Эта подписка использует потоковый синтаксис rules, прямое подключение для Китая вставить нельзя</string>
     <string name="cn_direct_assets_missing">Прямое подключение для Китая не действует: не удалось подготовить встроенные наборы правил</string>
     <string name="cn_direct_inject_failed">Не удалось применить прямое подключение для Китая: файл конфигурации нельзя прочитать или записать</string>
+    <!-- Profile fetch route (1.7.29 #98) -->
+    <string name="profile_update_cancelled_changed">Профиль был изменён или удалён во время обновления; обновление отменено (старое содержимое не перезапишет его)</string>
+    <string name="profile_fetch_proxy_not_connected">Получение обновлений профиля через прокси включено, но прокси не подключён; обновление отменено (напрямую не пойдёт)</string>
+    <string name="profile_fetch_no_mixed_port">Получение обновлений профиля через прокси включено, но mixed-порт не найден: укажите mixed-порт в настройках переопределения и повторите (напрямую не пойдёт)</string>
+    <string name="format_update_complete_private_direct">Обновление %1$s завершено (LAN-адрес, прямое соединение)</string>
 </resources>

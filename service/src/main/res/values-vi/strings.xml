@@ -41,4 +41,9 @@
     <string name="cn_direct_streaming_skip">Đăng ký này dùng cú pháp rules dạng dòng, không thể chèn kết nối trực tiếp trong Trung Quốc</string>
     <string name="cn_direct_assets_missing">Kết nối trực tiếp trong Trung Quốc chưa có hiệu lực: không chuẩn bị được bộ quy tắc tích hợp</string>
     <string name="cn_direct_inject_failed">Không áp dụng được kết nối trực tiếp trong Trung Quốc: không đọc hoặc ghi được tệp cấu hình</string>
+    <!-- Profile fetch route (1.7.29 #98) -->
+    <string name="profile_update_cancelled_changed">Cấu hình đã bị sửa hoặc xóa trong lúc cập nhật; lần cập nhật này đã bị hủy (không ghi đè bằng nội dung cũ)</string>
+    <string name="profile_fetch_proxy_not_connected">Đã bật lấy cập nhật cấu hình qua proxy nhưng proxy chưa kết nối; đã hủy cập nhật (sẽ không đi trực tiếp)</string>
+    <string name="profile_fetch_no_mixed_port">Đã bật lấy cập nhật cấu hình qua proxy nhưng không tìm thấy cổng mixed: hãy điền cổng mixed trong cài đặt Ghi đè rồi thử lại (sẽ không đi trực tiếp)</string>
+    <string name="format_update_complete_private_direct">Cập nhật %1$s hoàn tất (địa chỉ LAN, đã kết nối trực tiếp)</string>
 </resources>

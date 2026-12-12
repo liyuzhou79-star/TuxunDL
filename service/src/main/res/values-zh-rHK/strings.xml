@@ -32,4 +32,9 @@
     <string name="cn_direct_streaming_skip">該訂閱用了流式 rules 寫法，中國大陸直連插不進去</string>
     <string name="cn_direct_assets_missing">中國大陸直連未生效：內建規則集準備失敗</string>
     <string name="cn_direct_inject_failed">中國大陸直連注入失敗，設定檔讀不出來或寫不進去</string>
+    <!-- Profile fetch route (1.7.29 #98) -->
+    <string name="profile_update_cancelled_changed">訂閱在更新期間已被修改或刪除，本次更新已取消（不會用舊內容覆蓋）</string>
+    <string name="profile_fetch_proxy_not_connected">訂閱更新走代理已開啟，但代理未連接，已取消更新（不會直連）</string>
+    <string name="profile_fetch_no_mixed_port">訂閱更新走代理已開啟，但找不到混合連接埠：請在覆寫設定裡填寫混合連接埠後重試（不會直連）</string>
+    <string name="format_update_complete_private_direct">更新 %1$s 成功（區域網路地址，已直連）</string>
 </resources>

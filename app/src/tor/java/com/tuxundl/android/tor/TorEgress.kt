@@ -75,8 +75,8 @@ object TorEgress {
     @Volatile
     private var appContextRef: Context? = null
 
-    private fun str(resId: Int): String =
-        appContextRef?.getString(resId) ?: ""
+    private fun str(resId: Int, vararg args: Any): String =
+        appContextRef?.getString(resId, *args) ?: ""
 
     val active: Boolean
         get() = _state.value.phase == Phase.ACTIVE
@@ -98,7 +98,7 @@ object TorEgress {
                         disarm()
                         _state.value = State(
                             Phase.INTERRUPTED,
-                            "Tor 进程意外退出，全机流量已切回原来的出口"
+                            str(R.string.tor_egress_unexpected_exit)
                         )
                     }
                 }
@@ -141,11 +141,11 @@ object TorEgress {
                 // with the new parameters.
                 when {
                     !TorManager.state.value.running -> {
-                        _state.value = State(Phase.STARTING, "正在启动 Tor…")
+                        _state.value = State(Phase.STARTING, str(R.string.tor_egress_starting))
                         TorManager.start(appContext, mode, customText)
                     }
                     TorManager.matchesParams(mode, customText) -> {
-                        _state.value = State(Phase.STARTING, "Tor 正在连接…")
+                        _state.value = State(Phase.STARTING, str(R.string.tor_egress_connecting))
                     }
                     else -> {
                         _state.value = State(
@@ -160,7 +160,7 @@ object TorEgress {
                         }
                         TorManager.stopAndWait()
                         if (sid != connectSession) return@launch
-                        _state.value = State(Phase.STARTING, "正在启动 Tor…")
+                        _state.value = State(Phase.STARTING, str(R.string.tor_egress_starting))
                         TorManager.start(appContext, mode, customText)
                     }
                 }
@@ -185,14 +185,14 @@ object TorEgress {
                 if (sid != connectSession) return@launch
 
                 // 2) Prove the exit is Tor before touching egress.
-                _state.value = State(Phase.VERIFYING, "Tor 已连通，正在验证出口…")
+                _state.value = State(Phase.VERIFYING, str(R.string.tor_bootstrapped_verifying))
                 if (!TorManager.verifyExit()) {
                     if (sid == connectSession) {
                         TorManager.stopAndWait()
                         if (sid == connectSession) {
                             _state.value = State(
                                 Phase.FAILED,
-                                "出口验证未通过：没能确认流量真的经 Tor，已取消切换（全机流量没有动）"
+                                str(R.string.tor_egress_verify_failed)
                             )
                         }
                     }
@@ -203,7 +203,7 @@ object TorEgress {
                 // 3) Arm: the marker makes the next config load
                 // exit via Tor only. Arming before the tunnel
                 // (re)starts means even its first load is Tor-only.
-                _state.value = State(Phase.ARMING, "正在把全机流量切到 Tor…")
+                _state.value = State(Phase.ARMING, str(R.string.tor_egress_arming))
                 arm()
 
                 // 4) The tunnel itself must be up to carry it.
@@ -214,7 +214,7 @@ object TorEgress {
                         if (sid == connectSession) {
                             _state.value = State(
                                 Phase.FAILED,
-                                "主隧道没有启动起来（没有可用配置，或未授予 VPN 权限），已取消切换"
+                                str(R.string.tor_egress_tunnel_failed)
                             )
                         }
                     }
@@ -233,7 +233,7 @@ object TorEgress {
                         if (sid == connectSession) {
                             _state.value = State(
                                 Phase.FAILED,
-                                "隧道没能切到洋葱出口，已恢复原来的出口"
+                                str(R.string.tor_egress_switch_failed_reverted)
                             )
                         }
                     }
@@ -257,7 +257,7 @@ object TorEgress {
                         if (sid == connectSession) {
                             _state.value = State(
                                 Phase.FAILED,
-                                "Tor 在切换完成前退出了，已恢复原来的出口"
+                                str(R.string.tor_egress_died_before_switch)
                             )
                         }
                     }
@@ -273,10 +273,16 @@ object TorEgress {
                 // step cannot skip the rest; the FAILED state is
                 // always the last line.
                 if (sid == connectSession) {
-                    try { disarm() } catch (_: Exception) { /* 清标记失败不许跳过停 Tor */ }
-                    try { TorManager.stopAndWait() } catch (_: Exception) { /* 停 Tor 失败不许跳过报失败 */ }
+                    try { disarm() } catch (_: Exception) { /* marker cleanup failure must not skip stopping Tor */ }
+                    try { TorManager.stopAndWait() } catch (_: Exception) { /* stop failure must not skip reporting the failure */ }
                     if (sid == connectSession) {
-                        _state.value = State(Phase.FAILED, "切换失败：${e.message}")
+                        _state.value = State(
+                            Phase.FAILED,
+                            str(
+                                R.string.tor_egress_switch_failed,
+                                e.message ?: str(R.string.tor_unknown)
+                            )
+                        )
                     }
                 }
             }

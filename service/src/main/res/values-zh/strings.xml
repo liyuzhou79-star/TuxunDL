@@ -41,4 +41,9 @@
     <string name="cn_direct_streaming_skip">该订阅用了流式 rules 写法，国内直连插不进去</string>
     <string name="cn_direct_assets_missing">国内直连未生效：内置规则集准备失败</string>
     <string name="cn_direct_inject_failed">国内直连注入失败，配置文件读不出来或写不进去</string>
+    <!-- Profile fetch route (1.7.29 #98) -->
+    <string name="profile_update_cancelled_changed">订阅在更新期间已被修改或删除，本次更新已取消（不会用旧内容覆盖）</string>
+    <string name="profile_fetch_proxy_not_connected">订阅更新走代理已开启，但代理未连接，已取消更新（不会直连）</string>
+    <string name="profile_fetch_no_mixed_port">订阅更新走代理已开启，但找不到混合端口：请在覆写设置里填写混合端口后重试（不会直连）</string>
+    <string name="format_update_complete_private_direct">更新 %1$s 成功（局域网地址，已直连）</string>
 </resources>
