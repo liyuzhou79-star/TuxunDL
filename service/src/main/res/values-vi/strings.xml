@@ -47,4 +47,5 @@
     <string name="profile_fetch_no_mixed_port">Đã bật lấy cập nhật cấu hình qua proxy nhưng không tìm thấy cổng mixed: hãy điền cổng mixed trong cài đặt Ghi đè rồi thử lại (sẽ không đi trực tiếp)</string>
     <string name="format_update_complete_private_direct">Cập nhật %1$s hoàn tất (địa chỉ LAN, đã kết nối trực tiếp)</string>
     <string name="profile_update_not_imported">Hồ sơ này chưa được nhập; hãy lưu trước rồi cập nhật</string>
+    <string name="system_proxy_start_failed">Không khởi động được proxy HTTP hệ thống: các ứng dụng dùng proxy hệ thống sẽ không qua proxy</string>
 </resources>

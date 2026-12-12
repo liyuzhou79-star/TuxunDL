@@ -229,6 +229,23 @@ class ClashManager(private val context: Context) : IClashManager,
                             Log.w("UI crashed", e)
                         } finally {
                             withContext(NonCancellable) {
+                                // #113: if this subscription is still
+                                // the live one (observer died rather
+                                // than being replaced), unsubscribe in
+                                // Go too — otherwise the goroutine
+                                // keeps feeding a cancelled channel
+                                // until the next setLogObserver. The
+                                // identity check keeps a replaced
+                                // subscription's cleanup from touching
+                                // its successor.
+                                synchronized(this@ClashManager) {
+                                    if (logSubscription === sub) {
+                                        Clash.unsubscribeLogcat(sub.handle)
+
+                                        logSubscription = null
+                                    }
+                                }
+
                                 sub.channel.cancel()
 
                                 Clash.forceGc()

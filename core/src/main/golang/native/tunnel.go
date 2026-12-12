@@ -129,8 +129,3 @@ func updateProvider(completable unsafe.Pointer, pType C.c_string, name C.c_strin
 		C.release_object(completable)
 	}(C.GoString(pType), C.GoString(name))
 }
-
-//export suspend
-func suspend(suspended C.int) {
-	tunnel.Suspend(suspended != 0)
-}

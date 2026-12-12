@@ -38,4 +38,5 @@
     <string name="profile_fetch_no_mixed_port">訂閱更新走代理已開啟，但找不到混合連接埠：請在覆寫設定裡填寫混合連接埠後重試（不會直連）</string>
     <string name="format_update_complete_private_direct">更新 %1$s 成功（區域網路地址，已直連）</string>
     <string name="profile_update_not_imported">該訂閱還沒有匯入，請先儲存後再更新</string>
+    <string name="system_proxy_start_failed">系統 HTTP 代理啟動失敗：依賴系統代理的應用程式不會走代理</string>
 </resources>

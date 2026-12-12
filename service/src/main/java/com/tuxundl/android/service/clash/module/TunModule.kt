@@ -4,6 +4,7 @@ import android.net.ConnectivityManager
 import android.net.VpnService
 import android.os.Build
 import androidx.core.content.getSystemService
+import com.tuxundl.android.common.log.Log
 import com.tuxundl.android.core.Clash
 import com.tuxundl.android.core.util.parseInetSocketAddress
 import kotlinx.coroutines.NonCancellable
@@ -53,7 +54,15 @@ class TunModule(private val vpn: VpnService) : Module<Unit>(vpn) {
         val listenAt = "127.${r()}.${r()}.${r()}:0"
         val address = Clash.startHttp(listenAt)
 
-        return address?.let(::parseInetSocketAddress)
+        if (address == null) {
+            // #103: never silent — the VPN would look running while
+            // the system HTTP proxy never took effect.
+            Log.e("Start system HTTP proxy failed at $listenAt")
+
+            return null
+        }
+
+        return parseInetSocketAddress(address)
     }
 
     fun attach(device: TunDevice) {

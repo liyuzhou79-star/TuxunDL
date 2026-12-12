@@ -38,15 +38,6 @@ Java_com_tuxundl_android_core_bridge_Bridge_nativeForceGc(JNIEnv *env, jobject t
     forceGc();
 }
 
-JNIEXPORT void JNICALL
-Java_com_tuxundl_android_core_bridge_Bridge_nativeSuspend(JNIEnv *env, jobject thiz,
-                                                             jboolean suspended) {
-    TRACE_METHOD();
-
-    suspend((int) suspended);
-}
-
-
 JNIEXPORT jstring JNICALL
 Java_com_tuxundl_android_core_bridge_Bridge_nativeQueryTunnelState(JNIEnv *env, jobject thiz) {
     TRACE_METHOD();
