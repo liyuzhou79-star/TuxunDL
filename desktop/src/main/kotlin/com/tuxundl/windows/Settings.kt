@@ -285,20 +285,82 @@ object SettingsStore {
         )
     }
 
+    /**
+     * #101: hard cap on stored favorite node names. Favorites are
+     * stored by name only, with no subscription identity, so a name
+     * missing from the current node list is ambiguous: the node may
+     * be gone for good, or it may belong to another subscription the
+     * user will switch back to. Pruning every absent name would
+     * therefore wipe other subscriptions' favorites on a switch.
+     * Instead the list is only bounded: at or under the cap nothing
+     * is ever removed automatically; over the cap, absent names go
+     * first (see [pruneFavoriteNodes]). The stored format is
+     * unchanged (a JSON array of names, oldest first), so data
+     * written by older versions reads back as-is.
+     */
+    const val MAX_FAVORITE_NODES = 500
+
     /** Favorite node names, starred on the nodes page. Stored by name. */
     fun favoriteNodes(): Set<String> =
         read()["favoriteNodes"]?.jsonArray
             ?.mapNotNull { it.jsonPrimitive.contentOrNull }
+            ?.filter { it.isNotBlank() }
+            ?.distinct()
             ?.toSet() ?: emptySet()
 
     fun setFavoriteNodes(value: Set<String>) {
+        // #101 backstop: whatever the caller hands in, storage stays
+        // bounded. The newest names (end of the set) are kept.
+        val bounded = value
+            .filter { it.isNotBlank() }
+            .distinct()
+            .takeLast(MAX_FAVORITE_NODES)
         write(
             mapOf(
                 "favoriteNodes" to kotlinx.serialization.json.JsonArray(
-                    value.map { kotlinx.serialization.json.JsonPrimitive(it) },
+                    bounded.map { kotlinx.serialization.json.JsonPrimitive(it) },
                 ),
             ),
         )
+    }
+
+    /**
+     * #101: bound [value] to [MAX_FAVORITE_NODES], persist the
+     * result and return it. Under the cap this is a no-op (no write,
+     * nothing removed — in particular names absent from
+     * [currentNodeNames] survive, because they may be another
+     * subscription's favorites). Over the cap, names absent from
+     * the current node list are dropped first, oldest first: those
+     * are the likeliest stale entries (renamed / removed nodes),
+     * while favorites visible right now are kept. Only if every
+     * favorite is in the current list and it still exceeds the cap
+     * are the oldest current names dropped. Callers must pass a
+     * genuinely loaded node list — an empty list from a dead core
+     * would make every name look absent.
+     */
+    fun pruneFavoriteNodes(
+        value: Set<String>,
+        currentNodeNames: Set<String>,
+    ): Set<String> {
+        val cleaned = value.filter { it.isNotBlank() }.distinct()
+        if (cleaned.size <= MAX_FAVORITE_NODES) return cleaned.toSet()
+        var excess = cleaned.size - MAX_FAVORITE_NODES
+        val keptAbsentFirst = cleaned.filter { name ->
+            if (excess > 0 && name !in currentNodeNames) {
+                excess--
+                false
+            } else {
+                true
+            }
+        }
+        val bounded = keptAbsentFirst.takeLast(MAX_FAVORITE_NODES)
+        log(
+            "收藏节点超过上限 $MAX_FAVORITE_NODES 个，" +
+                "已清理 ${cleaned.size - bounded.size} 条最早／失效的收藏",
+        )
+        val result = bounded.toSet()
+        setFavoriteNodes(result)
+        return result
     }
 
     /**
