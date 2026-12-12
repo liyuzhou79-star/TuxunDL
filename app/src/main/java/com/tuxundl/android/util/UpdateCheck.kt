@@ -195,6 +195,23 @@ object UpdateChecker {
         currentVersion: String,
         forceFresh: Boolean = false,
     ): UpdateCheckResult {
+        // #184: last-resort guard — any unexpected throw from the
+        // fetch/parse chain becomes a Parse failure verdict instead
+        // of escaping to the caller and wedging `checking`.
+        return try {
+            checkUnchecked(context, currentVersion, forceFresh)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            UpdateCheckResult.Failed(UpdateFailure.Parse)
+        }
+    }
+
+    private suspend fun checkUnchecked(
+        context: Context,
+        currentVersion: String,
+        forceFresh: Boolean,
+    ): UpdateCheckResult {
         var outcome = fetchList(context, forceFresh)
 
         if (outcome is FetchOutcome.Error) {
@@ -364,11 +381,21 @@ object UpdateChecker {
     }
 
     private fun parseListBody(body: String): FetchOutcome {
-        val releases = try {
-            JSONArray(body)
+        // #184: the whole parse — not just JSONArray(body) — is
+        // guarded. A structurally malformed list (non-object
+        // elements, assets:[123], …) must converge to
+        // FetchOutcome.Error(Parse) so the retry/fallback chain in
+        // check() sees it, instead of escaping as an exception that
+        // wedges the checker.
+        return try {
+            parseListBodyUnchecked(body)
         } catch (e: Exception) {
-            return FetchOutcome.Error(UpdateFailure.Parse)
+            FetchOutcome.Error(UpdateFailure.Parse)
         }
+    }
+
+    private fun parseListBodyUnchecked(body: String): FetchOutcome {
+        val releases = JSONArray(body)
 
         // One pass over the newest-first list: the first Android tag
         // is the newest Android release, the first `win-v` tag is the
@@ -410,27 +437,29 @@ object UpdateChecker {
     }
 
     private fun parseLatestBody(body: String): FetchOutcome {
-        val json = try {
-            JSONObject(body)
+        // #184: same whole-parse guard as parseListBody — infoFrom /
+        // pickAsset throwing on malformed assets must not escape.
+        return try {
+            val json = JSONObject(body)
+
+            if (json.optBoolean("draft")) {
+                return FetchOutcome.Error(UpdateFailure.Parse)
+            }
+
+            val tag = json.optString("tag_name")
+
+            // The latest release overall may be a Windows release; that is
+            // not an Android update and must not pose as one.
+            if (!ANDROID_TAG.matches(tag)) {
+                return FetchOutcome.Error(UpdateFailure.Parse)
+            }
+
+            val version = tag.removePrefix("v")
+
+            FetchOutcome.Ok(infoFrom(json, version))
         } catch (e: Exception) {
-            return FetchOutcome.Error(UpdateFailure.Parse)
+            FetchOutcome.Error(UpdateFailure.Parse)
         }
-
-        if (json.optBoolean("draft")) {
-            return FetchOutcome.Error(UpdateFailure.Parse)
-        }
-
-        val tag = json.optString("tag_name")
-
-        // The latest release overall may be a Windows release; that is
-        // not an Android update and must not pose as one.
-        if (!ANDROID_TAG.matches(tag)) {
-            return FetchOutcome.Error(UpdateFailure.Parse)
-        }
-
-        val version = tag.removePrefix("v")
-
-        return FetchOutcome.Ok(infoFrom(json, version))
     }
 
     private fun infoFrom(json: JSONObject, version: String): UpdateInfo {
@@ -489,7 +518,14 @@ object UpdateChecker {
                 return@withContext FetchOutcome.Error(UpdateFailure.Network)
             }
 
-            parse(body)
+            // #184: a throwing parser converges to Error(Parse)
+            // here too, so no fetch path can leak an exception
+            // past check()'s retry/fallback chain.
+            try {
+                parse(body)
+            } catch (e: Exception) {
+                FetchOutcome.Error(UpdateFailure.Parse)
+            }
         } finally {
             connection.disconnect()
         }
@@ -653,6 +689,16 @@ object UpdateCheckCenter {
     private var inFlightManual = false
     private var inFlightFor = ""
 
+    /**
+     * #185: every started check takes a sequence number; only the
+     * latest-started check may publish state or persist its verdict.
+     * A slow automatic check finishing after a manual one must not
+     * roll the manual verdict back (nor refresh its timestamp).
+     * Guarded by [seqLock] together with the state writes it gates.
+     */
+    private val seqLock = Any()
+    private var latestSeq = 0L
+
     private val _state = MutableStateFlow(UpdateCheckSnapshot())
 
     /** The shared state; surfaces collect this and render from it. */
@@ -665,6 +711,11 @@ object UpdateCheckCenter {
      */
     fun peek(context: Context, currentVersion: String): UpdateCheckSnapshot {
         val current = _state.value
+
+        // #185: never backfill over a running check — that would
+        // clear checking=true and resurrect the stored verdict
+        // while the fresh one is still in flight.
+        if (current.checking) return current
 
         if (current.result != null && current.forVersion == currentVersion) {
             return current
@@ -707,7 +758,11 @@ object UpdateCheckCenter {
                 System.currentTimeMillis() - stored.checkedAtMillis <
                 AUTO_INTERVAL_MS
             ) {
-                _state.value = stored
+                // #185: replaying the stored verdict must not clear
+                // checking=true of a check already in flight.
+                if (!_state.value.checking) {
+                    _state.value = stored
+                }
                 return stored.result
             }
         }
@@ -722,8 +777,9 @@ object UpdateCheckCenter {
             ) {
                 existing
             } else {
+                val seq = synchronized(seqLock) { ++latestSeq }
                 val started = scope.async {
-                    runCheck(appContext, currentVersion, manual)
+                    runCheck(appContext, currentVersion, manual, seq)
                 }
                 inFlight = started
                 inFlightManual = manual
@@ -739,32 +795,61 @@ object UpdateCheckCenter {
         context: Context,
         currentVersion: String,
         manual: Boolean,
+        seq: Long,
     ): UpdateCheckResult {
-        _state.value = _state.value.copy(checking = true)
-
-        val result = UpdateChecker.check(
-            context,
-            currentVersion,
-            forceFresh = manual,
-        )
-        val now = System.currentTimeMillis()
-
-        // Only definitive verdicts are persisted; a failure is a
-        // momentary report, not a state worth resurrecting after
-        // the process restarts. The in-memory snapshot still
-        // carries it so every surface shows the same failure.
-        if (result !is UpdateCheckResult.Failed) {
-            writeStored(context, currentVersion, result, now)
+        synchronized(seqLock) {
+            if (seq == latestSeq) {
+                _state.value = _state.value.copy(checking = true)
+            }
         }
 
-        val snapshot = UpdateCheckSnapshot(
-            checking = false,
-            result = result,
-            checkedAtMillis = now,
-            forVersion = currentVersion,
-        )
-        _state.value = snapshot
-        return result
+        try {
+            val result = try {
+                UpdateChecker.check(
+                    context,
+                    currentVersion,
+                    forceFresh = manual,
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // #184: a throw here must still produce a verdict
+                // and reset checking, never wedge the center.
+                UpdateCheckResult.Failed(UpdateFailure.Parse)
+            }
+            val now = System.currentTimeMillis()
+
+            synchronized(seqLock) {
+                // #185: only the latest-started check publishes.
+                if (seq == latestSeq) {
+                    // Only definitive verdicts are persisted; a
+                    // failure is a momentary report, not a state
+                    // worth resurrecting after the process restarts.
+                    // The in-memory snapshot still carries it so
+                    // every surface shows the same failure.
+                    if (result !is UpdateCheckResult.Failed) {
+                        writeStored(context, currentVersion, result, now)
+                    }
+
+                    _state.value = UpdateCheckSnapshot(
+                        checking = false,
+                        result = result,
+                        checkedAtMillis = now,
+                        forVersion = currentVersion,
+                    )
+                }
+            }
+            return result
+        } finally {
+            // #184: checking always resets for the latest check,
+            // even on cancellation; a superseded check leaves the
+            // flag to its successor.
+            synchronized(seqLock) {
+                if (seq == latestSeq && _state.value.checking) {
+                    _state.value = _state.value.copy(checking = false)
+                }
+            }
+        }
     }
 
     private fun readStored(

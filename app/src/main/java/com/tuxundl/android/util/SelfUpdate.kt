@@ -18,6 +18,8 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -110,6 +112,30 @@ object SelfUpdate {
 
     private var job: Job? = null
 
+    /**
+     * Monotonic download generation (#183). Every start/cancel bumps
+     * it, and a download may only publish state while its generation
+     * is still current — a cancelled or superseded job can never
+     * resurrect itself as Ready (which would auto-open the
+     * installer) or roll back a newer download's progress.
+     */
+    private var generation = 0L
+
+    /**
+     * The connection the in-flight download is blocked on, so
+     * [cancel] can disconnect it and unblock the read instead of
+     * leaving a zombie coroutine writing to the same .part file.
+     */
+    @Volatile
+    private var activeConnection: HttpURLConnection? = null
+
+    /** Publish [newState] only if [gen] is still the live generation. */
+    private fun publish(gen: Long, newState: State) {
+        synchronized(this) {
+            if (gen == generation) _state.value = newState
+        }
+    }
+
     /** True when the system will let this app start an install. */
     fun canInstall(context: Context): Boolean {
         // canRequestPackageInstalls exists from API 26; before that,
@@ -137,38 +163,70 @@ object SelfUpdate {
      * no-op; a call after a failure retries from scratch.
      */
     fun start(context: Context, info: UpdateInfo) {
-        val current = _state.value
-
-        if (current.version == info.version &&
-            (current is State.Downloading ||
-                current is State.Verifying ||
-                current is State.Ready)
-        ) {
-            return
-        }
-
         val url = info.downloadUrl
-        if (url == null) {
-            _state.value = State.Failed(info.version, FailReason.OTHER)
-            return
-        }
-
         val appContext = context.applicationContext
 
-        job?.cancel()
-        job = scope.launch {
-            runDownload(appContext, info, url)
+        synchronized(this) {
+            val current = _state.value
+
+            if (current.version == info.version &&
+                (current is State.Downloading ||
+                    current is State.Verifying ||
+                    current is State.Ready)
+            ) {
+                return
+            }
+
+            // Supersede whatever was running: bump the generation so
+            // the old job can no longer publish state, disconnect it
+            // so a blocked read wakes up, and cancel it. The new job
+            // joins the old one before touching the .part file, so
+            // two coroutines never write it at once (#183).
+            val gen = ++generation
+            val previous = job
+            activeConnection?.disconnect()
+            previous?.cancel()
+
+            if (url == null) {
+                job = null
+                _state.value = State.Failed(info.version, FailReason.OTHER)
+                return
+            }
+
+            // Synchronous Downloading: the re-entry guard above must
+            // see this attempt immediately, not after the first
+            // 256 KB progress report (#183).
+            _state.value = State.Downloading(
+                info.version, 0L, info.downloadSize,
+            )
+
+            job = scope.launch {
+                // NonCancellable: if this job is itself superseded
+                // while waiting, it must still not complete before
+                // the previous writer has finished, or the next job
+                // joining us would start writing too early.
+                withContext(NonCancellable) { previous?.join() }
+                currentCoroutineContext().ensureActive()
+                runDownload(appContext, info, url, gen)
+            }
         }
     }
 
     /** Cancel an in-flight download and drop the partial file. */
     fun cancel() {
-        job?.cancel()
-        job = null
+        synchronized(this) {
+            // Invalidate the generation first: even if the job is
+            // already past its last cancellation check (verifying /
+            // renaming), it can no longer publish Ready (#183).
+            generation++
+            activeConnection?.disconnect()
+            job?.cancel()
+            job = null
 
-        val current = _state.value
-        if (current is State.Downloading || current is State.Verifying) {
-            _state.value = State.Idle
+            val current = _state.value
+            if (current is State.Downloading || current is State.Verifying) {
+                _state.value = State.Idle
+            }
         }
     }
 
@@ -191,53 +249,69 @@ object SelfUpdate {
         context: Context,
         info: UpdateInfo,
         url: String,
+        gen: Long,
     ) {
         val dir = File(context.cacheDir, "updates").apply { mkdirs() }
         val target = File(dir, "tuxundl-update-${info.version}.apk")
         val partial = File(dir, "tuxundl-update-${info.version}.apk.part")
 
         try {
-            downloadTo(url, partial, info)
+            downloadTo(url, partial, info, gen)
             currentCoroutineContext().ensureActive()
         } catch (e: Exception) {
-            if (e is kotlinx.coroutines.CancellationException) throw e
             partial.delete()
-            _state.value = State.Failed(
-                info.version,
-                if (e is DownloadTooLargeException) {
-                    FailReason.SIZE_MISMATCH
-                } else {
-                    FailReason.NETWORK
-                },
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            publish(
+                gen,
+                State.Failed(
+                    info.version,
+                    if (e is DownloadTooLargeException) {
+                        FailReason.SIZE_MISMATCH
+                    } else {
+                        FailReason.NETWORK
+                    },
+                ),
             )
             return
         }
 
-        _state.value = State.Verifying(info.version)
+        // Verification and the rename are not cancellable by
+        // themselves: re-check before each step, and publish only
+        // through the generation guard, so a download cancelled
+        // here never turns Ready (#183).
+        currentCoroutineContext().ensureActive()
+        publish(gen, State.Verifying(info.version))
 
         // Layer 1: exact size, when the release reported one.
         if (info.downloadSize > 0 && partial.length() != info.downloadSize) {
             partial.delete()
-            _state.value = State.Failed(info.version, FailReason.SIZE_MISMATCH)
+            publish(
+                gen,
+                State.Failed(info.version, FailReason.SIZE_MISMATCH),
+            )
             return
         }
 
         // Layer 2: the APK must be an update of this very app.
         if (!signatureMatches(context, partial)) {
             partial.delete()
-            _state.value =
-                State.Failed(info.version, FailReason.SIGNATURE_MISMATCH)
+            publish(
+                gen,
+                State.Failed(info.version, FailReason.SIGNATURE_MISMATCH),
+            )
             return
         }
+
+        currentCoroutineContext().ensureActive()
 
         if (target.exists()) target.delete()
         if (!partial.renameTo(target)) {
             partial.delete()
-            _state.value = State.Failed(info.version, FailReason.OTHER)
+            publish(gen, State.Failed(info.version, FailReason.OTHER))
             return
         }
 
-        _state.value = State.Ready(info.version, target)
+        publish(gen, State.Ready(info.version, target))
     }
 
     /**
@@ -249,12 +323,14 @@ object SelfUpdate {
         url: String,
         dest: File,
         info: UpdateInfo,
+        gen: Long,
     ) {
         var currentUrl = url
         var redirects = 0
 
         while (true) {
             val connection = URL(currentUrl).openConnection() as HttpURLConnection
+            activeConnection = connection
 
             try {
                 connection.connectTimeout = 15000
@@ -322,17 +398,26 @@ object SelfUpdate {
                                 // cancellation is only observed here,
                                 // at each progress checkpoint.
                                 currentCoroutineContext().ensureActive()
-                                _state.value = State.Downloading(
-                                    info.version, downloaded, total,
+                                publish(
+                                    gen,
+                                    State.Downloading(
+                                        info.version, downloaded, total,
+                                    ),
                                 )
                             }
                         }
                     }
                 }
 
-                _state.value = State.Downloading(info.version, downloaded, total)
+                publish(
+                    gen,
+                    State.Downloading(info.version, downloaded, total),
+                )
                 return
             } finally {
+                if (activeConnection === connection) {
+                    activeConnection = null
+                }
                 connection.disconnect()
             }
         }
