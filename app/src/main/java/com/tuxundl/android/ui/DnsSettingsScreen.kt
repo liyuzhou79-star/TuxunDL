@@ -18,14 +18,18 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.tuxundl.android.R
 import com.tuxundl.android.service.util.CustomDnsSettings
+import com.tuxundl.android.util.DnsAntiLeak
 import com.tuxundl.android.design.R as DesignR
+import kotlinx.coroutines.launch
 
 /** Editable state for the custom DNS screen; one server per line. */
 class DnsSettingsUiState {
@@ -62,6 +66,12 @@ fun DnsSettingsScreen(
     onSave: () -> Unit,
     onBack: () -> Unit,
 ) {
+    // 1.7.22: let DNS anti-leak react to this save first (custom DNS
+    // turning off while anti-leak is on writes the preset server
+    // lists into the override), then run the normal save/reload.
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
     Scaffold(
         snackbarHost = { SnackbarHost(state.snackbarHostState) },
         topBar = {
@@ -69,7 +79,12 @@ fun DnsSettingsScreen(
                 title = stringResource(R.string.custom_dns),
                 onBack = onBack,
                 actions = {
-                    IconButton(onClick = onSave) {
+                    IconButton(onClick = {
+                        scope.launch {
+                            DnsAntiLeak.onCustomDnsSaved(context, state.toSettings())
+                            onSave()
+                        }
+                    }) {
                         Icon(
                             painter = painterResource(DesignR.drawable.ic_baseline_save),
                             contentDescription = null,

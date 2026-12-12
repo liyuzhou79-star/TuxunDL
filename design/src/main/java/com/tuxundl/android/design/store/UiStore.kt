@@ -145,6 +145,38 @@ class UiStore(context: Context) {
         defaultValue = false,
     )
 
+    /**
+     * DNS anti-leak switch (1.7.22, privacy section + More Privacy).
+     * All logic lives in DnsAntiLeak (app util); this is only the
+     * stored switch state both pages read and write.
+     */
+    var privacyDnsAntiLeak: Boolean by store.boolean(
+        key = "privacy_dns_anti_leak",
+        defaultValue = false,
+    )
+
+    /**
+     * JSON snapshot of the override DNS fields (plus dnsHijacking)
+     * taken before the anti-leak preset overwrote them, so turning
+     * the switch off restores the previous values; "" = no snapshot.
+     * Written and read only by DnsAntiLeak.
+     */
+    var privacyDnsAntiLeakSnapshot: String by store.string(
+        key = "privacy_dns_anti_leak_snapshot",
+        defaultValue = "",
+    )
+
+    /**
+     * True after the user hand-edited a preset DNS field while
+     * anti-leak was on, which turned the switch off automatically
+     * (1.7.22); the settings row shows the hint until the next
+     * successful enable clears it.
+     */
+    var privacyDnsAntiLeakManualModified: Boolean by store.boolean(
+        key = "privacy_dns_anti_leak_manual_modified",
+        defaultValue = false,
+    )
+
     var proxyExcludeNotSelectable by store.boolean(
         key = "proxy_exclude_not_selectable",
         defaultValue = false,

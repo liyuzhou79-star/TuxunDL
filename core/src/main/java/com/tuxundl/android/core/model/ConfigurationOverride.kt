@@ -132,6 +132,24 @@ data class ConfigurationOverride(
 
         @SerialName("nameserver-policy")
         var nameserverPolicy: Map<String, String>? = null,
+
+        /**
+         * DNS queries follow the routing rules (1.7.22, written by
+         * the DNS anti-leak preset). The model had no field for this
+         * mihomo key before, so it could neither be set nor survive
+         * an override round-trip.
+         */
+        @SerialName("respect-rules")
+        var respectRules: Boolean? = null,
+
+        /**
+         * Direct resolvers for proxy node domains (1.7.22, kept or
+         * filled in by the DNS anti-leak preset so node domains never
+         * resolve through the tunnel). Same missing-field story as
+         * [respectRules].
+         */
+        @SerialName("proxy-server-nameserver")
+        var proxyServerNameserver: List<String>? = null,
     )
 
     @Serializable
