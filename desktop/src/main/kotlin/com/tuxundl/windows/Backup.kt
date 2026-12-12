@@ -38,6 +38,14 @@ object BackupManager {
     /** A legal subscription id, the one rule the whole codebase shares (audit #9). */
     private val ID_PATTERN = Regex("^[A-Za-z0-9_-]+$")
 
+    /**
+     * Audit #100: largest backup file import (or snapshot restore)
+     * will read, the same 10 MB cap as a subscription fetch. The
+     * size is checked before readText so an oversized file is
+     * rejected whole instead of being loaded into memory first.
+     */
+    private const val MAX_BACKUP_BYTES = 10L * 1024 * 1024
+
     /** Log levels the app itself ever offers (SettingsPage). */
     private val LOG_LEVELS = setOf("info", "warning", "error", "silent")
 
@@ -61,7 +69,9 @@ object BackupManager {
      * Audit #9: besides format == 1, every subscription id must match
      * [A-Za-z0-9_-]+ and the settings' logLevel / coreMode must be on
      * their whitelists — anything illegal rejects the whole import,
-     * before any existing data is touched.
+     * before any existing data is touched. Audit #99 adds the same
+     * whole-import rejection for a blank subscription url or name,
+     * and audit #100 caps the file at 10 MB before it is read.
      *
      * Audit #16: the current state is snapshotted into backups/
      * first, and the restore is validated before it replaces
@@ -70,12 +80,21 @@ object BackupManager {
      * untouched.
      */
     fun import(from: File): Result<Int> = runCatching {
+        require(from.length() <= MAX_BACKUP_BYTES) {
+            "备份文件超过 10 MB，已整单拒绝"
+        }
         val backup = json.decodeFromString<Backup>(from.readText())
         require(backup.format == 1) { "备份格式版本不支持：${backup.format}" }
         // Validate everything before touching any existing data.
         backup.subscriptions.forEach { sub ->
             require(sub.id.matches(ID_PATTERN)) {
                 "备份里有非法订阅 id，已整单拒绝：${sub.id}"
+            }
+            require(sub.url.isNotBlank()) {
+                "备份里有订阅链接为空，已整单拒绝"
+            }
+            require(sub.name.isNotBlank()) {
+                "备份里有订阅名称为空，已整单拒绝"
             }
         }
         backup.settings["logLevel"]?.jsonPrimitive?.contentOrNull?.let { level ->
@@ -190,6 +209,11 @@ object BackupManager {
 
     /** Put a pre-import snapshot back: subscriptions first, then settings. */
     private fun restoreSnapshot(snapshot: File) {
+        // Audit #100: same 10 MB cap as import, checked before the
+        // snapshot is read into memory.
+        require(snapshot.length() <= MAX_BACKUP_BYTES) {
+            "导入前快照超过 10 MB，已拒绝恢复"
+        }
         val backup = json.decodeFromString<Backup>(snapshot.readText())
         SubscriptionStore.replaceAll(backup.subscriptions)
         SettingsStore.restore(backup.settings)
