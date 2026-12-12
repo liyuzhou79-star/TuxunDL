@@ -32,7 +32,9 @@ import java.util.concurrent.TimeUnit
  *    (history/daily/monthly/delay) via
  *    [TrafficSampler.clearTrafficHistory], which also leaves the
  *    writer process a clear request so its in-memory history is
- *    zeroed on its next tick instead of being written back.
+ *    zeroed on its next tick instead of being written back; plus
+ *    the per-subscription traffic-chart snapshots (1.7.30) via
+ *    [SubscriptionTrafficStore.clearAll].
  *  - [ClearCategory.SavedConnections]: the saved-connections file.
  *    SavedConnectionStore reloads when the file changed under it, so
  *    a later save cannot resurrect the cleared list.
@@ -110,10 +112,13 @@ object PrivacyCleanup {
     /**
      * Delete the four traffic-history files and ask the sampler's
      * writer process to zero its in-memory history (see
-     * [TrafficSampler.clearTrafficHistory]).
+     * [TrafficSampler.clearTrafficHistory]), and delete the
+     * per-subscription traffic-chart snapshots (1.7.30). The
+     * chart's first-run intro flag is not cleared here.
      */
     fun clearTraffic(context: Context) {
         TrafficSampler.clearTrafficHistory(context)
+        SubscriptionTrafficStore.clearAll(context)
     }
 
     /** Delete the saved-connections file; true when a file went away. */

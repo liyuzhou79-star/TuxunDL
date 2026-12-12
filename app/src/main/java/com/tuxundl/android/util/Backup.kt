@@ -33,7 +33,9 @@ import java.util.UUID
  * chooses where it goes. Contents:
  *
  * - profiles: name / type / source (subscription URL) / interval / active
- *   flag. The Age secret key is NEVER exported (it is a password), and
+ *   flag, plus (1.7.30) the traffic-chart snapshots as a
+ *   traffic_history array of {d, u, dn, t} points. The Age secret
+ *   key is NEVER exported (it is a password), and
  *   the file carries a warning that it contains the user's subscription
  *   links. Only Url profiles can be rebuilt on restore; File and
  *   External profiles are exported for reference and counted as skipped.
@@ -184,6 +186,23 @@ fun buildBackupJson(
     val profilesJson = JSONArray()
 
     for (profile in profiles) {
+        // Traffic-chart snapshots (1.7.30), same {d, u, dn, t}
+        // shape as the on-device files; restore merges them onto
+        // the matched/rebuilt profile's uuid. Older apps ignore
+        // the extra field.
+        val trafficJson = JSONArray()
+        for (point in SubscriptionTrafficStore.load(
+            context,
+            profile.uuid,
+        )) {
+            trafficJson.put(
+                JSONObject()
+                    .put("d", point.epochDay)
+                    .put("u", point.upload)
+                    .put("dn", point.download)
+                    .put("t", point.total),
+            )
+        }
         profilesJson.put(
             JSONObject()
                 .put("name", profile.name)
@@ -195,7 +214,8 @@ fun buildBackupJson(
                 .put("type", profile.type.name)
                 .put("source", profile.source)
                 .put("interval", profile.interval)
-                .put("active", profile.active),
+                .put("active", profile.active)
+                .put("traffic_history", trafficJson),
         )
     }
 
@@ -367,6 +387,36 @@ suspend fun restoreBackupJson(
     var activeSource: String? = null
     var activeType: String? = null
 
+    // Traffic-chart snapshots (1.7.30) waiting for the uuid their
+    // profile ends up with on this device (matched by source,
+    // rebuilt, or still present under the backup uuid); merged
+    // after the profiles loop. Backups from before 1.7.30 have no
+    // traffic_history and simply queue nothing; malformed points
+    // are skipped, never fatal to the restore.
+    val trafficHistoryToMerge = mutableListOf<
+        Pair<UUID, List<SubscriptionTrafficStore.Point>>>()
+
+    fun queueTrafficHistory(item: JSONObject, targetUuid: UUID) {
+        val historyJson = item.optJSONArray("traffic_history")
+            ?: return
+        val points = mutableListOf<SubscriptionTrafficStore.Point>()
+        for (i in 0 until historyJson.length()) {
+            val entry = historyJson.optJSONObject(i) ?: continue
+            val point = runCatching {
+                SubscriptionTrafficStore.Point(
+                    epochDay = entry.getLong("d"),
+                    upload = entry.getLong("u"),
+                    download = entry.getLong("dn"),
+                    total = entry.getLong("t"),
+                )
+            }.getOrNull() ?: continue
+            if (point.epochDay > 0) points += point
+        }
+        if (points.isNotEmpty()) {
+            trafficHistoryToMerge += targetUuid to points
+        }
+    }
+
     val profilesJson = root.optJSONArray("profiles")
     if (profilesJson != null) {
         for (i in 0 until profilesJson.length()) {
@@ -389,6 +439,9 @@ suspend fun restoreBackupJson(
                 if (backupUuid in existingUuids) {
                     uuidMap[backupUuid] = backupUuid
                     matchedOrCreatedUuids += backupUuid
+                    runCatching { UUID.fromString(backupUuid) }
+                        .getOrNull()
+                        ?.let { queueTrafficHistory(item, it) }
                 }
                 skippedProfiles++
                 continue
@@ -401,6 +454,7 @@ suspend fun restoreBackupJson(
                         uuidMap[backupUuid] =
                             existingProfile.uuid.toString()
                     }
+                    queueTrafficHistory(item, existingProfile.uuid)
                 }
                 skippedProfiles++
                 continue
@@ -427,6 +481,7 @@ suspend fun restoreBackupJson(
                 if (backupUuid.isNotEmpty()) {
                     uuidMap[backupUuid] = created.toString()
                 }
+                queueTrafficHistory(item, created)
             }
 
             if (ok) {
@@ -440,6 +495,14 @@ suspend fun restoreBackupJson(
                 failedProfiles++
             }
         }
+    }
+
+    // Traffic-chart snapshots onto the matched/rebuilt uuids
+    // (1.7.30), merged by day with whatever is already on this
+    // device. mergePoints itself refuses while no-traffic-history
+    // is on, and never throws.
+    for ((uuid, points) in trafficHistoryToMerge) {
+        SubscriptionTrafficStore.mergePoints(context, uuid, points)
     }
 
     // Rules: raw file contents back into filesDir/custom-rules/,
