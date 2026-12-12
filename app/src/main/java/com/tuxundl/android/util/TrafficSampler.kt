@@ -18,6 +18,7 @@ import com.tuxundl.android.service.store.ServiceStore
 import com.tuxundl.android.service.remote.IClashManager
 import com.tuxundl.android.service.remote.IRemoteService
 import com.tuxundl.android.service.remote.unwrap
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -660,41 +661,54 @@ object TrafficSampler {
     }
 
     /**
-     * One quality probe (1.7.8, item 1): the group health check +
-     * read back the current node's fresh delay — the exact probe
-     * MainActivity used to run, moved here so it survives the
-     * activity being swiped away or reclaimed. The Binder is the
-     * sampler's own: [IClashManager] already exposes healthCheck
-     * and the proxy-group reads, and this binding is held for as
-     * long as the tunnel runs.
+     * One quality probe (1.7.8, item 1; #48): test only the
+     * current node (healthCheckProxy) instead of re-testing the
+     * whole group every 15 s just to read one delay back, and
+     * retry once on failure so a single jitter does not record a
+     * failed probe. Moved here from MainActivity so it survives
+     * the activity being swiped away or reclaimed. The Binder is
+     * the sampler's own, held for as long as the tunnel runs.
      */
     private suspend fun runDelayProbe(manager: IClashManager) {
-        val group = runCatching { findMainGroup(manager) }.getOrNull()
-            ?: return
+        val (group, node) = runCatching { findMainGroupAndNode(manager) }
+            .getOrNull() ?: return
+        if (node.isEmpty()) return
 
-        try {
-            manager.healthCheck(group, TestSource.effectiveUrl(uiStore.testSourceUrl))
-            val delay = runCatching {
-                val current = manager.queryProxyGroup(group, uiStore.proxySort)
-                current.proxies.firstOrNull { it.name == current.now }?.delay ?: -1
-            }.getOrDefault(-1)
-            appendDelaySample(
-                DelaySample(
-                    atMillis = System.currentTimeMillis(),
-                    delayMs = if (delay in 1..65534) delay else -1,
-                ),
-            )
-        } catch (e: Exception) {
-            // Core stopped mid-probe: count it as a failed probe.
-            appendDelaySample(DelaySample(System.currentTimeMillis(), -1))
+        var delay = -1
+        for (attempt in 1..2) {
+            try {
+                manager.healthCheckProxy(
+                    node,
+                    TestSource.effectiveUrl(uiStore.testSourceUrl),
+                )
+                delay = runCatching {
+                    val current = manager.queryProxyGroup(group, uiStore.proxySort)
+                    current.proxies.firstOrNull { it.name == current.now }?.delay ?: -1
+                }.getOrDefault(-1)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Core stopped mid-probe: one retry, then it counts
+                // as a failed probe.
+                delay = -1
+            }
+            if (delay in 1..65534) break
         }
+
+        appendDelaySample(
+            DelaySample(
+                atMillis = System.currentTimeMillis(),
+                delayMs = if (delay in 1..65534) delay else -1,
+            ),
+        )
     }
 
-    /** First Selector group, like MainActivity.fetchCurrentNode. */
-    private fun findMainGroup(manager: IClashManager): String? {
+    /** First Selector group + its current node, like MainActivity.fetchCurrentNode. */
+    private fun findMainGroupAndNode(manager: IClashManager): Pair<String, String>? {
         for (name in manager.queryProxyGroupNames(false)) {
-            if (manager.queryProxyGroup(name, uiStore.proxySort).type == "Selector") {
-                return name
+            val group = manager.queryProxyGroup(name, uiStore.proxySort)
+            if (group.type == "Selector") {
+                return name to group.now
             }
         }
         return null

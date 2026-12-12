@@ -250,6 +250,7 @@ private const val CUSTOM_DNS_BEGIN = "# TuxunDL-CUSTOM-DNS-BEGIN"
 private const val CUSTOM_DNS_END = "# TuxunDL-CUSTOM-DNS-END"
 private const val DNS_OVERRIDDEN_PREFIX = "# TuxunDL-DNS-OVERRIDDEN "
 private const val DNS_SECTION_MARK = "TuxunDL-DNS-SECTION"
+private const val DNS_FLOW_ORIGINAL_PREFIX = "# TuxunDL-DNS-FLOW-ORIGINAL"
 
 private val DNS_KEY = Regex("""^dns\s*:.*$""")
 private val DNS_KEY_LINE = Regex("""^dns\s*:\s*(#.*)?$""")
@@ -265,13 +266,20 @@ private val DNS_KEY_LINE = Regex("""^dns\s*:\s*(#.*)?$""")
  * new one is applied, so repeated loads never stack duplicates and turning
  * the feature off restores the profile exactly. A profile without a `dns:`
  * section gets one appended (marked, and removed again when it ends up
- * empty). Flow-style `dns: {...}` sections are left untouched.
+ * empty). Flow-style `dns: {...}` sections (#42) are converted to
+ * block style for the injection: every original key is preserved
+ * as a block child (so nameserver/fallback can be rewritten and
+ * the bypass fields cleared exactly like a block section), and
+ * the original flow lines are kept verbatim in marker comments
+ * so stripping restores the profile byte-for-byte. An inline
+ * value that is not a parseable flow mapping (alias, anchor,
+ * scalar) is still left untouched.
  *
  * Returns what happened (1.7.11 #13) instead of swallowing failures:
  * [InjectResult.Failed] when the settings file is broken or the profile
  * cannot be read/written — the caller fails the load; [InjectResult.Skipped]
- * when the profile uses a flow-style `dns:` section the block cannot be
- * spliced into, or when the feature is on but no address is filled in —
+ * when the profile's `dns:` inline value is not a flow mapping that can
+ * be converted, or when the feature is on but no address is filled in —
  * the load goes on, and the settings page shows "未生效" from the status
  * sidecar file this writes. [InjectResult.Applied] also covers "off" and
  * "nothing to inject".
@@ -448,6 +456,39 @@ private fun stripCustomDns(lines: MutableList<String>) {
         }
     }
 
+    // #42: a converted flow-style section carries its original
+    // lines in marker comments; put them back verbatim and drop
+    // the whole converted section (header, markers, preserved
+    // children — the originals already contain every key).
+    val flowMarker = lines.indexOfFirst {
+        it.trimStart().startsWith(DNS_FLOW_ORIGINAL_PREFIX)
+    }
+    if (flowMarker >= 0) {
+        var header = -1
+        for (i in flowMarker downTo 0) {
+            if (DNS_KEY.matches(lines[i])) {
+                header = i
+                break
+            }
+        }
+        if (header >= 0) {
+            val end = sectionEnd(lines, header)
+            val originals = mutableListOf<String>()
+            for (i in header until end) {
+                val line = lines[i]
+                val markerAt = line.indexOf(DNS_FLOW_ORIGINAL_PREFIX)
+                if (markerAt >= 0 && line.trimStart().startsWith("#")) {
+                    val after = line.substring(markerAt + DNS_FLOW_ORIGINAL_PREFIX.length)
+                    originals += if (after.startsWith(" ")) after.substring(1) else after
+                }
+            }
+            if (originals.isNotEmpty()) {
+                lines.subList(header, end).clear()
+                lines.addAll(header, originals)
+            }
+        }
+    }
+
     // If we created the dns: section ourselves and it is empty again,
     // drop its header line as well.
     val header = lines.indexOfFirst { DNS_KEY.matches(it) && it.contains(DNS_SECTION_MARK) }
@@ -499,10 +540,16 @@ private fun insertDnsBlock(
     var dnsIndex = lines.indexOfFirst { DNS_KEY.matches(it) }
 
     if (dnsIndex >= 0 && !DNS_KEY_LINE.matches(lines[dnsIndex])) {
-        // dns: has an inline value (e.g. flow-style mapping); splicing
-        // block entries into it would corrupt the file, so leave it alone.
-        Log.w("Custom DNS skipped: profile uses a flow-style dns section")
-        return false
+        // #42: dns: has an inline value. A flow-style mapping is
+        // converted to block style (original lines preserved in
+        // marker comments, every key kept as a child) and then
+        // goes through the exact same block path below; anything
+        // else (alias/anchor/scalar) is left alone as before.
+        if (!convertFlowDns(lines, dnsIndex)) {
+            Log.w("Custom DNS skipped: dns section is not a convertible flow mapping")
+            return false
+        }
+        Log.d("Custom DNS: flow-style dns section converted to block style")
     }
 
     if (dnsIndex < 0) {
@@ -590,4 +637,309 @@ private fun insertDnsBlock(
 
     lines.addAll(dnsIndex + 1, block)
     return true
+}
+
+/** Keys the injection manages; written unquoted after conversion. */
+private val DNS_MANAGED_KEYS = setOf(
+    "enable", "nameserver", "fallback",
+    "nameserver-policy", "default-nameserver", "direct-nameserver",
+)
+
+/**
+ * Convert a flow-style `dns: {...}` section (possibly spanning
+ * several lines) at [dnsIndex] into block style in place (#42):
+ *
+ * ```
+ * dns: # TuxunDL-DNS-SECTION
+ *   # TuxunDL-DNS-FLOW-ORIGINAL dns: {enable: true, listen: 0.0.0.0:53}
+ *   enable: true
+ *   listen: 0.0.0.0:53
+ * ```
+ *
+ * Every top-level key is preserved with its raw value (nested
+ * flow maps/lists stay flow values under the block key, which is
+ * valid YAML), so no profile setting is lost; the marker comments
+ * let [stripCustomDns] restore the original lines exactly.
+ * Returns false — leaving [lines] untouched — when the inline
+ * value is not a plain flow mapping we can split safely.
+ */
+private fun convertFlowDns(lines: MutableList<String>, dnsIndex: Int): Boolean {
+    val rest = lines[dnsIndex].substringAfter(':').trimStart()
+    if (!rest.startsWith("{")) return false
+
+    var consumed = 0
+    var flowText = ""
+    var endIndex = -1
+    while (dnsIndex + consumed < lines.size && consumed <= 200) {
+        flowText += if (consumed == 0) rest else "\n" + lines[dnsIndex + consumed]
+        consumed++
+
+        val stripped = stripFlowComments(flowText)
+        endIndex = flowMappingEnd(stripped)
+        if (endIndex >= 0) {
+            // Only a comment may follow the closing brace (comments
+            // are already stripped, so anything left is real data
+            // we would silently drop).
+            if (stripped.substring(endIndex + 1).isNotBlank()) return false
+            flowText = stripped
+            break
+        }
+    }
+    if (endIndex < 0) return false
+
+    val children = mutableListOf<String>()
+    for (entry in splitFlowEntries(flowText.substring(1, endIndex))) {
+        if (entry.isBlank()) continue
+
+        val (keyRaw, valueRaw) = parseFlowEntry(entry) ?: return false
+        val plainKey = unquoteFlowKey(keyRaw.trim())
+        val writeKey = if (plainKey in DNS_MANAGED_KEYS) {
+            plainKey
+        } else {
+            collapseFlowWhitespace(keyRaw)
+        }
+        val value = valueRaw?.let { collapseFlowWhitespace(it) }
+            ?.takeIf { it.isNotEmpty() }
+
+        children += if (value == null) "  $writeKey:" else "  $writeKey: $value"
+    }
+
+    val originals = lines.subList(dnsIndex, dnsIndex + consumed).toList()
+    val replacement = mutableListOf("dns: # $DNS_SECTION_MARK")
+    originals.mapTo(replacement) { "  $DNS_FLOW_ORIGINAL_PREFIX $it" }
+    replacement += children
+
+    lines.subList(dnsIndex, dnsIndex + consumed).clear()
+    lines.addAll(dnsIndex, replacement)
+    return true
+}
+
+/** Remove YAML comments (quote-aware) from flow text, keeping newlines. */
+private fun stripFlowComments(text: String): String {
+    val out = StringBuilder()
+    var inSingle = false
+    var inDouble = false
+    var i = 0
+    while (i < text.length) {
+        val c = text[i]
+        when {
+            inDouble -> {
+                out.append(c)
+                if (c == '\\' && i + 1 < text.length) {
+                    out.append(text[i + 1])
+                    i++
+                } else if (c == '"') {
+                    inDouble = false
+                }
+            }
+            inSingle -> {
+                out.append(c)
+                if (c == '\'') {
+                    if (i + 1 < text.length && text[i + 1] == '\'') {
+                        out.append('\'')
+                        i++
+                    } else {
+                        inSingle = false
+                    }
+                }
+            }
+            c == '"' -> {
+                inDouble = true
+                out.append(c)
+            }
+            c == '\'' -> {
+                inSingle = true
+                out.append(c)
+            }
+            c == '#' && (i == 0 || text[i - 1].isWhitespace() || text[i - 1] in ",{[") -> {
+                while (i < text.length && text[i] != '\n') i++
+                continue
+            }
+            else -> out.append(c)
+        }
+        i++
+    }
+    return out.toString()
+}
+
+/**
+ * Index of the `}` matching the opening `{` of [text] (quote- and
+ * nesting-aware), or -1 when the mapping does not close yet.
+ */
+private fun flowMappingEnd(text: String): Int {
+    val stack = mutableListOf<Char>()
+    var inSingle = false
+    var inDouble = false
+    var i = 0
+    while (i < text.length) {
+        val c = text[i]
+        when {
+            inDouble -> {
+                if (c == '\\') i++
+                else if (c == '"') inDouble = false
+            }
+            inSingle -> {
+                if (c == '\'') {
+                    if (i + 1 < text.length && text[i + 1] == '\'') i++
+                    else inSingle = false
+                }
+            }
+            c == '"' -> inDouble = true
+            c == '\'' -> inSingle = true
+            c == '{' || c == '[' -> stack.add(c)
+            c == '}' || c == ']' -> {
+                val open = if (c == '}') '{' else '['
+                if (stack.isEmpty() || stack.removeAt(stack.lastIndex) != open) return -1
+                if (stack.isEmpty()) return i
+            }
+        }
+        i++
+    }
+    return -1
+}
+
+/** Split flow-mapping inner text on top-level commas. */
+private fun splitFlowEntries(inner: String): List<String> {
+    val entries = mutableListOf<String>()
+    var depth = 0
+    var inSingle = false
+    var inDouble = false
+    var start = 0
+    var i = 0
+    while (i < inner.length) {
+        val c = inner[i]
+        when {
+            inDouble -> {
+                if (c == '\\') i++
+                else if (c == '"') inDouble = false
+            }
+            inSingle -> {
+                if (c == '\'') {
+                    if (i + 1 < inner.length && inner[i + 1] == '\'') i++
+                    else inSingle = false
+                }
+            }
+            c == '"' -> inDouble = true
+            c == '\'' -> inSingle = true
+            c == '{' || c == '[' -> depth++
+            c == '}' || c == ']' -> depth--
+            c == ',' && depth == 0 -> {
+                entries += inner.substring(start, i)
+                start = i + 1
+            }
+        }
+        i++
+    }
+    entries += inner.substring(start)
+    return entries
+}
+
+/**
+ * Split one flow entry into raw key and raw value (null value =
+ * no colon, i.e. a null-valued key). Null return = an entry shape
+ * we refuse to guess at (complex `?` keys, anchored/aliased keys,
+ * block scalars), which aborts the whole conversion.
+ */
+private fun parseFlowEntry(entryRaw: String): Pair<String, String?>? {
+    val entry = entryRaw.trim()
+    if (entry.isEmpty() || entry == "?" || entry.startsWith("? ") ||
+        entry.startsWith("&") || entry.startsWith("*")
+    ) {
+        return null
+    }
+
+    var depth = 0
+    var inSingle = false
+    var inDouble = false
+    var i = 0
+    while (i < entry.length) {
+        val c = entry[i]
+        when {
+            inDouble -> {
+                if (c == '\\') i++
+                else if (c == '"') inDouble = false
+            }
+            inSingle -> {
+                if (c == '\'') {
+                    if (i + 1 < entry.length && entry[i + 1] == '\'') i++
+                    else inSingle = false
+                }
+            }
+            c == '"' -> inDouble = true
+            c == '\'' -> inSingle = true
+            c == '{' || c == '[' -> depth++
+            c == '}' || c == ']' -> depth--
+            c == ':' && depth == 0 -> {
+                val key = entry.substring(0, i).trim()
+                val next = entry.getOrNull(i + 1)
+                // A colon only separates key/value when followed by
+                // space/end (plain scalars like 0.0.0.0:53 or URLs
+                // keep theirs), or right after a quoted key
+                // (JSON style {"a":1}).
+                if (next == null || next.isWhitespace() ||
+                    key.endsWith("\"") || key.endsWith("'")
+                ) {
+                    if (key.isEmpty()) return null
+                    val value = entry.substring(i + 1).trim()
+                    if (value.startsWith("|") || value.startsWith(">")) return null
+                    return key to value
+                }
+            }
+        }
+        i++
+    }
+
+    return entry to null
+}
+
+private fun unquoteFlowKey(key: String): String = when {
+    key.length >= 2 && key.first() == '"' && key.last() == '"' ->
+        key.substring(1, key.length - 1).replace("\\\"", "\"").replace("\\\\", "\\")
+    key.length >= 2 && key.first() == '\'' && key.last() == '\'' ->
+        key.substring(1, key.length - 1).replace("''", "'")
+    else -> key
+}
+
+/** Collapse whitespace runs outside quotes to one space (multi-line flow). */
+private fun collapseFlowWhitespace(text: String): String {
+    val out = StringBuilder()
+    var inSingle = false
+    var inDouble = false
+    var pendingSpace = false
+    var i = 0
+    while (i < text.length) {
+        val c = text[i]
+        when {
+            inDouble -> {
+                out.append(if (c == '\n') ' ' else c)
+                if (c == '\\' && i + 1 < text.length) {
+                    out.append(text[i + 1])
+                    i++
+                } else if (c == '"') {
+                    inDouble = false
+                }
+            }
+            inSingle -> {
+                out.append(if (c == '\n') ' ' else c)
+                if (c == '\'') {
+                    if (i + 1 < text.length && text[i + 1] == '\'') {
+                        out.append('\'')
+                        i++
+                    } else {
+                        inSingle = false
+                    }
+                }
+            }
+            c.isWhitespace() -> pendingSpace = out.isNotEmpty()
+            else -> {
+                if (pendingSpace) out.append(' ')
+                pendingSpace = false
+                if (c == '"') inDouble = true
+                if (c == '\'') inSingle = true
+                out.append(c)
+            }
+        }
+        i++
+    }
+    return out.toString()
 }

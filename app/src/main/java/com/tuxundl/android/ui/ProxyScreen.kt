@@ -969,7 +969,10 @@ private fun ProxyRow(
  * - testing: a breathing dot + "Testing…" (never a stale number);
  * - a real delay (1..65534): "X ms", coloured by tier — the same
  *   tiers as the desktop node list (1.3.6): green up to 200 ms,
- *   yellow 201–400 ms, orange 401–600 ms, red beyond 600 ms;
+ *   yellow 201–400 ms, orange 401–600 ms, red beyond 600 ms.
+ *   A delay measured over 60 s ago (#48) is greyed and marked
+ *   stale instead of posing as current; unknown timestamps
+ *   (delayAtMillis = 0) keep the tier colour;
  * - tested but the core sentinel (65535 / 0): red "Timeout";
  * - group rows without a delay: "-";
  * - otherwise: "Not tested".
@@ -987,6 +990,10 @@ private fun DelayCell(
         proxy.delay <= 600 -> Color(0xFFF97316)
         else -> Color(0xFFEF4444)
     }
+    // #48: stale = measured more than 60 s ago. 0 means the
+    // timestamp is unknown, which must not grey a fresh delay.
+    val delayStale = proxy.delayAtMillis > 0 &&
+        System.currentTimeMillis() - proxy.delayAtMillis > 60_000
 
     Box(
         modifier = Modifier
@@ -1016,9 +1023,18 @@ private fun DelayCell(
             }
             proxy.delay in 1..65534 -> {
                 Text(
-                    text = "${proxy.delay} ms",
+                    text = if (delayStale) {
+                        "${proxy.delay} ms · " +
+                            stringResource(R.string.proxy_delay_stale)
+                    } else {
+                        "${proxy.delay} ms"
+                    },
                     style = MaterialTheme.typography.bodyMedium,
-                    color = delayColor,
+                    color = if (delayStale) {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    } else {
+                        delayColor
+                    },
                 )
             }
             tested -> {

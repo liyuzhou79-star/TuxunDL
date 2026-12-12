@@ -20,8 +20,51 @@ class ClashManager(private val context: Context) : IClashManager,
     // ever held: replacing it first unsubscribes the old one in Go.
     private var logSubscription: Clash.LogSubscription? = null
 
+    // #38: the watchdog only exists while Tor egress is armed.
+    // Arming/disarming goes through patchOverride/clearOverride
+    // below (the UI process has no other way to set the session
+    // marker), so those hooks start/stop it; unarmed, there is no
+    // periodic wakeup at all. watchdogGeneration guards the
+    // one-shot init check against racing a patch that lands first.
+    private val watchdogLock = Any()
+    private var watchdogJob: Job? = null
+    private var watchdogGeneration = 0
+
     init {
-        launch { torEgressWatchdog() }
+        // One-shot: if Tor was already armed before this manager
+        // was created (service rebind mid-session), start watching.
+        val generation = synchronized(watchdogLock) { watchdogGeneration }
+        launch {
+            try {
+                val tor = Clash.queryOverride(Clash.OverrideSlot.Session).tor
+                synchronized(watchdogLock) {
+                    if (watchdogGeneration == generation) {
+                        updateWatchdogLocked(tor != null && tor.enabled)
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w("Tor egress watchdog init check: $e")
+            }
+        }
+    }
+
+    /** Caller must hold [watchdogLock]. */
+    private fun updateWatchdogLocked(armed: Boolean) {
+        if (armed) {
+            if (watchdogJob?.isActive != true) {
+                watchdogJob = launch { torEgressWatchdog() }
+            }
+        } else {
+            watchdogJob?.cancel()
+            watchdogJob = null
+        }
+    }
+
+    private fun onSessionTorArmedChanged(armed: Boolean) {
+        synchronized(watchdogLock) {
+            watchdogGeneration++
+            updateWatchdogLocked(armed)
+        }
     }
 
     /**
@@ -38,21 +81,37 @@ class ClashManager(private val context: Context) : IClashManager,
      */
     private suspend fun torEgressWatchdog() {
         val heartbeat = File(context.filesDir, "tor/heartbeat")
-        while (true) {
+        while (isActive) {
             delay(5_000)
             try {
                 val override = Clash.queryOverride(Clash.OverrideSlot.Session)
                 val tor = override.tor
-                if (tor != null && tor.enabled) {
-                    val stale = !heartbeat.exists() ||
+                if (tor == null || !tor.enabled) {
+                    // Disarmed by someone else: stop polling (#38).
+                    // patchOverride's hook normally cancels this job
+                    // first; this covers any other disarm path.
+                    return
+                }
+                // #38: re-confirm the heartbeat is really stale at
+                // disarm time (it may have been refreshed between
+                // the marker read and now, e.g. UI process revived).
+                val stale = !heartbeat.exists() ||
+                    System.currentTimeMillis() - heartbeat.lastModified() > 20_000
+                if (stale) {
+                    val stillStale = !heartbeat.exists() ||
                         System.currentTimeMillis() - heartbeat.lastModified() > 20_000
-                    if (stale) {
+                    if (stillStale) {
                         val restored = override.copy()
                         restored.tor = null
+                        // Goes through the hook, which cancels this
+                        // job; return right after regardless.
                         patchOverride(Clash.OverrideSlot.Session, restored)
                         Log.w("Tor heartbeat lost; Tor egress disarmed, profile egress restored")
+                        return
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.w("Tor egress watchdog: $e")
             }
@@ -103,6 +162,11 @@ class ClashManager(private val context: Context) : IClashManager,
         Clash.patchOverride(slot, configuration)
 
         context.sendOverrideChanged()
+
+        // #38: start/stop the Tor watchdog with the marker itself.
+        if (slot == Clash.OverrideSlot.Session) {
+            onSessionTorArmedChanged(configuration.tor?.enabled == true)
+        }
     }
 
     override fun clearOverride(slot: Clash.OverrideSlot) {
@@ -115,6 +179,11 @@ class ClashManager(private val context: Context) : IClashManager,
         // (Tor/mode), not a user settings change.
         if (slot == Clash.OverrideSlot.Persist) {
             context.sendOverrideChanged()
+        }
+
+        // #38: clearing the session marker disarms Tor egress.
+        if (slot == Clash.OverrideSlot.Session) {
+            onSessionTorArmedChanged(false)
         }
     }
 
