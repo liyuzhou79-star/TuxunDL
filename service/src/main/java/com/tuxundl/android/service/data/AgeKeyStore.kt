@@ -7,10 +7,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import androidx.annotation.RequiresApi
-import androidx.security.crypto.EncryptedSharedPreferences
-import androidx.security.crypto.MasterKey
 import com.tuxundl.android.common.log.Log
-import java.io.File
 import java.nio.charset.StandardCharsets
 import java.security.KeyStore
 import java.util.UUID
@@ -37,26 +34,14 @@ import javax.crypto.spec.GCMParameterSpec
  * it is already in the Room row and the directory names, so it is
  * not a secret; only the Age key itself is encrypted.
  *
- * The old [EncryptedSharedPreferences] file ([FILE_NAME]) is now
- * read-only legacy: [read] falls back to it when the new store has
- * no entry and migrates that entry over on the spot, and
- * [migrateLegacy] (run at database init via [AgeKeyMigration])
- * drains the whole file — every entry is copied, read back and
- * verified before its legacy copy is removed, so a failed
- * migration loses nothing and simply retries on the next launch
- * while dual-read keeps working. A fresh install never touches
- * the deprecated library at all: no legacy file, no open.
- *
- * The dependency cannot be dropped yet, for two reasons outside
- * this file: the legacy reader above, and TorLocalStore in the
- * app module, which still opens its own EncryptedSharedPreferences
- * (`tor_bridges_encrypted`) reflectively off this module's runtime
- * classpath. Next step: move TorLocalStore to the same Keystore
- * AES-GCM construction with its own dual-read, then delete the
- * security-crypto dependency, both `overrideLibrary` manifest
- * lines and the legacy reader here. Until then the library stays
- * declared in :service and is only ever touched behind an
- * SDK_INT >= 23 check, for reading pre-1.7.41 data.
+ * 1.7.43, step 3: the deprecated library, its dependency, both
+ * `overrideLibrary` manifest lines and the legacy reader are gone.
+ * The pre-1.7.41 EncryptedSharedPreferences file (`age_keys`) was
+ * drained by 1.7.41/1.7.42 dual-read; an install that jumps
+ * straight from 1.7.40 or earlier to this version can no longer
+ * read entries that only ever lived in that file — the release
+ * notes tell those users to pass through 1.7.41/1.7.42 first.
+ * Nothing in this version reads or writes that file.
  *
  * API 21/22 boundary (design card): Keystore AES needs API 23+,
  * so on those devices [isSupported] is false, reads report
@@ -77,9 +62,6 @@ import javax.crypto.spec.GCMParameterSpec
  * launch with a healthy Keystore reads the real key again.
  */
 object AgeKeyStore {
-    /** Pre-1.7.41 EncryptedSharedPreferences file; read-only now. */
-    const val FILE_NAME = "age_keys"
-
     /** Current store: plain preferences, AES-GCM values. */
     const val NEW_FILE_NAME = "age_keys_v2"
 
@@ -96,8 +78,7 @@ object AgeKeyStore {
 
     /**
      * #69: the three states a read can be in. [Unreadable] (the
-     * entry could not be decrypted, or only a legacy copy exists
-     * and the legacy store could not be opened) must never be
+     * entry could not be decrypted) must never be
      * treated as [Empty] — that is how a stored key got silently
      * deleted by an ordinary save. [Unsupported] is API 21/22,
      * where the key lives in the Room column instead.
@@ -116,12 +97,13 @@ object AgeKeyStore {
     private const val PREFIX = "enc:v1:"
 
     /**
-     * Written when the user cleared a key but the legacy copy
-     * could not be removed right then (legacy store unavailable):
-     * reads report [ReadResult.Empty] and ignore the legacy entry
-     * instead of resurrecting the cleared key, and [migrateLegacy]
-     * deletes the legacy copy when it next gets in. Contains a
-     * NUL, so it can never be a real key or a ciphertext.
+     * Written by 1.7.41/1.7.42 when the user cleared a key but the
+     * legacy copy could not be removed right then. The legacy
+     * reader is gone (1.7.43), so nothing writes this any more;
+     * reads still honour a stored tombstone as [ReadResult.Empty]
+     * so an upgraded install never resurrects a cleared key.
+     * Contains a NUL, so it can never be a real key or a
+     * ciphertext.
      */
     private const val TOMBSTONE = "\u0000deleted-age-key"
 
@@ -131,22 +113,11 @@ object AgeKeyStore {
     private const val IV_BYTES = 12
 
     /**
-     * Serialises store access within the process, so the legacy
-     * drain can never overwrite a key written a moment earlier
-     * (or resurrect one just cleared). Cross-process access keeps
-     * the pre-1.7.41 behaviour: SharedPreferences files are cached
-     * per process either way, EncryptedSharedPreferences included.
+     * Serialises store access within the process. Cross-process
+     * access keeps the pre-1.7.41 behaviour: SharedPreferences
+     * files are cached per process either way.
      */
     private val lock = Any()
-
-    /**
-     * True once this process knows the legacy file holds no Age
-     * entries (never existed, or fully drained): reads then skip
-     * the deprecated library entirely. Safe because nothing in
-     * this version writes the legacy file any more.
-     */
-    @Volatile
-    private var legacyDrained = false
 
     fun isSupported(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
 
@@ -161,9 +132,8 @@ object AgeKeyStore {
         val stored = newPrefs(context).getString(name, null)
         if (stored == TOMBSTONE) return ReadResult.Empty
         if (stored != null) {
-            // The new store is authoritative once it has an entry:
-            // a decrypt failure is Unreadable, never a fall-back to
-            // a possibly stale legacy copy of an older key.
+            // A decrypt failure is Unreadable, never Empty: the
+            // entry exists, it just cannot be read right now.
             return try {
                 val value = decrypt(stored)
                 if (value.isNotBlank()) {
@@ -177,26 +147,7 @@ object AgeKeyStore {
             }
         }
 
-        return when (val legacy = openLegacy(context)) {
-            LegacyOpen.Absent -> ReadResult.Empty
-            LegacyOpen.Unavailable -> ReadResult.Unreadable
-            is LegacyOpen.Opened -> try {
-                val value = legacy.prefs.getString(name, null)
-                    ?.takeIf { it.isNotBlank() }
-                if (value == null) {
-                    ReadResult.Empty
-                } else {
-                    // Dual-read: hand the key out now, move it to
-                    // the new store best-effort. A failed move
-                    // keeps the legacy copy for the next attempt.
-                    migrateEntryLocked(context, legacy.prefs, name, value)
-                    ReadResult.Value(value)
-                }
-            } catch (e: Exception) {
-                Log.w("AgeKeyStore legacy read failed for $name: ${e.message}")
-                ReadResult.Unreadable
-            }
-        }
+        return ReadResult.Empty
     }
 
     /**
@@ -229,10 +180,6 @@ object AgeKeyStore {
                 if (!newPrefs(context).edit().putString(name, ciphertext).commit()) {
                     throw IllegalStateException("AgeKeyStore write failed for $uuid")
                 }
-                // The new copy wins every read from here on; the
-                // legacy copy is stale residue. Best-effort: if it
-                // survives, migrateLegacy removes it later.
-                removeLegacyEntryLocked(context, name)
             }
         }
     }
@@ -255,191 +202,25 @@ object AgeKeyStore {
         }
     }
 
-    /**
-     * Deletes [name] from both stores. The legacy copy goes first;
-     * if it cannot be removed right now, a [TOMBSTONE] in the new
-     * store makes the deletion effective anyway (reads ignore the
-     * legacy residue) instead of letting the cleared key resurrect
-     * on the next dual-read.
-     */
+    /** Deletes [name] from the store. */
     private fun deleteLocked(context: Context, name: String, throwOnFailure: Boolean) {
-        val legacyGone = removeLegacyEntryLocked(context, name)
-        val editor = newPrefs(context).edit()
-        if (legacyGone) {
-            editor.remove(name)
-        } else {
-            editor.putString(name, TOMBSTONE)
-        }
-        if (!editor.commit() && throwOnFailure) {
+        if (!newPrefs(context).edit().remove(name).commit() && throwOnFailure) {
             throw IllegalStateException("AgeKeyStore write failed for $name")
         }
     }
 
     /**
-     * Drains the legacy EncryptedSharedPreferences file into the
-     * new store. Idempotent and best-effort: returns true when the
-     * legacy file holds no Age entries any more (or never did),
-     * false when something could not be moved and the next launch
-     * should retry. Legacy entries are removed only after their
-     * new copy has committed and read back identical; an entry
-     * whose new copy already exists (written by this version, or
-     * a tombstone) is simply dropped from the legacy file, unless
-     * that new copy cannot be decrypted — then the legacy copy is
-     * the last readable one and stays put.
-     */
-    fun migrateLegacy(context: Context): Boolean {
-        if (!isSupported()) return true
-
-        return synchronized(lock) {
-            when (val legacy = openLegacy(context)) {
-                LegacyOpen.Absent -> true
-                LegacyOpen.Unavailable -> false
-                is LegacyOpen.Opened -> migrateLegacyLocked(context, legacy.prefs)
-            }
-        }
-    }
-
-    private fun migrateLegacyLocked(
-        context: Context,
-        legacy: SharedPreferences,
-    ): Boolean {
-        return try {
-            val all = legacy.all
-            val marker = all[MIGRATED_KEY] == "1"
-            // Never copy or remove the library's own keyset
-            // entries, should getAll ever surface them: they are
-            // what makes any not-yet-migrated legacy entry
-            // readable at all.
-            val entries = all.filterKeys {
-                it != MIGRATED_KEY &&
-                    !it.startsWith("__androidx_security_crypto_")
-            }
-
-            val prefs = newPrefs(context)
-            val toCopy = ArrayList<Pair<String, String>>()
-            val blocked = HashSet<String>()
-            for ((name, value) in entries) {
-                if (value !is String) {
-                    // Never written by any version of this store;
-                    // leave the file untouched rather than guess.
-                    Log.w("AgeKeyStore legacy entry $name is not a string, keeping legacy store")
-                    return false
-                }
-                val existing = prefs.getString(name, null)
-                when {
-                    existing == null ->
-                        if (value.isNotBlank()) toCopy.add(name to value)
-                    existing == TOMBSTONE -> Unit
-                    else -> try {
-                        decrypt(existing)
-                    } catch (e: Exception) {
-                        Log.w(
-                            "AgeKeyStore new entry $name undecryptable, " +
-                                "keeping its legacy copy: ${e.message}"
-                        )
-                        blocked.add(name)
-                    }
-                }
-            }
-
-            if (toCopy.isNotEmpty() || (marker && prefs.getString(MIGRATED_KEY, null) != "1")) {
-                val editor = prefs.edit()
-                for ((name, value) in toCopy) {
-                    editor.putString(name, encrypt(value))
-                }
-                if (marker) editor.putString(MIGRATED_KEY, "1")
-                if (!editor.commit()) {
-                    Log.w("AgeKeyStore legacy migration write failed, legacy store kept")
-                    return false
-                }
-                for ((name, value) in toCopy) {
-                    val readBack = prefs.getString(name, null)
-                    if (readBack == null || decrypt(readBack) != value) {
-                        Log.w("AgeKeyStore legacy migration readback mismatch for $name")
-                        return false
-                    }
-                }
-            }
-
-            // Every entry not blocked now has a verified new copy
-            // (or a tombstone, or was blank): the legacy copies go.
-            val removable = entries.keys - blocked
-            val legacyEditor = legacy.edit()
-            for (name in removable) {
-                legacyEditor.remove(name)
-            }
-            if (marker && prefs.getString(MIGRATED_KEY, null) == "1") {
-                legacyEditor.remove(MIGRATED_KEY)
-            }
-            if (!legacyEditor.commit()) {
-                Log.w("AgeKeyStore legacy cleanup failed, will retry on next launch")
-                return false
-            }
-
-            if (blocked.isEmpty()) {
-                legacyDrained = true
-                if (toCopy.isNotEmpty()) {
-                    Log.d("AgeKeyStore migrated ${toCopy.size} Age key(s) off security-crypto")
-                }
-            }
-            blocked.isEmpty()
-        } catch (e: Exception) {
-            Log.w("AgeKeyStore legacy migration failed, will retry: ${e.message}")
-            false
-        }
-    }
-
-    /** One legacy entry into the new store; see [readLocked]. */
-    private fun migrateEntryLocked(
-        context: Context,
-        legacy: SharedPreferences,
-        name: String,
-        value: String,
-    ) {
-        try {
-            val prefs = newPrefs(context)
-            if (!prefs.edit().putString(name, encrypt(value)).commit()) {
-                Log.w("AgeKeyStore entry migration write failed for $name")
-                return
-            }
-            val readBack = prefs.getString(name, null)
-            if (readBack == null || decrypt(readBack) != value) {
-                // Roll the bad copy back so dual-read keeps serving
-                // the legacy value instead of an undecryptable entry.
-                prefs.edit().remove(name).commit()
-                Log.w("AgeKeyStore entry migration readback mismatch for $name")
-                return
-            }
-            if (!legacy.edit().remove(name).commit()) {
-                Log.w("AgeKeyStore legacy cleanup failed for $name")
-            }
-        } catch (e: Exception) {
-            Log.w("AgeKeyStore entry migration failed for $name: ${e.message}")
-        }
-    }
-
-    /**
      * Whether [AgeKeyMigration]'s Room-to-store move already ran:
-     * the marker in the new store, or still only in the legacy
-     * file on an install that has not drained yet.
+     * the marker in the store. (Pre-1.7.41 installs carried the
+     * marker in the legacy file; 1.7.41/1.7.42 drained it into
+     * the new store, so by 1.7.43 the new store is the only
+     * place it can be.)
      */
     fun isMigrated(context: Context): Boolean {
         if (!isSupported()) return false
 
         return synchronized(lock) {
-            if (newPrefs(context).getString(MIGRATED_KEY, null) == "1") {
-                true
-            } else {
-                when (val legacy = openLegacy(context)) {
-                    is LegacyOpen.Opened -> try {
-                        legacy.prefs.getString(MIGRATED_KEY, null) == "1"
-                    } catch (e: Exception) {
-                        Log.w("AgeKeyStore legacy marker read failed: ${e.message}")
-                        false
-                    }
-                    else -> false
-                }
-            }
+            newPrefs(context).getString(MIGRATED_KEY, null) == "1"
         }
     }
 
@@ -460,79 +241,6 @@ object AgeKeyStore {
     private fun newPrefs(context: Context): SharedPreferences =
         context.applicationContext
             .getSharedPreferences(NEW_FILE_NAME, Context.MODE_PRIVATE)
-
-    /** The three states the legacy file can be in for a caller. */
-    private sealed interface LegacyOpen {
-        /** No legacy entries can exist; do not open the library. */
-        object Absent : LegacyOpen
-
-        /** A legacy file exists but could not be opened right now. */
-        object Unavailable : LegacyOpen
-
-        data class Opened(val prefs: SharedPreferences) : LegacyOpen
-    }
-
-    /**
-     * Opens the pre-1.7.41 EncryptedSharedPreferences file, or
-     * reports it absent/unavailable. Never throws. This is the
-     * only place the deprecated library is still touched, and
-     * only to read data written before 1.7.41.
-     */
-    @Suppress("DEPRECATION")
-    private fun openLegacy(context: Context): LegacyOpen {
-        if (!isSupported()) return LegacyOpen.Absent
-        if (legacyDrained) return LegacyOpen.Absent
-
-        val appContext = context.applicationContext
-        val file = File(
-            appContext.applicationInfo.dataDir,
-            "shared_prefs/$FILE_NAME.xml",
-        )
-        if (!file.exists()) {
-            // Fresh install (or the file was already cleaned up):
-            // no legacy entry can ever appear, because nothing in
-            // this version writes that file.
-            legacyDrained = true
-            return LegacyOpen.Absent
-        }
-
-        return try {
-            val masterKey = MasterKey.Builder(appContext)
-                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-                .build()
-
-            LegacyOpen.Opened(
-                EncryptedSharedPreferences.create(
-                    appContext,
-                    FILE_NAME,
-                    masterKey,
-                    EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                    EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
-                )
-            )
-        } catch (e: Exception) {
-            Log.w("AgeKeyStore legacy store unavailable: ${e.message}")
-            LegacyOpen.Unavailable
-        }
-    }
-
-    /**
-     * Removes [name] from the legacy file. True when no legacy
-     * copy remains (absent file, or removal committed); false when
-     * a copy may still be there.
-     */
-    private fun removeLegacyEntryLocked(context: Context, name: String): Boolean {
-        return when (val legacy = openLegacy(context)) {
-            LegacyOpen.Absent -> true
-            LegacyOpen.Unavailable -> false
-            is LegacyOpen.Opened -> try {
-                legacy.prefs.edit().remove(name).commit()
-            } catch (e: Exception) {
-                Log.w("AgeKeyStore legacy remove failed for $name: ${e.message}")
-                false
-            }
-        }
-    }
 
     /** Plaintext key -> stored form. Throws on Keystore failure. */
     private fun encrypt(plain: String): String {

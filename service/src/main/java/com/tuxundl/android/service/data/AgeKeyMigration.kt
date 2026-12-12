@@ -19,15 +19,12 @@ import java.util.UUID
  * API 21/22: returns immediately without leaving a marker — those
  * devices keep the keys in Room (the design card's stated boundary).
  *
- * 1.7.41: before the Room check, [AgeKeyStore.migrateLegacy]
- * drains the pre-1.7.41 EncryptedSharedPreferences file into the
- * Keystore AES-GCM store. That drain is best-effort and separate:
- * if it cannot run yet (Keystore locked), dual-read in
- * [AgeKeyStore.read] keeps serving the legacy entries and the
- * drain retries on the next launch. The Room move below writes
- * through [AgeKeyStore.put], so it lands in the new store; if the
- * Keystore is broken the put throws, Room is untouched, and the
- * next launch retries — the same guarantee as before.
+ * The Room move writes through [AgeKeyStore.put], so it lands
+ * in the Keystore AES-GCM store; if the Keystore is broken the
+ * put throws, Room is untouched, and the next launch retries —
+ * the same guarantee as before. (1.7.41/1.7.42 also drained the
+ * pre-1.7.41 EncryptedSharedPreferences file here; that reader
+ * was deleted in 1.7.43 with the deprecated library.)
  */
 object AgeKeyMigration {
     suspend fun run(context: Context) {
@@ -35,13 +32,6 @@ object AgeKeyMigration {
             Log.d("AgeKeyMigration skipped: encrypted Age store needs API 23+")
             return
         }
-
-        // Drain the legacy security-crypto file first, so the
-        // marker check below sees the marker in the new store and
-        // no entry is left depending on the deprecated library.
-        // Failure only defers the drain; it must not block the
-        // Room move or lose anything.
-        AgeKeyStore.migrateLegacy(context)
 
         try {
             if (AgeKeyStore.isMigrated(context)) return

@@ -19,14 +19,6 @@ material = "1.10.0"
 serialization = "1.8.1"
 kaidl = "1.15"
 room = "2.7.2"
-# 1.1.0 stable (2025-07): all APIs deprecated upstream but still
-# functional; same MasterKey/EncryptedSharedPreferences keyset format
-# as 1.1.0-alpha06, so existing encrypted prefs stay readable.
-# 1.7.41 step 1: AgeKeyStore writes moved to Keystore AES-GCM; this
-# remains only to read pre-1.7.41 data (Age keys, Tor bridges via
-# reflection from the app module). Remove with the dependency once
-# TorLocalStore migrates, then rerun verification-metadata.
-security-crypto = "1.1.0"
 multiprocess = "1.0.0"
 quickie = "1.11.0"
 mlkit-barcode = "17.3.0"
@@ -53,7 +45,6 @@ androidx-recyclerview = { module = "androidx.recyclerview:recyclerview", version
 androidx-viewpager = { module = "androidx.viewpager2:viewpager2", version.ref = "viewpager" }
 androidx-room-compiler = { module = "androidx.room:room-compiler", version.ref = "room" }
 androidx-room-runtime = { module = "androidx.room:room-runtime", version.ref = "room" }
-androidx-security-crypto = { module = "androidx.security:security-crypto", version.ref = "security-crypto" }
 google-material = { module = "com.google.android.material:material", version.ref = "material" }
 kaidl-compiler = { module = "com.github.kr328.kaidl:kaidl", version.ref = "kaidl" }
 kaidl-runtime = { module = "com.github.kr328.kaidl:kaidl-runtime", version.ref = "kaidl" }

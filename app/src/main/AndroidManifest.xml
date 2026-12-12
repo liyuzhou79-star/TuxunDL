@@ -5,7 +5,7 @@
     <!-- Tor (1.7.3): tor-android and IPtProxy declare minSdk 24
          while the app supports 21; allow the merge. The Tor code
          paths are only reached from the Tor page on phone builds. -->
-    <uses-sdk tools:overrideLibrary="org.torproject.jni, go.IPtProxy.gojni, androidx.security.crypto" />
+    <uses-sdk tools:overrideLibrary="org.torproject.jni, go.IPtProxy.gojni" />
 
     <uses-feature
         android:name="android.software.leanback"
