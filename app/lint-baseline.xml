@@ -1,0 +1,125 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<issues format="6" by="lint 8.8.0" type="baseline" client="gradle" dependencies="false" name="AGP (8.8.0)" variant="all" version="8.8.0">
+
+    <issue
+        id="NewApi"
+        message="The pattern character &apos;X&apos; requires API level 24 (current min is 21) : &quot;`yyyy-MM-dd&apos;T&apos;HH:mm:ssXXX`&quot;"
+        errorLine1="        SimpleDateFormat(&quot;yyyy-MM-dd&apos;T&apos;HH:mm:ssXXX&quot;, Locale.US)"
+        errorLine2="                                               ~~~">
+        <location
+            file="src/main/java/com/tuxundl/android/log/CrashLog.kt"
+            line="47"
+            column="48"/>
+    </issue>
+
+    <issue
+        id="NewApi"
+        message="Call requires API level 23 (current min is 21): `android.content.Context#getSystemService`"
+        errorLine1="            context.getSystemService(NotificationManager::class.java) ?: return"
+        errorLine2="                    ~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/tuxundl/android/DialerReceiver.kt"
+            line="109"
+            column="21"/>
+    </issue>
+
+    <issue
+        id="NewApi"
+        message="Call requires API level 23 (current min is 21): `android.content.Context#getSystemService`"
+        errorLine1="        val powerManager = context.getSystemService(PowerManager::class.java)"
+        errorLine2="                                   ~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/tuxundl/android/util/ProxyScheduler.kt"
+            line="127"
+            column="36"/>
+    </issue>
+
+    <issue
+        id="NewApi"
+        message="Call requires API level 23 (current min is 21): `android.os.PowerManager#isIgnoringBatteryOptimizations`"
+        errorLine1="        return powerManager.isIgnoringBatteryOptimizations(context.packageName)"
+        errorLine2="                            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/tuxundl/android/util/ProxyScheduler.kt"
+            line="130"
+            column="29"/>
+    </issue>
+
+    <issue
+        id="NewApi"
+        message="Call requires API level 23 (current min is 21): `android.content.Context#getSystemService`"
+        errorLine1="        val alarmManager = appContext.getSystemService(AlarmManager::class.java) ?: return"
+        errorLine2="                                      ~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/tuxundl/android/util/ProxyScheduler.kt"
+            line="158"
+            column="39"/>
+    </issue>
+
+    <issue
+        id="NewApi"
+        message="Call requires API level 23 (current min is 21): `android.app.AlarmManager#setExactAndAllowWhileIdle`"
+        errorLine1="                alarmManager.setExactAndAllowWhileIdle("
+        errorLine2="                             ~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/tuxundl/android/util/ProxyScheduler.kt"
+            line="172"
+            column="30"/>
+    </issue>
+
+    <issue
+        id="NewApi"
+        message="Call requires API level 23 (current min is 21): `android.app.AlarmManager#setAndAllowWhileIdle`"
+        errorLine1="                alarmManager.setAndAllowWhileIdle("
+        errorLine2="                             ~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/tuxundl/android/util/ProxyScheduler.kt"
+            line="180"
+            column="30"/>
+    </issue>
+
+    <issue
+        id="NewApi"
+        message="Call requires API level 23 (current min is 21): `android.app.AlarmManager#setAndAllowWhileIdle`"
+        errorLine1="            alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next.atMillis, op)"
+        errorLine2="                         ~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/tuxundl/android/util/ProxyScheduler.kt"
+            line="190"
+            column="26"/>
+    </issue>
+
+    <issue
+        id="NewApi"
+        message="Call requires API level 23 (current min is 21): `android.content.Context#getSystemService`"
+        errorLine1="            context.getSystemService(NotificationManager::class.java) ?: return"
+        errorLine2="                    ~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/tuxundl/android/util/ProxyScheduler.kt"
+            line="726"
+            column="21"/>
+    </issue>
+
+    <issue
+        id="NewApi"
+        message="Call requires API level 24 (current min is 21): `java.net.URLConnection#getContentLengthLong`"
+        errorLine1="                    connection.contentLengthLong > 0 -> connection.contentLengthLong"
+        errorLine2="                               ~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/tuxundl/android/util/SelfUpdate.kt"
+            line="358"
+            column="32"/>
+    </issue>
+
+    <issue
+        id="NewApi"
+        message="Call requires API level 24 (current min is 21): `java.net.URLConnection#getContentLengthLong`"
+        errorLine1="                    connection.contentLengthLong > 0 -> connection.contentLengthLong"
+        errorLine2="                                                                   ~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/tuxundl/android/util/SelfUpdate.kt"
+            line="358"
+            column="68"/>
+    </issue>
+
+</issues>
