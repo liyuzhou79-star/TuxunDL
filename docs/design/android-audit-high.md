@@ -36,3 +36,10 @@
 ## 收尾（总控）
 
 版号 1.7.26/107026；CHANGELOG 顶部加 ## 1.7.26（不带「已发布」），1.7.24/1.7.25 入口补「（已发布）」；release-notes-v1.7.26.md 公开文风简体中文，下载节 Win 1.6.23/Linux 1.1.2/Mac 1.0.2。推 main + CI 绿停，发版主代理做。
+
+## D 棒：补扫新增高危（#174、#175，2026-12-12 并入本批，共 17 条）
+
+文件面：core JNI bridge + 流量采样/解码处、app/build.gradle.kts。不碰 strings/service/Tor/AppLock。
+
+- **#174 流量解码倒退虚增**：首选新增接口直接回两个原始 int64 累计值（Go→JNI→Kotlin），采样器与 MainScreen 解码处改用原始值，打包格式退役（旧接口若还有其他调用方，逐个核实迁移或保留但不再用于累计记账）。counterDelta 同时加合理性上限、小幅倒退按量化误差处理作第二道。本地用 Python 复算跨档点前后解码单调性验证。
+- **#175 Geo 数据无校验直下**：downloadGeoFiles 钉死 meta-rules-dat 具体 release tag（不再用 latest），仓库内记四文件 SHA-256，构建时下载后校验、不符构建失败；任务声明 outputs 避免每次 assemble 重拉；clean 只删下载的 geo 文件、不再整删 src/main/assets。哈希必须来自真实下载的文件计算，不许编；拿不到真实哈希就停下汇报，不许先写占位哈希让 CI 红着。
