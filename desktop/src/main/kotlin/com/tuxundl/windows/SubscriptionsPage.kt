@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -54,21 +55,49 @@ private fun fmtBytes(bytes: Long): String = when {
  * an HTTP status from the server, a network problem, or content
  * that is not a subscription config at all. Shown on the card of
  * the subscription that failed, not just in the page status line.
+ *
+ * Only fixed classifications are ever shown. The raw exception
+ * message is never echoed: parsing and network errors can embed
+ * the full subscription URL, token included, and a screenshot of
+ * this page must not leak it.
  */
 private fun updateFailureReason(error: Throwable): String {
     val message = error.message?.trim().orEmpty()
+    // Only a bare "HTTP <code>" (exactly what fetch produces) is
+    // shown; anything longer could be a raw error carrying a URL.
+    val httpCode = Regex("""HTTP (\d{3})""")
+        .matchEntire(message)?.groupValues?.get(1)
     return when {
-        message.startsWith("HTTP ") -> "服务器返回 $message"
+        httpCode != null -> "服务器返回 HTTP $httpCode"
         message.contains("不像订阅配置") -> "返回的内容不像订阅配置，链接可能已失效"
         message.contains("10 MB") -> "订阅文件超过 10 MB 上限"
+        message.contains("链接格式不正确") ||
+            message.contains("只支持 http/https") ||
+            message.contains("缺少主机名") ->
+            "订阅链接格式不正确，请检查链接"
+        message.contains("保存订阅配置失败") -> "保存订阅配置失败，请重试"
         error is java.net.http.HttpTimeoutException ||
+            message.contains("网络超时") ||
             message.contains("timed out", ignoreCase = true) ->
             "网络超时，请检查网络后重试"
-        error is java.io.IOException -> "网络连接失败，请检查网络后重试"
-        message.isNotBlank() -> message.take(60)
-        else -> "未知错误，请重试"
+        error is java.io.IOException ||
+            message.contains("网络连接失败") ->
+            "网络连接失败，请检查网络后重试"
+        else -> "更新失败，请重试"
     }
 }
+
+/**
+ * Fixed wording for a failed "set as current": the one actionable
+ * cause (config not fetched yet) is named, everything else stays
+ * generic instead of echoing the raw exception message.
+ */
+private fun activateFailureReason(error: Throwable): String =
+    if (error.message?.contains("请先更新") == true) {
+        "请先更新该订阅"
+    } else {
+        "设为当前失败，请重试"
+    }
 
 /**
  * The subscriptions page: add a subscription by URL, fetch its config,
@@ -94,8 +123,10 @@ fun SubscriptionsPage() {
         mutableStateOf<String?>(
             (initialLoad.exceptionOrNull() ?: SubscriptionStore.consumeLoadError())
                 ?.let {
-                    "订阅列表读取失败，旧文件已备份保留：" +
-                        (it.message?.take(80) ?: "未知错误")
+                    // Fixed wording only: a JSON parse error can
+                    // quote the file content, subscription URLs
+                    // and tokens included.
+                    "订阅列表读取失败，旧文件已备份保留"
                 },
         )
     }
@@ -108,6 +139,12 @@ fun SubscriptionsPage() {
     // render ahead of the rest, each group keeping its list order.
     var pinned by remember {
         mutableStateOf(SettingsStore.pinnedSubscriptions())
+    }
+    // Subscription waiting on the delete confirmation, with
+    // whether it is the current one (deleting that also clears
+    // the active profile, which the dialog must say out loud).
+    var pendingDelete by remember {
+        mutableStateOf<Pair<Subscription, Boolean>?>(null)
     }
     val scope = rememberCoroutineScope()
 
@@ -229,9 +266,25 @@ fun SubscriptionsPage() {
         Button(
             enabled = !busy && url.isNotBlank(),
             onClick = {
+                val trimmedName = name.trim()
+                val trimmedUrl = url.trim()
+                val normalized = normalizedSubscriptionUrl(trimmedUrl)
+                if (normalized == null) {
+                    status = "订阅链接格式不正确：需要以 http:// 或 " +
+                        "https:// 开头并带主机名的链接"
+                    return@Button
+                }
+                val duplicate = subscriptions.firstOrNull {
+                    normalizedSubscriptionUrl(it.url) == normalized
+                }
+                if (duplicate != null) {
+                    status = "该订阅链接已存在（${duplicate.name}），" +
+                        "已拒绝重复添加"
+                    return@Button
+                }
                 val sub = SubscriptionStore.newSubscription(
-                    name = name.ifBlank { "未命名订阅" },
-                    url = url.trim(),
+                    name = trimmedName.ifBlank { "未命名订阅" },
+                    url = trimmedUrl,
                 )
                 busy = true
                 status = "正在拉取…"
@@ -247,12 +300,12 @@ fun SubscriptionsPage() {
                                     status = "已添加并设为当前订阅"
                                 }
                                 .onFailure {
-                                    status = "已添加，但设为当前失败：" +
-                                        (it.message ?: "未知错误")
+                                    status = "已添加，但" +
+                                        activateFailureReason(it)
                                 }
                         }
                         .onFailure {
-                            status = "拉取失败：${it.message}"
+                            status = "拉取失败：${updateFailureReason(it)}"
                         }
                     busy = false
                 }
@@ -345,24 +398,66 @@ fun SubscriptionsPage() {
                                     "重新连接后生效"
                             }
                             .onFailure {
-                                status = "设为当前失败：" +
-                                    (it.message ?: "未知错误")
+                                status = activateFailureReason(it)
                             }
                     },
                     onDelete = {
-                        val remaining = SubscriptionStore.delete(sub, subscriptions.toList())
+                        pendingDelete =
+                            sub to SubscriptionStore.isActive(sub)
+                    },
+                )
+            }
+        }
+    }
+
+    pendingDelete?.let { (sub, wasActive) ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text("删除订阅") },
+            text = {
+                Text(
+                    text = if (wasActive) {
+                        "确定删除「${sub.name}」吗？它现在是当前订阅，" +
+                            "删除后当前连接将失效，需要重新选择" +
+                            "订阅后再连接。"
+                    } else {
+                        "确定删除「${sub.name}」吗？"
+                    },
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingDelete = null
+                        val remaining = SubscriptionStore.delete(
+                            sub,
+                            subscriptions.toList(),
+                        )
                         subscriptions.clear()
                         subscriptions.addAll(remaining)
+                        updateErrors = updateErrors - sub.id
                         if (sub.id in pinned) {
                             pinned = pinned - sub.id
                             SettingsStore.setPinnedSubscriptions(pinned)
                         }
                         persist()
-                        status = "已删除 ${sub.name}"
+                        status = if (wasActive) {
+                            "已删除 ${sub.name}，当前连接已失效，" +
+                                "请重新选择订阅后再连接"
+                        } else {
+                            "已删除 ${sub.name}"
+                        }
                     },
-                )
-            }
-        }
+                ) {
+                    Text("删除")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) {
+                    Text("取消")
+                }
+            },
+        )
     }
 }
 

@@ -1,6 +1,10 @@
 package com.tuxundl.windows
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
@@ -8,10 +12,12 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
+import java.net.http.HttpTimeoutException
 import java.net.http.HttpResponse
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -61,6 +67,45 @@ internal fun expiryWarning(expireAt: Long): ExpiryWarning? {
 /** A subscription id is only safe as a file name when it matches this. */
 internal fun isValidSubscriptionId(id: String): Boolean =
     id.matches(Regex("[A-Za-z0-9_-]+"))
+
+/**
+ * Normalised form of a subscription URL for duplicate comparison,
+ * or null when [raw] is not a usable http/https URL with a host.
+ * Scheme and host are lower-cased, a default port (80/443) is
+ * dropped, trailing slashes on the path are stripped and the
+ * fragment (never sent to the server) is ignored. Path and query
+ * keep their original case — tokens in them are case-sensitive.
+ * The stored URL itself is left untouched; this is only the
+ * comparison key.
+ */
+internal fun normalizedSubscriptionUrl(raw: String): String? {
+    val uri = runCatching { URI.create(raw.trim()) }.getOrNull()
+        ?: return null
+    val scheme = uri.scheme?.lowercase() ?: return null
+    if (scheme != "http" && scheme != "https") return null
+    val host = uri.host
+        ?.removePrefix("[")?.removeSuffix("]")
+        ?.lowercase()
+        ?.takeIf { it.isNotBlank() }
+        ?: return null
+    val port = uri.port
+    val keepPort = port >= 0 &&
+        !(scheme == "http" && port == 80) &&
+        !(scheme == "https" && port == 443)
+    val path = (uri.rawPath ?: "").trimEnd('/')
+    return buildString {
+        append(scheme).append("://")
+        uri.rawUserInfo?.let { append(it).append('@') }
+        if (host.contains(':')) {
+            append('[').append(host).append(']')
+        } else {
+            append(host)
+        }
+        if (keepPort) append(':').append(port)
+        append(path)
+        uri.rawQuery?.let { append('?').append(it) }
+    }
+}
 
 /** Largest subscription body fetch() will read (10 MB); larger fails. */
 private const val MAX_FETCH_BYTES = 10L * 1024 * 1024
@@ -233,6 +278,34 @@ object SubscriptionStore {
     }
 
     /**
+     * A network-class fetch failure (timeout, connection failure)
+     * worth retrying. [failure] is the sanitised exception handed
+     * back to the caller when retries run out — its message is a
+     * fixed classification, never the raw error (which can embed
+     * the subscription URL and its token).
+     */
+    private class RetryableFetchException(
+        val failure: Exception,
+    ) : Exception()
+
+    /**
+     * Parse and validate a subscription URL before any request is
+     * built. Every failure is a fixed message: URI parsing errors
+     * embed the full input (token included), so the raw exception
+     * must never reach the UI.
+     */
+    private fun validatedSubscriptionUri(raw: String): URI {
+        val uri = runCatching { URI.create(raw.trim()) }.getOrNull()
+            ?: error("订阅链接格式不正确")
+        val scheme = uri.scheme?.lowercase()
+        check(scheme == "http" || scheme == "https") {
+            "只支持 http/https 订阅链接"
+        }
+        check(!uri.host.isNullOrBlank()) { "订阅链接缺少主机名" }
+        return uri
+    }
+
+    /**
      * Download the subscription's config and store it. The URL must
      * be http/https with a host; the body is read with a 10 MB cap
      * (larger fails instead of filling memory); and the body must
@@ -240,54 +313,111 @@ object SubscriptionStore {
      * `proxies:` list, each item carrying `name`, `type` and
      * `server` — otherwise it fails as "内容不像订阅配置". That
      * keeps HTML error pages and login walls out of the profile dir.
+     *
+     * Network-class failures (timeout, connection failure) retry
+     * twice with 1s/3s backoff, so one weak-network hiccup does not
+     * fail the update. HTTP errors and content validation failures
+     * never retry — the server already answered. Cancellation is
+     * honoured between attempts and never swallowed into a Result.
+     * Every failure message is a fixed classification; the raw
+     * exception (which can contain the URL and its token) is never
+     * passed on.
      */
     suspend fun fetch(sub: Subscription): Result<Subscription> =
         withContext(Dispatchers.IO) {
-            runCatching {
-                val uri = runCatching { URI.create(sub.url) }.getOrNull()
-                    ?: error("订阅链接格式不正确")
-                val scheme = uri.scheme?.lowercase()
-                check(scheme == "http" || scheme == "https") {
-                    "只支持 http/https 订阅链接"
+            val uri = try {
+                validatedSubscriptionUri(sub.url)
+            } catch (e: IllegalStateException) {
+                return@withContext Result.failure(e)
+            }
+            var lastFailure: Exception? = null
+            for (attempt in 0..2) {
+                if (attempt > 0) {
+                    // Backoff before retry 1 and 2; delay() throws
+                    // CancellationException when the caller cancels.
+                    delay(if (attempt == 1) 1_000 else 3_000)
+                    currentCoroutineContext().ensureActive()
                 }
-                check(!uri.host.isNullOrBlank()) { "订阅链接缺少主机名" }
-
-                val request = HttpRequest.newBuilder(uri)
-                    .timeout(Duration.ofSeconds(30))
-                    .header("User-Agent", "clash.meta")
-                    .GET()
-                    .build()
-                val response = client.send(
-                    request,
-                    HttpResponse.BodyHandlers.ofInputStream(),
-                )
-                check(response.statusCode() == 200) { "HTTP ${response.statusCode()}" }
-
-                val body = readCapped(response.body(), MAX_FETCH_BYTES)
-                    ?: error("订阅内容超过 10 MB 上限")
-                check(looksLikeSubscriptionConfig(body)) {
-                    "返回的内容不像订阅配置"
-                }
-
-                profileFile(sub).writeText(body)
-                val userInfo = response.headers()
-                    .firstValue("subscription-userinfo")
-                    .map { parseUserInfo(it) }
-                    .orElse(null)
-                if (userInfo != null) {
-                    sub.copy(
-                        updatedAt = System.currentTimeMillis(),
-                        trafficUsed = userInfo.first,
-                        trafficTotal = userInfo.second,
-                        expireAt = userInfo.third,
-                    )
-                } else {
-                    // No usage header this time: keep what we already
-                    // knew instead of wiping the traffic info.
-                    sub.copy(updatedAt = System.currentTimeMillis())
+                try {
+                    return@withContext Result.success(fetchOnce(sub, uri))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: RetryableFetchException) {
+                    lastFailure = e.failure
+                } catch (e: Exception) {
+                    return@withContext Result.failure(e)
                 }
             }
+            Result.failure(
+                lastFailure ?: IllegalStateException("拉取失败，请重试"),
+            )
         }
+
+    /** One fetch attempt; see [fetch] for the retry policy. */
+    private fun fetchOnce(sub: Subscription, uri: URI): Subscription {
+        val request = try {
+            HttpRequest.newBuilder(uri)
+                .timeout(Duration.ofSeconds(30))
+                .header("User-Agent", "clash.meta")
+                .GET()
+                .build()
+        } catch (e: IllegalArgumentException) {
+            error("订阅链接格式不正确")
+        }
+        val response = try {
+            client.send(request, HttpResponse.BodyHandlers.ofInputStream())
+        } catch (e: HttpTimeoutException) {
+            throw RetryableFetchException(
+                HttpTimeoutException("网络超时，请检查网络后重试"),
+            )
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw CancellationException("拉取已取消")
+        } catch (e: IOException) {
+            throw RetryableFetchException(
+                IOException("网络连接失败，请检查网络后重试"),
+            )
+        }
+        if (response.statusCode() != 200) {
+            runCatching { response.body().close() }
+            error("HTTP ${response.statusCode()}")
+        }
+
+        val body = try {
+            readCapped(response.body(), MAX_FETCH_BYTES)
+        } catch (e: IOException) {
+            throw RetryableFetchException(
+                IOException("网络连接失败，请检查网络后重试"),
+            )
+        } ?: error("订阅内容超过 10 MB 上限")
+        check(looksLikeSubscriptionConfig(body)) {
+            "返回的内容不像订阅配置"
+        }
+
+        try {
+            profileFile(sub).writeText(body)
+        } catch (e: IOException) {
+            error("保存订阅配置失败，请重试")
+        } catch (e: IllegalArgumentException) {
+            error("订阅数据异常，请删除后重新添加")
+        }
+        val userInfo = response.headers()
+            .firstValue("subscription-userinfo")
+            .map { parseUserInfo(it) }
+            .orElse(null)
+        return if (userInfo != null) {
+            sub.copy(
+                updatedAt = System.currentTimeMillis(),
+                trafficUsed = userInfo.first,
+                trafficTotal = userInfo.second,
+                expireAt = userInfo.third,
+            )
+        } else {
+            // No usage header this time: keep what we already
+            // knew instead of wiping the traffic info.
+            sub.copy(updatedAt = System.currentTimeMillis())
+        }
+    }
 
     /**
      * Read at most [maxBytes] bytes from [stream] as UTF-8 text.
@@ -604,7 +734,10 @@ object SubscriptionStore {
         var updated = 0
         val newList = list.map { sub ->
             val file = profileFile(sub)
-            val stale = file.exists() && now - sub.updatedAt > maxAgeMs
+            // A missing config file is stale by definition: a
+            // restored or never-fetched subscription must be
+            // pulled here instead of waiting for a manual update.
+            val stale = !file.exists() || now - sub.updatedAt > maxAgeMs
             if (!stale) {
                 sub
             } else {
@@ -625,9 +758,37 @@ object SubscriptionStore {
         return updated
     }
 
+    /**
+     * True when [sub]'s fetched config is the active profile (the
+     * `current.yaml` copy the home page connects with). The active
+     * mark is that file itself — there is no separate flag — so
+     * this compares contents, same as [active].
+     */
+    fun isActive(sub: Subscription): Boolean {
+        if (!isValidSubscriptionId(sub.id)) return false
+        return runCatching {
+            val activeFile = CoreBridge.profileFile()
+            val ownFile = profileFile(sub)
+            activeFile.exists() && ownFile.exists() &&
+                activeFile.readText() == ownFile.readText()
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Delete a subscription and its fetched config. When it is the
+     * active one, `current.yaml` is cleared too: leaving it behind
+     * would keep the core connecting with a deleted subscription's
+     * config while the UI shows no current subscription. Callers
+     * check [isActive] first so they can tell the user the current
+     * connection is gone and a new subscription must be picked.
+     */
     fun delete(sub: Subscription, list: List<Subscription>): List<Subscription> {
+        val wasActive = isActive(sub)
         if (isValidSubscriptionId(sub.id)) {
             runCatching { profileFile(sub).delete() }
+        }
+        if (wasActive) {
+            runCatching { CoreBridge.profileFile().delete() }
         }
         return list.filterNot { it.id == sub.id }
     }
