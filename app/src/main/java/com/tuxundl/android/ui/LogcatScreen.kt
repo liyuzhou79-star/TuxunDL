@@ -243,7 +243,7 @@ fun LogcatScreen(
                 state.filteredMessages.map { message ->
                     val base = "${message.time.time}|${message.level}|" +
                         message.message.hashCode()
-                    val occurrence = seen.getOrDefault(base, 0)
+                    val occurrence = seen[base] ?: 0
                     seen[base] = occurrence + 1
                     "$base|$occurrence"
                 }
