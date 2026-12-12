@@ -63,9 +63,11 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.tuxundl.android.R
@@ -800,6 +802,27 @@ fun TuxunSegmentedRow(
         label = "segmentedIndicator",
     )
 
+    // Long labels (Russian / Vietnamese / Japanese mode names in
+    // four or five segments) wrap to two lines; shrink the font a
+    // little when the longest word would still not fit one segment
+    // so nothing is truncated. Short labels keep the full size.
+    val density = LocalDensity.current
+    val segmentDp = if (segmentWidth > 0) {
+        with(density) { segmentWidth.toDp().value }
+    } else {
+        0f
+    }
+    val longestWordDp = options.maxOfOrNull { label ->
+        label.split(' ').maxOfOrNull { word ->
+            word.sumOf { ch -> if (ch.code > 0x2E7F) 14 else 8 }
+        } ?: 0
+    } ?: 0
+    val labelFontSize = if (segmentDp > 0f && longestWordDp > segmentDp - 8f) {
+        (14f * (segmentDp - 8f) / longestWordDp).coerceAtLeast(11f).sp
+    } else {
+        14.sp
+    }
+
     Box(
         modifier = modifier
             .height(40.dp)
@@ -868,11 +891,19 @@ fun TuxunSegmentedRow(
                         style = if (selected) {
                             MaterialTheme.typography.labelLarge.copy(
                                 fontWeight = FontWeight.SemiBold,
+                                fontSize = labelFontSize,
+                                lineHeight = labelFontSize * 1.15f,
                             )
                         } else {
-                            MaterialTheme.typography.labelLarge
+                            MaterialTheme.typography.labelLarge.copy(
+                                fontSize = labelFontSize,
+                                lineHeight = labelFontSize * 1.15f,
+                            )
                         },
                         color = textColor,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        modifier = Modifier.padding(horizontal = 2.dp),
                     )
                 }
             }
