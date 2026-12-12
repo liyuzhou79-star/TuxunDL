@@ -719,10 +719,10 @@ object SelfUpdate {
                 val total = when {
                     info.downloadSize > 0 -> info.downloadSize
                     rangeTotal > 0 -> rangeTotal
-                    append && connection.contentLengthLong > 0 ->
-                        startAt + connection.contentLengthLong
-                    connection.contentLengthLong > 0 ->
-                        connection.contentLengthLong
+                    append && (connection.getHeaderField("Content-Length")?.toLongOrNull() ?: -1L) > 0 ->
+                        startAt + (connection.getHeaderField("Content-Length")?.toLongOrNull() ?: -1L)
+                    (connection.getHeaderField("Content-Length")?.toLongOrNull() ?: -1L) > 0 ->
+                        (connection.getHeaderField("Content-Length")?.toLongOrNull() ?: -1L)
                     else -> -1L
                 }
 

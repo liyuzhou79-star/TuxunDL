@@ -598,7 +598,7 @@ object UpdateChecker {
         connection: HttpURLConnection,
         maxBytes: Int,
     ): String {
-        if (connection.contentLengthLong > maxBytes) {
+        if ((connection.getHeaderField("Content-Length")?.toLongOrNull() ?: -1L) > maxBytes) {
             throw BodyTooLargeException()
         }
         return readLimited(connection.inputStream, maxBytes)
