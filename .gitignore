@@ -34,6 +34,7 @@ app/src/main/assets
 signing.properties
 *.keystore
 *.jks
+release.keystore
 
 # clion cmake build
 cmake-build-*

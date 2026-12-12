@@ -24,9 +24,9 @@ jobs:
 
       # The release signing key is NOT stored in this repository. It is
       # injected from the KEYSTORE_BASE64 secret for this run only and
-      # overwrites the checkout's placeholder keystore on disk; it is
+      # written to release.keystore on disk for this run; it is
       # never committed (the version-bump step only adds
-      # build.gradle.kts). Fail loudly when the secret is missing so a
+      # build.gradle.kts and asserts no signing material is staged). Fail loudly when the secret is missing so a
       # release can never be signed with the wrong key by accident.
       - name: Restore release keystore from secret
         env:
@@ -106,6 +106,10 @@ jobs:
             git config --global user.name 'GitHub Action'
             git config --global user.email 'action@github.com'
             git add build.gradle.kts
+            if git diff --cached --name-only | grep -E '\.(keystore|jks)$|signing\.properties$'; then
+              echo "::error::Refusing to commit signing material."
+              exit 1
+            fi
             git commit -m "Bump version to $newVersionName ($newVersionCode)" || true
             git push || echo "version-bump push failed; continuing"
           fi

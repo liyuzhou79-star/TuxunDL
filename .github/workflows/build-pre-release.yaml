@@ -17,7 +17,7 @@ jobs:
       
       # Same signing story as Build Release (audit #239): restore the
       # release keystore from the KEYSTORE_BASE64 secret for this run
-      # only, overwriting the checkout's keystore on disk, and fail
+      # only, written to release.keystore on disk for this run, and fail
       # loudly when the secret is missing so a pre-release can never
       # be signed with whatever key happens to be in the checkout.
       - name: Restore release keystore from secret
