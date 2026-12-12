@@ -27,7 +27,9 @@ type Proxy struct {
 	Subtitle string `json:"subtitle"`
 	Type     string `json:"type"`
 	Delay    int    `json:"delay"`
-	IsGroup  bool   `json:"isGroup"`
+	// #48: epoch millis when Delay was measured, 0 = unknown.
+	DelayAtMillis int64 `json:"delayAtMillis"`
+	IsGroup       bool  `json:"isGroup"`
 }
 
 type ProxyGroup struct {
@@ -202,8 +204,9 @@ func convertProxies(proxies []C.Proxy, uiSubtitlePattern *regexp2.Regexp) []*Pro
 			Title:    strings.TrimSpace(title),
 			Subtitle: strings.TrimSpace(subtitle),
 			Type:     p.Type().String(),
-			Delay:    int(p.LastDelayForTestUrl(testURL)),
-			IsGroup:  isGroup,
+			Delay:         int(p.LastDelayForTestUrl(testURL)),
+			DelayAtMillis: delayTestedAtMillis(name),
+			IsGroup:       isGroup,
 		})
 	}
 	return result
@@ -243,8 +246,9 @@ func collectProviders(providers []provider.ProxyProvider, uiSubtitlePattern *reg
 				Title:    strings.TrimSpace(title),
 				Subtitle: strings.TrimSpace(subtitle),
 				Type:     px.Type().String(),
-				Delay:    int(px.LastDelayForTestUrl(testURL)),
-				IsGroup:  isGroup,
+				Delay:         int(px.LastDelayForTestUrl(testURL)),
+				DelayAtMillis: delayTestedAtMillis(name),
+				IsGroup:       isGroup,
 			})
 		}
 	}

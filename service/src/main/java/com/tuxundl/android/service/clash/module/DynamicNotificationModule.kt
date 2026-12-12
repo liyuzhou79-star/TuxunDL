@@ -11,6 +11,7 @@ import com.tuxundl.android.common.compat.getColorCompat
 import com.tuxundl.android.common.compat.pendingIntentFlags
 import com.tuxundl.android.common.constants.Components
 import com.tuxundl.android.common.constants.Intents
+import com.tuxundl.android.common.log.Log
 import com.tuxundl.android.common.util.ticker
 import com.tuxundl.android.core.Clash
 import com.tuxundl.android.core.util.trafficDownload
@@ -68,6 +69,10 @@ class DynamicNotificationModule(service: Service) : Module<Unit>(service) {
 
     private val notificationManager = NotificationManagerCompat.from(service)
 
+    // #37: last rendered (title, text, subText); an unchanged tick
+    // skips notify entirely instead of reposting the same numbers.
+    private var lastRendered: Triple<String, String, String>? = null
+
     /** Re-render after the hide-details switch is toggled (1.7.21). */
     private fun renderPrivacyState() {
         // Kill switch blackhole (1.7.23): the alert notification owns
@@ -83,6 +88,10 @@ class DynamicNotificationModule(service: Service) : Module<Unit>(service) {
                     NotificationCompat.VISIBILITY_PRIVATE
                 }
             )
+        // The visible notification is about to change shape, so the
+        // next update() must repost even if the numbers match (#37).
+        lastRendered = null
+
         if (hideDetails) {
             builder.setContentText(null).setSubText(null)
             notificationManager.notify(
@@ -95,38 +104,54 @@ class DynamicNotificationModule(service: Service) : Module<Unit>(service) {
     }
 
     private fun update() {
-        // Kill switch blackhole (1.7.23): leave the alert notification
-        // alone (see renderPrivacyState).
-        if (store.killSwitchBlackhole) return
+        // #37: one bad tick (core mid-restart, JNI hiccup) must not
+        // kill the module and freeze the notification for the rest
+        // of the session; log it and let the next tick retry.
+        try {
+            // Kill switch blackhole (1.7.23): leave the alert notification
+            // alone (see renderPrivacyState).
+            if (store.killSwitchBlackhole) return
 
-        // Hidden: no rates or totals to refresh, and the per-second
-        // repost would only waste battery (1.7.21).
-        if (hideDetails) return
+            // Hidden: no rates or totals to refresh, and the periodic
+            // repost would only waste battery (1.7.21).
+            if (hideDetails) return
 
-        val now = Clash.queryTrafficNow()
-        val total = Clash.queryTrafficTotal()
+            val now = Clash.queryTrafficNow()
+            val total = Clash.queryTrafficTotal()
 
-        val uploading = now.trafficUpload()
-        val downloading = now.trafficDownload()
-        val uploaded = total.trafficUpload()
-        val downloaded = total.trafficDownload()
+            val uploading = now.trafficUpload()
+            val downloading = now.trafficDownload()
+            val uploaded = total.trafficUpload()
+            val downloaded = total.trafficDownload()
 
-        val notification = builder
-            .setContentText(
-                service.getString(
-                    R.string.notification_traffic_now,
-                    "$uploading/s", "$downloading/s"
-                )
+            val title = runningTitle()
+            val text = service.getString(
+                R.string.notification_traffic_now,
+                "$uploading/s", "$downloading/s"
             )
-            .setSubText(
-                service.getString(
-                    R.string.notification_traffic_total,
-                    uploaded, downloaded
-                )
+            val subText = service.getString(
+                R.string.notification_traffic_total,
+                uploaded, downloaded
             )
-            .build()
 
-        notificationManager.notify(R.id.nf_clash_status, notification)
+            // #37: identical numbers (idle tunnel) — skip the repost.
+            val rendered = Triple(title, text, subText)
+            if (rendered == lastRendered) return
+            lastRendered = rendered
+
+            val notification = builder
+                .setContentTitle(title)
+                .setContentText(text)
+                .setSubText(subText)
+                .build()
+
+            notificationManager.notify(R.id.nf_clash_status, notification)
+        } catch (e: Exception) {
+            // Force the next tick to repost: whatever is on screen
+            // may no longer match lastRendered.
+            lastRendered = null
+            Log.w("Dynamic notification update failed: $e", e)
+        }
     }
 
     override suspend fun run() = coroutineScope {
@@ -145,7 +170,9 @@ class DynamicNotificationModule(service: Service) : Module<Unit>(service) {
             addAction(Intents.ACTION_PRIVACY_NOTIFICATION_CHANGED)
         }
 
-        val ticker = ticker(TimeUnit.SECONDS.toMillis(1))
+        // #37: 3 s is plenty for a traffic readout; 1 s meant two
+        // JNI reads plus a repost every second while the screen is on.
+        val ticker = ticker(TimeUnit.SECONDS.toMillis(3))
 
         while (true) {
             select<Unit> {
@@ -159,6 +186,8 @@ class DynamicNotificationModule(service: Service) : Module<Unit>(service) {
                 }
                 profileLoaded.onReceive {
                     builder.setContentTitle(runningTitle())
+                    // Title changed: next update must repost (#37).
+                    lastRendered = null
                 }
                 privacyChanged.onReceive {
                     renderPrivacyState()

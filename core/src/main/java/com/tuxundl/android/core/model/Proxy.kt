@@ -12,6 +12,12 @@ data class Proxy(
     val subtitle: String,
     val type: String,
     val delay: Int,
+    // #48: when [delay] was measured, epoch millis; 0 = unknown
+    // (never tested through a path that records it, or an older
+    // payload without the field — the default keeps old JSON
+    // readable). The node list greys delays older than 60 s so a
+    // stale number no longer poses as current.
+    val delayAtMillis: Long = 0L,
     // A val, not a var (1.6.1): nothing ever mutates this after
     // construction, and keeping every property immutable is what
     // lets the Compose compiler treat Proxy as stable — node rows

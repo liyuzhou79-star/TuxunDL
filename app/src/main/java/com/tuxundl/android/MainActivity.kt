@@ -59,12 +59,14 @@ import com.tuxundl.android.util.stopClashService
 import com.tuxundl.android.util.withClash
 import com.tuxundl.android.util.withProfile
 import com.tuxundl.android.core.bridge.*
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -375,16 +377,48 @@ class MainActivity : BaseActivity<MainDesign>() {
                                             queryProxyGroupNames(false)
                                         }
 
+                                        // #49: each group gets its own
+                                        // 15 s budget. A slow group used
+                                        // to block every group after it
+                                        // (serial await, no timeout);
+                                        // now it counts as failed and
+                                        // the next group still runs.
+                                        var failedGroups = 0
                                         for (name in names) {
-                                            withClash {
-                                                healthCheck(
-                                                    name,
-                                                    TestSource.effectiveUrl(uiStore.testSourceUrl),
-                                                )
+                                            val done = try {
+                                                withTimeoutOrNull(15_000) {
+                                                    withClash {
+                                                        healthCheck(
+                                                            name,
+                                                            TestSource.effectiveUrl(uiStore.testSourceUrl),
+                                                        )
+                                                    }
+                                                    true
+                                                }
+                                            } catch (e: CancellationException) {
+                                                throw e
+                                            } catch (e: Exception) {
+                                                // Core stopped mid-test
+                                                // for this group: keep its
+                                                // last delays, move on.
+                                                null
                                             }
+                                            if (done == null) failedGroups++
                                         }
 
                                         fetchCurrentNode()
+
+                                        if (failedGroups > 0) {
+                                            uiState.snackbarHostState.showSnackbar(
+                                                message = getString(
+                                                    R.string.test_all_some_groups_failed,
+                                                    failedGroups,
+                                                ),
+                                                duration = SnackbarDuration.Short,
+                                            )
+                                        }
+                                    } catch (e: CancellationException) {
+                                        throw e
                                     } catch (e: Exception) {
                                         // Core stopped mid-test: keep last delays.
                                     } finally {
