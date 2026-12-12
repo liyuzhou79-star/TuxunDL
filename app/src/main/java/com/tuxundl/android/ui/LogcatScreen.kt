@@ -10,7 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
@@ -234,6 +234,21 @@ fun LogcatScreen(
                 }
             }
 
+            // Stable row keys (#149), precomputed in one pass:
+            // time+level+content hash, plus an occurrence suffix so
+            // identical repeated lines stay distinct. Keys survive
+            // appends and filtering, so scroll position holds.
+            val messageKeys = remember(state.filteredMessages) {
+                val seen = mutableMapOf<String, Int>()
+                state.filteredMessages.map { message ->
+                    val base = "${message.time.time}|${message.level}|" +
+                        message.message.hashCode()
+                    val occurrence = seen.getOrDefault(base, 0)
+                    seen[base] = occurrence + 1
+                    "$base|$occurrence"
+                }
+            }
+
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -256,7 +271,10 @@ fun LogcatScreen(
                     }
                 }
 
-                items(state.filteredMessages) { message ->
+                itemsIndexed(
+                    state.filteredMessages,
+                    key = { index, _ -> messageKeys[index] },
+                ) { _, message ->
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()

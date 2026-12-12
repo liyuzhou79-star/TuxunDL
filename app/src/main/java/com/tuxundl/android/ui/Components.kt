@@ -9,6 +9,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,6 +41,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.ripple
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -47,6 +51,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
@@ -212,7 +217,16 @@ fun SwitchRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(enabled = enabled) { onCheckedChange(!checked) }
+            // Whole row is the switch for TalkBack (Role.Switch +
+            // on/off state); ripple kept so touch feedback is unchanged.
+            .toggleable(
+                value = checked,
+                enabled = enabled,
+                role = Role.Switch,
+                indication = ripple(),
+                interactionSource = null,
+                onValueChange = onCheckedChange,
+            )
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -235,9 +249,11 @@ fun SwitchRow(
             }
         }
         Spacer(modifier = Modifier.width(16.dp))
+        // Null handler: decorative only, the row above owns the
+        // toggle, so TalkBack stops once instead of twice.
         TuxunSwitch(
             checked = checked,
-            onCheckedChange = onCheckedChange,
+            onCheckedChange = null,
             enabled = enabled,
         )
     }
@@ -373,7 +389,13 @@ fun TextInputDialog(
 
     Dialog(onDismissRequest = onDismiss) {
         Card {
-            Column(modifier = Modifier.padding(20.dp)) {
+            // Scrollable so long multi-line text / landscape + keyboard
+            // cannot push the buttons off-screen (#163).
+            Column(
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp),
+            ) {
                 Text(text = title, style = MaterialTheme.typography.titleLarge)
                 Spacer(modifier = Modifier.height(16.dp))
                 OutlinedTextField(
@@ -452,8 +474,15 @@ fun ListEditDialog(
     onDismiss: () -> Unit,
     onApply: (List<String>?) -> Unit,
 ) {
-    var items by remember { mutableStateOf(initial) }
-    var editIndex by remember { mutableStateOf<Int?>(null) }
+    // Rows carry a stable id: duplicate values still get distinct
+    // LazyColumn keys, and delete/edit act on the id, so a rapid
+    // second tap on a gone row is a no-op instead of deleting the
+    // next row or running past the end (#149/#164).
+    var nextId by remember { mutableStateOf(initial.size.toLong()) }
+    var items by remember {
+        mutableStateOf(initial.mapIndexed { index, value -> index.toLong() to value })
+    }
+    var editId by remember { mutableStateOf<Long?>(null) }
     var adding by remember { mutableStateOf(false) }
 
     Dialog(
@@ -480,11 +509,12 @@ fun ListEditDialog(
                     },
                 )
                 LazyColumn(modifier = Modifier.weight(1f)) {
-                    itemsIndexed(items) { index, item ->
+                    itemsIndexed(items, key = { _, row -> row.first }) { _, row ->
+                        val (rowId, item) = row
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { editIndex = index }
+                                .clickable { editId = rowId }
                                 .padding(horizontal = 16.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -494,7 +524,7 @@ fun ListEditDialog(
                                 modifier = Modifier.weight(1f),
                             )
                             IconButton(
-                                onClick = { items = items.toMutableList().apply { removeAt(index) } },
+                                onClick = { items = items.filterNot { it.first == rowId } },
                             ) {
                                 Icon(
                                     painter = painterResource(DesignR.drawable.ic_baseline_delete),
@@ -518,7 +548,7 @@ fun ListEditDialog(
                         Text(text = stringResource(DesignR.string.cancel))
                     }
                     Spacer(modifier = Modifier.width(8.dp))
-                    TextButton(onClick = { onApply(items) }) {
+                    TextButton(onClick = { onApply(items.map { it.second }) }) {
                         Text(text = stringResource(DesignR.string.ok))
                     }
                 }
@@ -526,15 +556,17 @@ fun ListEditDialog(
         }
     }
 
-    val editing = editIndex
-    if (editing != null && editing in items.indices) {
+    val editingRow = items.firstOrNull { it.first == editId }
+    if (editingRow != null) {
         TextInputDialog(
             title = title,
-            initial = items[editing],
-            onDismiss = { editIndex = null },
+            initial = editingRow.second,
+            onDismiss = { editId = null },
             onConfirm = { text ->
-                items = items.toMutableList().apply { set(editing, text) }
-                editIndex = null
+                items = items.map { row ->
+                    if (row.first == editingRow.first) row.first to text else row
+                }
+                editId = null
             },
         )
     }
@@ -546,7 +578,8 @@ fun ListEditDialog(
             onDismiss = { adding = false },
             onConfirm = { text ->
                 if (text.isNotBlank()) {
-                    items = items + text
+                    items = items + (nextId to text)
+                    nextId += 1
                 }
                 adding = false
             },
@@ -562,8 +595,17 @@ fun MapEditDialog(
     onDismiss: () -> Unit,
     onApply: (Map<String, String>?) -> Unit,
 ) {
-    var entries by remember { mutableStateOf(initial.entries.map { it.key to it.value }) }
-    var editIndex by remember { mutableStateOf<Int?>(null) }
+    // Same stable-id rows as ListEditDialog (#149/#164): duplicate
+    // keys/values keep distinct LazyColumn keys, delete/edit by id.
+    var nextId by remember { mutableStateOf(initial.size.toLong()) }
+    var entries by remember {
+        mutableStateOf(
+            initial.entries.mapIndexed { index, entry ->
+                index.toLong() to (entry.key to entry.value)
+            },
+        )
+    }
+    var editId by remember { mutableStateOf<Long?>(null) }
     var adding by remember { mutableStateOf(false) }
 
     Dialog(
@@ -590,11 +632,13 @@ fun MapEditDialog(
                     },
                 )
                 LazyColumn(modifier = Modifier.weight(1f)) {
-                    itemsIndexed(entries) { index, entry ->
+                    itemsIndexed(entries, key = { _, row -> row.first }) { _, row ->
+                        val rowId = row.first
+                        val entry = row.second
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { editIndex = index }
+                                .clickable { editId = rowId }
                                 .padding(horizontal = 16.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -608,7 +652,7 @@ fun MapEditDialog(
                             }
                             IconButton(
                                 onClick = {
-                                    entries = entries.toMutableList().apply { removeAt(index) }
+                                    entries = entries.filterNot { it.first == rowId }
                                 },
                             ) {
                                 Icon(
@@ -633,7 +677,7 @@ fun MapEditDialog(
                         Text(text = stringResource(DesignR.string.cancel))
                     }
                     Spacer(modifier = Modifier.width(8.dp))
-                    TextButton(onClick = { onApply(entries.toMap()) }) {
+                    TextButton(onClick = { onApply(entries.map { it.second }.toMap()) }) {
                         Text(text = stringResource(DesignR.string.ok))
                     }
                 }
@@ -641,16 +685,18 @@ fun MapEditDialog(
         }
     }
 
-    val editing = editIndex
-    if (editing != null && editing in entries.indices) {
+    val editingRow = entries.firstOrNull { it.first == editId }
+    if (editingRow != null) {
         PairInputDialog(
             title = title,
-            initialKey = entries[editing].first,
-            initialValue = entries[editing].second,
-            onDismiss = { editIndex = null },
+            initialKey = editingRow.second.first,
+            initialValue = editingRow.second.second,
+            onDismiss = { editId = null },
             onConfirm = { k, v ->
-                entries = entries.toMutableList().apply { set(editing, k to v) }
-                editIndex = null
+                entries = entries.map { row ->
+                    if (row.first == editingRow.first) row.first to (k to v) else row
+                }
+                editId = null
             },
         )
     }
@@ -662,7 +708,8 @@ fun MapEditDialog(
             initialValue = "",
             onDismiss = { adding = false },
             onConfirm = { k, v ->
-                entries = entries + (k to v)
+                entries = entries + (nextId to (k to v))
+                nextId += 1
                 adding = false
             },
         )
@@ -737,7 +784,9 @@ fun ColorDot(color: androidx.compose.ui.graphics.Color, modifier: Modifier = Mod
 @Composable
 fun TuxunSwitch(
     checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
+    // Null = decorative switch inside a toggleable row: not separately
+    // clickable/focusable, the row owns the toggle semantics.
+    onCheckedChange: ((Boolean) -> Unit)?,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
 ) {

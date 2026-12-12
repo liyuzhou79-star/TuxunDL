@@ -118,7 +118,7 @@ fun LogsScreen(
                 )
             }
 
-            items(state.files) { file ->
+            items(state.files, key = { file -> file.fileName }) { file ->
                 val itemStyle = LocalAnimStyle.current
                 TuxunCard(
                     modifier = Modifier

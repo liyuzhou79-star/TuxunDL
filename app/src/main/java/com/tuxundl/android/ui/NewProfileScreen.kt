@@ -12,7 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -208,7 +208,12 @@ fun NewProfileScreen(
             }
 
             // --- External providers (apps offering a URL) ----------
-            items(externals) { provider ->
+            itemsIndexed(
+                externals,
+                key = { index, provider ->
+                    "${provider.name}|${provider.summary}|$index"
+                },
+            ) { _, provider ->
                 ProviderCard(
                     modifier = Modifier.animateItem(
                         fadeInSpec = tuxunFadeSpec(style, entering = true),

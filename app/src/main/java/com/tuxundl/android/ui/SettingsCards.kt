@@ -1,7 +1,7 @@
 package com.tuxundl.android.ui
 
 import androidx.annotation.DrawableRes
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -12,10 +12,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ripple
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
@@ -109,9 +111,16 @@ internal fun SettingsSwitchCard(
                 .fillMaxWidth()
                 // The whole row toggles, not just the switch itself
                 // (1.7.21); a disabled row does not respond at all.
-                .clickable(enabled = enabled) {
-                    onCheckedChange(!checked)
-                }
+                // toggleable(Role.Switch): TalkBack stops once and
+                // hears the on/off state; ripple kept as before.
+                .toggleable(
+                    value = checked,
+                    enabled = enabled,
+                    role = Role.Switch,
+                    indication = ripple(),
+                    interactionSource = null,
+                    onValueChange = onCheckedChange,
+                )
                 .alpha(if (enabled) 1f else 0.45f)
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -134,9 +143,10 @@ internal fun SettingsSwitchCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+            // Null handler: decorative only, the row owns the toggle.
             TuxunSwitch(
                 checked = checked,
-                onCheckedChange = onCheckedChange,
+                onCheckedChange = null,
                 enabled = enabled,
             )
         }

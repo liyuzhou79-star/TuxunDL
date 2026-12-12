@@ -8,9 +8,13 @@ data class LogFile(val fileName: String, val date: Date) {
         private const val FORMAT_FILE_NAME = "clash-%d.log"
 
         fun parseFromFileName(fileName: String): LogFile? {
-            return REGEX_FILE.matchEntire(fileName)?.run {
-                LogFile(fileName, Date(groupValues[1].toLong()))
-            }
+            // toLongOrNull: an over-long digit run in a hand-placed
+            // clash-<digits>.log name must parse as "not a log file"
+            // (null), not throw NumberFormatException into the list.
+            val timestamp = REGEX_FILE.matchEntire(fileName)
+                ?.groupValues?.get(1)?.toLongOrNull() ?: return null
+
+            return LogFile(fileName, Date(timestamp))
         }
 
         fun generate(): LogFile {

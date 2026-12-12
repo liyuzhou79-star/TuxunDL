@@ -39,4 +39,13 @@
     <string name="format_update_complete_private_direct">更新 %1$s 成功（區域網路地址，已直連）</string>
     <string name="profile_update_not_imported">該訂閱還沒有匯入，請先儲存後再更新</string>
     <string name="system_proxy_start_failed">系統 HTTP 代理啟動失敗：依賴系統代理的應用程式不會走代理</string>
+    <string name="profile_save_interrupted">儲存被並行修改打斷，請重試</string>
+    <string name="custom_dns_file_corrupt">自訂 DNS 設定檔損壞，讀不出來</string>
+    <string name="custom_dns_streaming_skip">該訂閱用了流式 dns 寫法，自訂內容插不進去</string>
+    <string name="custom_dns_nothing_entered">已啟用，但一個地址都沒填</string>
+    <string name="custom_dns_inject_failed">自訂 DNS 注入失敗，設定檔讀不出來或寫不進去</string>
+    <string name="custom_rules_file_corrupt">自訂規則檔案損壞，讀不出來</string>
+    <string name="custom_rules_streaming_skip">該訂閱用了流式 rules 寫法，自訂內容插不進去</string>
+    <string name="custom_rules_inject_failed">自訂規則注入失敗，設定檔讀不出來或寫不進去</string>
+    <string name="url_hidden">（連結已隱藏）</string>
 </resources>
