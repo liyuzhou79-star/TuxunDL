@@ -125,6 +125,27 @@ private val crashDialogShown = java.util.concurrent.atomic.AtomicBoolean(false)
 private val autoConnectAttempted =
     java.util.concurrent.atomic.AtomicBoolean(false)
 
+/**
+ * Fallback app.log folder when CoreBridge itself cannot be
+ * reached (its init is what crashed). Mirrors
+ * CoreBridge.defaultWorkDir per platform instead of always
+ * naming the Windows folder; duplicated here on purpose,
+ * because touching CoreBridge again is exactly what failed.
+ */
+private fun crashFallbackDir(): File = when {
+    Platform.isLinux -> {
+        val xdgBase = System.getenv("XDG_DATA_HOME")
+            ?.takeIf { it.isNotBlank() }
+            ?: File(System.getProperty("user.home"), ".local/share").path
+        File(xdgBase, "tuxundl")
+    }
+    Platform.isMac -> File(
+        System.getProperty("user.home"),
+        "Library/Application Support/tuxundl",
+    )
+    else -> File(System.getProperty("user.home"), ".tuxundl-windows")
+}
+
 /** #3: write an uncaught error to app.log (same file CoreBridge uses). */
 private fun logCrash(error: Throwable) {
     val stamp = java.time.LocalDateTime.now().format(
@@ -134,9 +155,29 @@ private fun logCrash(error: Throwable) {
         "${error.message}\n${error.stackTraceToString()}\n"
     runCatching {
         val dir = runCatching { CoreBridge.workDir }.getOrNull()
-            ?: File(System.getProperty("user.home"), ".tuxundl-windows")
+            ?: crashFallbackDir()
         dir.mkdirs()
         File(dir, "app.log").appendText(line)
+    }
+}
+
+/**
+ * Linux desktop notification through notify-send (libnotify),
+ * for the two events a hidden-to-tray user would otherwise
+ * never see: the core dying and a connect failing. Silent
+ * degradation by design — no notify-send installed, no
+ * notification daemon, a non-Linux platform: all just do
+ * nothing, the in-app note still carries the same words.
+ */
+private fun notifyLinux(title: String, body: String) {
+    if (!Platform.isLinux) return
+    runCatching {
+        ProcessBuilder(
+            "notify-send",
+            "--app-name=TuxunDL",
+            title,
+            body.replace('\n', ' ').take(240),
+        ).redirectErrorStream(true).start()
     }
 }
 
@@ -167,6 +208,13 @@ private fun removeTrayIcons() {
     }
 }
 
+// The crash cleanup below runs at most once per process: a
+// second uncaught error while the first is still showing its
+// dialog (or stopping the core) must not race a second
+// stop()/exit against it.
+private val crashCleanupStarted =
+    java.util.concurrent.atomic.AtomicBoolean(false)
+
 /** #3: tell the user visibly instead of vanishing silently. */
 private fun showCrashDialog(error: Throwable) {
     if (!crashDialogShown.compareAndSet(false, true)) return
@@ -180,6 +228,36 @@ private fun showCrashDialog(error: Throwable) {
             javax.swing.JOptionPane.ERROR_MESSAGE,
         )
     }
+}
+
+/**
+ * Uncaught-error exit, shared by the default handler and the
+ * main() catch: log, dialog, then actually do what the dialog
+ * promises — stop the core (which also restores the system
+ * proxy), take the tray icons down, flush traffic history and
+ * exit(1). The old handler only showed the dialog and left a
+ * half-dead process claiming it was about to exit, with the
+ * core and proxy stranded. Shared by all three platforms: the
+ * dialog wording, CoreBridge.stop() and the shutdown hook
+ * already mean the same thing everywhere. A loser of the CAS
+ * (a second uncaught error mid-cleanup) just returns; the
+ * winner is already on its way out.
+ */
+private fun crashExit(error: Throwable) {
+    logCrash(error)
+    // Already shutting down (the error came out of CoreBridge's
+    // shutdown hook itself): a dialog and a nested exitProcess
+    // would only deadlock the shutdown sequence.
+    if (Thread.currentThread().name == "tuxundl-shutdown-hook") return
+    showCrashDialog(error)
+    if (!crashCleanupStarted.compareAndSet(false, true)) return
+    runCatching { CoreBridge.stop() }
+    removeTrayIcons()
+    // #91: history writes are throttled; force the last seconds
+    // out before exiting. runCatching so a failed flush can
+    // never keep this process alive.
+    runCatching { TrafficHistory.flush() }
+    exitProcess(1)
 }
 
 /**
@@ -299,6 +377,81 @@ private object SingleInstance {
 }
 
 /**
+ * Linux single instance (#1's counterpart; Windows keeps its
+ * named mutex above, macOS is untouched): an exclusive file
+ * lock held for the life of the process. The lock file lives
+ * in the DEFAULT data dir, deliberately decoupled from a
+ * user-chosen data dir — the pointer to a custom dir lives in
+ * the default dir too, and a second launch must find the same
+ * lock no matter where the data itself was moved. A second
+ * launch that cannot take the lock leaves the same
+ * bring-to-front.request the watchdog already consumes and
+ * exits, instead of fighting the running instance over
+ * settings, ports and the proxy snapshot. A lock that cannot
+ * even be attempted (unwritable default dir) fails open like
+ * the Windows mutex: a broken lock must never brick startup.
+ */
+private object LinuxSingleInstance {
+    // Held for the life of the process; closing either would
+    // release the lock. The references themselves are the lock.
+    @Suppress("unused")
+    private var lockFile: java.io.RandomAccessFile? = null
+
+    @Suppress("unused")
+    private var lock: java.nio.channels.FileLock? = null
+
+    /** True when this process owns the lock (or the lock could
+     * not be attempted at all); false when another instance
+     * already holds it. */
+    fun tryAcquire(): Boolean {
+        if (lock != null || lockFile != null) return true
+        return runCatching {
+            val dir = CoreBridge.defaultWorkDir
+            dir.mkdirs()
+            val file = java.io.RandomAccessFile(
+                File(dir, "instance.lock"), "rw",
+            )
+            val acquired = try {
+                file.channel.tryLock()
+            } catch (e: java.nio.channels.OverlappingFileLockException) {
+                // This JVM already holds it (a repeat call);
+                // that is us, not a second instance.
+                lockFile = file
+                return true
+            }
+            if (acquired == null) {
+                runCatching { file.close() }
+                false
+            } else {
+                lockFile = file
+                lock = acquired
+                true
+            }
+        }.getOrDefault(true)
+    }
+
+    /** Wake the running instance through the file its watchdog
+     * watches, so a window hidden to the tray comes back. */
+    fun requestBringToFront() {
+        runCatching {
+            CoreBridge.workDir.mkdirs()
+            File(CoreBridge.workDir, "bring-to-front.request")
+                .writeText(System.currentTimeMillis().toString())
+        }
+    }
+
+    /** Drop a wake request left by a run that died before its
+     * watchdog consumed it; the lock owner is the only
+     * instance, so anything already here is stale and must not
+     * defeat a --minimized start. */
+    fun clearStaleBringToFrontRequest() {
+        runCatching {
+            File(CoreBridge.workDir, "bring-to-front.request").delete()
+        }
+    }
+}
+
+/**
  * #25: the saved window geometry, made safe to restore — size
  * clamped to something usable, and the position dropped (back to
  * the platform default spot) when it no longer lands on any
@@ -337,7 +490,8 @@ private fun restoredWindowGeometry(): SettingsStore.WindowGeometry? {
 
 /**
  * Background watchdog for #1 (wake requests from a second launch)
- * and #2 (the tray icon going missing when Explorer restarts). It
+ * and #2 (the tray icon going missing when Explorer — or a Linux
+ * tray host — restarts). It
  * only bumps Compose state; the UI thread does the actual showing
  * and rebuilding. Daemon thread, polls every 2 seconds.
  */
@@ -355,9 +509,14 @@ private fun startWatchdogThread() {
                     bringToFrontRequests.value++
                 }
             }
-            if (!Platform.isWindows) continue
+            // #2's tray-loss check below runs on Windows and
+            // Linux (a Linux tray host restarting wipes icons
+            // the same way Explorer does); the taskbar-handle
+            // signal is Windows-only, macOS keeps its old
+            // behaviour of no watchdog rebuild.
+            if (!Platform.isWindows && !Platform.isLinux) continue
             // #2: Explorer restarts hand out a new Shell_TrayWnd.
-            runCatching {
+            if (Platform.isWindows) runCatching {
                 val hwnd = Win32.user32?.FindWindowA("Shell_TrayWnd", null)
                 if (hwnd != null) {
                     if (lastTaskbarHwnd == null) {
@@ -371,11 +530,21 @@ private fun startWatchdogThread() {
             // #2, second signal: our AWT tray icon vanished from
             // the tray. Only fires once it was seen, so the window
             // before the icon first appears does not trigger a
-            // rebuild.
+            // rebuild. On Linux the tooltip is not reliably
+            // reported back, so any icon counts — AWT only ever
+            // lists this process's own icons. Desktops with no
+            // tray at all report unsupported and skip this.
             runCatching {
                 if (java.awt.SystemTray.isSupported()) {
-                    val ours = java.awt.SystemTray.getSystemTray().trayIcons
-                        .any { it.toolTip?.startsWith("TuxunDL") == true }
+                    val icons =
+                        java.awt.SystemTray.getSystemTray().trayIcons
+                    val ours = if (Platform.isLinux) {
+                        icons.isNotEmpty()
+                    } else {
+                        icons.any {
+                            it.toolTip?.startsWith("TuxunDL") == true
+                        }
+                    }
                     if (ours) {
                         seenTrayIcon = true
                     } else if (seenTrayIcon) {
@@ -432,20 +601,12 @@ fun main(args: Array<String>) {
     // core and the proxy left behind. Everything uncaught is now
     // written to app.log and shown in a dialog.
     Thread.setDefaultUncaughtExceptionHandler { _, error ->
-        logCrash(error)
-        showCrashDialog(error)
+        crashExit(error)
     }
     try {
         runMain(args)
     } catch (t: Throwable) {
-        logCrash(t)
-        showCrashDialog(t)
-        removeTrayIcons()
-        // #91: history writes are throttled; force the last
-        // seconds out before exiting. runCatching so a failed
-        // flush can never keep this process alive.
-        runCatching { TrafficHistory.flush() }
-        exitProcess(1)
+        crashExit(t)
     }
 }
 
@@ -488,6 +649,34 @@ private fun runMain(args: Array<String>) {
         }
     } else if (handoff) {
         Elevation.clearHandoffFiles()
+    }
+
+    // Linux #1: same promise as the Windows mutex — a second
+    // launch wakes the running window and exits; it never
+    // starts a second core, tray icon or settings writer.
+    if (Platform.isLinux) {
+        if (!LinuxSingleInstance.tryAcquire()) {
+            LinuxSingleInstance.requestBringToFront()
+            return
+        }
+        LinuxSingleInstance.clearStaleBringToFrontRequest()
+    }
+
+    // Linux desktops without a system tray (stock GNOME /
+    // Wayland without an indicator extension): hiding the
+    // window there strands the app with no way back, so
+    // close-to-tray is disabled and --minimized degrades to
+    // showing the window (both below). Probed once at startup.
+    // Windows and macOS keep their exact old behaviour — the
+    // flag is forced true there whatever AWT reports.
+    val traySupported = !Platform.isLinux ||
+        runCatching { java.awt.SystemTray.isSupported() }
+            .getOrDefault(false)
+    if (Platform.isLinux && !traySupported) {
+        logApp(
+            "这台 Linux 桌面没有系统托盘：关闭窗口将直接退出，" +
+                "--minimized 自启也会直接显示窗口",
+        )
     }
 
     // #24: refresh an autostart entry written by an older version
@@ -540,8 +729,12 @@ private fun runMain(args: Array<String>) {
         runCatching { BackupManager.maybeAutoBackup() }
     }
     application {
-    // #24: --minimized (autostart) starts hidden in the tray.
-    var windowVisible by remember { mutableStateOf(!startMinimized) }
+    // #24: --minimized (autostart) starts hidden in the tray —
+    // unless there is no tray to hide into (Linux probe above),
+    // where it degrades to showing the window.
+    var windowVisible by remember {
+        mutableStateOf(!(startMinimized && traySupported))
+    }
     // #27: set when a stop() from the tray or the close button
     // reports the core did not stop; shown on the home page and
     // in the tray tooltip until a stop or connect succeeds, so a
@@ -666,6 +859,13 @@ private fun runMain(args: Array<String>) {
     // answering and a retry is under way instead of freezing
     // silently until the third failure turns into coreDiedNote.
     var coreStaleNote by remember { mutableStateOf<String?>(null) }
+    // Auto-connect runs at this application level (below, next
+    // to the onboarding gate), not inside the home page, so a
+    // --minimized start connects without the window ever being
+    // composed. Its busy flag and failure note live here and
+    // are handed to the home page for display.
+    var autoConnectBusy by remember { mutableStateOf(false) }
+    var autoConnectNote by remember { mutableStateOf<String?>(null) }
 
     // While connected, poll the core every two seconds: live rates
     // for the home cards, and — #4 — a watchdog that stops
@@ -733,6 +933,13 @@ private fun runMain(args: Array<String>) {
                             "核心已退出（核心进程不在了），已清理系统代理，" +
                                 "请重新连接"
                     }
+                    // Hidden to the tray, the home-page note is
+                    // invisible; Linux gets a desktop
+                    // notification with the same words.
+                    notifyLinux(
+                        "TuxunDL 核心已退出",
+                        coreDiedNote ?: "核心已退出，请重新连接",
+                    )
                     break
                 }
             } else {
@@ -981,7 +1188,9 @@ private fun runMain(args: Array<String>) {
         }
         finder.isDaemon = true
         finder.name = "tray-click-toggle"
-        finder.start()
+        // No tray (Linux probe): there is no icon to find, and
+        // polling for one would only log a misleading failure.
+        if (traySupported) finder.start()
         onDispose {
             disposed.set(true)
             trayIcon?.removeMouseListener(listener)
@@ -996,12 +1205,120 @@ private fun runMain(args: Array<String>) {
         mutableStateOf(SettingsStore.onboardingDone())
     }
 
+    // Auto-connect once per process, from the application top
+    // level: it must fire on a --minimized autostart where the
+    // window (and with it the home page) is never composed —
+    // hanging it off the home page meant minimized starts
+    // never connected. Keyed on the onboarding gate: until
+    // onboarding is finished nothing connects, and finishing
+    // it in this session then triggers the same one attempt
+    // the home page used to make on first composition.
+    // #21: the CAS comes first among the checks — only the
+    // first eligible composition of the process may
+    // auto-connect, so a manual disconnect stays disconnected
+    // across hide/reopen and TUN never re-pops UAC on reopen;
+    // the power button still connects by hand.
+    LaunchedEffect(onboardingDone) {
+        if (!onboardingDone) return@LaunchedEffect
+        // #109: the off-screen preview (PreviewMain) renders
+        // the whole App() to a PNG; it must never really
+        // connect (or pop UAC in TUN mode) just because this
+        // machine has auto-connect on. PreviewMain sets this
+        // property (and never composes this effect anyway).
+        if (System.getProperty("tuxundl.preview") == "true") {
+            return@LaunchedEffect
+        }
+        if (!autoConnectAttempted.compareAndSet(false, true)) {
+            return@LaunchedEffect
+        }
+        // #5: an orphan core the user did not agree to stop
+        // (or that could not be stopped) blocks auto-connect —
+        // ploughing on would only hit the busy port and fail.
+        // The orphan block also outranks #78 connectNow below.
+        if (orphanCoreNote != null) return@LaunchedEffect
+        // #78: connectNow (the elevated handoff was
+        // mid-connect) counts the same as the auto-connect
+        // setting here.
+        if (CoreBridge.running ||
+            !(SettingsStore.autoConnect() || connectNow)
+        ) {
+            return@LaunchedEffect
+        }
+        val profile = CoreBridge.profileFile()
+        if (!profile.exists()) return@LaunchedEffect
+        // #31: busy resets in finally on every path — success,
+        // failure, exception — so the power button can never
+        // be stuck on "处理中…" until restart.
+        autoConnectBusy = true
+        try {
+            if (SettingsStore.tunMode() &&
+                Elevation.isWindows() &&
+                !Elevation.isElevated()
+            ) {
+                autoConnectNote = "TUN 需要管理员权限，正在等 UAC…"
+                when (
+                    val result =
+                        Elevation.relaunchElevated(connectNow = true)
+                ) {
+                    is Elevation.RelaunchResult.Launched -> {
+                        // The elevated instance is up and waiting
+                        // for the mutex; this one must exit to
+                        // release it even if the core stop
+                        // reports failure — the new instance's
+                        // orphan-core check catches a leftover
+                        // core.
+                        CoreBridge.stop()
+                        removeTrayIcons()
+                        // #91: force throttled history to disk
+                        // before the handoff exit; runCatching
+                        // so a failed flush cannot block
+                        // releasing the mutex for the elevated
+                        // instance.
+                        runCatching { TrafficHistory.flush() }
+                        exitProcess(0)
+                    }
+                    // #22: another path is already elevating.
+                    is Elevation.RelaunchResult.Waiting ->
+                        autoConnectNote =
+                            "正在等 UAC，点“是”后会自动以管理员身份重启"
+                    is Elevation.RelaunchResult.Failed ->
+                        autoConnectNote = result.reason
+                }
+                return@LaunchedEffect
+            }
+            val ok = CoreBridge.start(
+                profileYaml = profile.readText(),
+                tunMode = SettingsStore.tunMode(),
+                mixedPort = SettingsStore.mixedPort(),
+            )
+            if (ok) {
+                coreDiedNote = null
+                stopFailedNote = null
+                autoConnectNote = null
+            } else {
+                autoConnectNote = CoreBridge.lastStartError
+                    ?: "自动连接失败，细节在日志页"
+                notifyLinux("TuxunDL 自动连接失败", autoConnectNote!!)
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            autoConnectNote = "自动连接失败（${e.message}），细节在日志页"
+            notifyLinux("TuxunDL 自动连接失败", autoConnectNote!!)
+        } finally {
+            autoConnectBusy = false
+        }
+    }
+
     if (windowVisible) {
         Window(
             onCloseRequest = {
                 // #25: geometry is saved on hide and on quit.
                 saveWindowGeometryNow()
-                if (SettingsStore.closeToTray()) {
+                // No tray (Linux probe): hiding would strand
+                // the window, so close-to-tray is inert and
+                // closing quits through the stop path below.
+                if (SettingsStore.closeToTray() && traySupported) {
                     windowVisible = false
                 } else if (CoreBridge.stop()) {
                     exitApplication()
@@ -1017,6 +1334,14 @@ private fun runMain(args: Array<String>) {
             title = "TuxunDL",
             icon = trayIcon,
         ) {
+            // Floor under the window size — the same 640x480
+            // the saved-geometry restore already clamps to —
+            // so the sidebar and cards can never be squeezed
+            // into an unusable sliver.
+            DisposableEffect(window) {
+                window.minimumSize = java.awt.Dimension(640, 480)
+                onDispose { }
+            }
             MaterialTheme {
                 if (onboardingDone) {
                     App(
@@ -1032,9 +1357,12 @@ private fun runMain(args: Array<String>) {
                         stopFailedNote = stopFailedNote,
                         onClearStopFailedNote = { stopFailedNote = null },
                         orphanNote = orphanCoreNote,
-                        autoConnectAllowed = orphanCoreNote == null,
                         coreStaleNote = coreStaleNote,
-                        connectNow = connectNow,
+                        autoConnectBusy = autoConnectBusy,
+                        autoConnectNote = autoConnectNote,
+                        onClearAutoConnectNote = {
+                            autoConnectNote = null
+                        },
                     )
                 } else {
                     OnboardingScreen(
@@ -1072,9 +1400,10 @@ internal fun App(
     stopFailedNote: String? = null,
     onClearStopFailedNote: () -> Unit = {},
     orphanNote: String? = null,
-    autoConnectAllowed: Boolean = true,
     coreStaleNote: String? = null,
-    connectNow: Boolean = false,
+    autoConnectBusy: Boolean = false,
+    autoConnectNote: String? = null,
+    onClearAutoConnectNote: () -> Unit = {},
 ) {
     var selectedNav by remember { mutableStateOf(0) }
 
@@ -1132,9 +1461,10 @@ internal fun App(
                     stopFailedNote = stopFailedNote,
                     onClearStopFailedNote = onClearStopFailedNote,
                     orphanNote = orphanNote,
-                    autoConnectAllowed = autoConnectAllowed,
                     coreStaleNote = coreStaleNote,
-                    connectNow = connectNow,
+                    autoConnectBusy = autoConnectBusy,
+                    autoConnectNote = autoConnectNote,
+                    onClearAutoConnectNote = onClearAutoConnectNote,
                 )
                 1 -> NodesPage(nodesSearchFocus)
                 2 -> ConnectionsPage(connectionsSearchFocus)
@@ -1218,9 +1548,10 @@ private fun HomePage(
     stopFailedNote: String? = null,
     onClearStopFailedNote: () -> Unit = {},
     orphanNote: String? = null,
-    autoConnectAllowed: Boolean = true,
     coreStaleNote: String? = null,
-    connectNow: Boolean = false,
+    autoConnectBusy: Boolean = false,
+    autoConnectNote: String? = null,
+    onClearAutoConnectNote: () -> Unit = {},
 ) {
     // Connection state lives in CoreBridge (Compose state), so this
     // page and the tray menu never disagree about it.
@@ -1243,98 +1574,6 @@ private fun HomePage(
     LaunchedEffect(connected) {
         staleProxy = !connected &&
             SystemProxy.pointsAtAppPort(SettingsStore.mixedPort())
-    }
-
-    // Auto-connect once when the home page first appears, if the
-    // user turned it on and a profile is ready. This is the same
-    // start path as the power button below, elevation included.
-    // #21: the CAS comes first, before any check — hiding and
-    // reopening the window recomposes this page and reruns this
-    // effect, and only the first composition of the process may
-    // auto-connect. A manual disconnect therefore stays
-    // disconnected across hide/reopen, and TUN never re-pops UAC
-    // on reopen; the power button still connects by hand.
-    LaunchedEffect(Unit) {
-        // #109: the off-screen preview (PreviewMain) renders the
-        // whole App() to a PNG; it must never really connect (or
-        // pop UAC in TUN mode) just because this machine has
-        // auto-connect on. PreviewMain sets this property.
-        if (System.getProperty("tuxundl.preview") == "true") {
-            return@LaunchedEffect
-        }
-        if (!autoConnectAttempted.compareAndSet(false, true)) {
-            return@LaunchedEffect
-        }
-        // #5: an orphan core the user did not agree to stop (or
-        // that could not be stopped) blocks auto-connect —
-        // ploughing on would only hit the busy port and fail.
-        // The orphan block also outranks #78 connectNow below.
-        if (!autoConnectAllowed) return@LaunchedEffect
-        // #78: connectNow (the elevated handoff was mid-connect)
-        // counts the same as the auto-connect setting here.
-        if (CoreBridge.running ||
-            !(SettingsStore.autoConnect() || connectNow)
-        ) {
-            return@LaunchedEffect
-        }
-        val profile = CoreBridge.profileFile()
-        if (!profile.exists()) return@LaunchedEffect
-        // #31: busy resets in finally on every path — success,
-        // failure, exception — so the power button can never be
-        // stuck on "处理中…" until restart.
-        busy = true
-        try {
-            if (SettingsStore.tunMode() &&
-                Elevation.isWindows() &&
-                !Elevation.isElevated()
-            ) {
-                statusNote = "TUN 需要管理员权限，正在等 UAC…"
-                when (
-                    val result =
-                        Elevation.relaunchElevated(connectNow = true)
-                ) {
-                    is Elevation.RelaunchResult.Launched -> {
-                        // The elevated instance is up and waiting
-                        // for the mutex; this one must exit to
-                        // release it even if the core stop reports
-                        // failure — the new instance's orphan-core
-                        // check catches a leftover core.
-                        CoreBridge.stop()
-                        removeTrayIcons()
-                        // #91: force throttled history to disk
-                        // before the handoff exit; runCatching so
-                        // a failed flush cannot block releasing
-                        // the mutex for the elevated instance.
-                        runCatching { TrafficHistory.flush() }
-                        exitProcess(0)
-                    }
-                    // #22: another path is already elevating.
-                    is Elevation.RelaunchResult.Waiting ->
-                        statusNote = "正在等 UAC，点“是”后会自动以管理员身份重启"
-                    is Elevation.RelaunchResult.Failed ->
-                        statusNote = result.reason
-                }
-                return@LaunchedEffect
-            }
-            val ok = CoreBridge.start(
-                profileYaml = profile.readText(),
-                tunMode = SettingsStore.tunMode(),
-                mixedPort = SettingsStore.mixedPort(),
-            )
-            if (ok) {
-                onClearCoreDiedNote()
-                onClearStopFailedNote()
-            } else {
-                statusNote = CoreBridge.lastStartError
-                    ?: "自动连接失败，细节在日志页"
-            }
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            statusNote = "自动连接失败（${e.message}），细节在日志页"
-        } finally {
-            busy = false
-        }
     }
 
     Column(
@@ -1369,9 +1608,21 @@ private fun HomePage(
                         .clip(RoundedCornerShape(8.dp))
                         .background(Indigo)
                         .clickable {
-                            SystemProxy.disable()
-                            staleProxy = false
-                            statusNote = "已清理残留的系统代理"
+                            // Say only what disable() actually
+                            // did: on failure the banner stays
+                            // (the proxy is still pointing at
+                            // the dead port) and the note says
+                            // the cleanup did not happen.
+                            if (SystemProxy.disable()) {
+                                staleProxy = false
+                                statusNote = "已清理残留的系统代理"
+                            } else {
+                                statusNote =
+                                    "残留的系统代理没清掉，" +
+                                        "还指向本程序的端口；" +
+                                        "可以再点一次清理，" +
+                                        "或到系统设置里手动关掉代理"
+                            }
                         }
                         .padding(horizontal = 14.dp, vertical = 8.dp),
                 )
@@ -1388,12 +1639,14 @@ private fun HomePage(
         PowerButton(
             connected = connected,
             onClick = {
-                if (busy) return@PowerButton
+                if (busy || autoConnectBusy) return@PowerButton
                 scope.launch {
                     // A manual toggle means the user is handling
                     // the connection themselves; the "core died"
-                    // note stops applying either way.
+                    // and auto-connect notes stop applying
+                    // either way.
                     onClearCoreDiedNote()
+                    onClearAutoConnectNote()
                     // #31: busy resets in finally on every path —
                     // success, failure, exception, early return —
                     // so the button never sticks on "处理中…".
@@ -1471,6 +1724,12 @@ private fun HomePage(
                                     CoreBridge.lastStartError
                                         ?: "核心启动失败，细节在日志页"
                                 }
+                                if (!ok) {
+                                    notifyLinux(
+                                        "TuxunDL 连接失败",
+                                        statusNote!!,
+                                    )
+                                }
                             }
                         }
                     } catch (
@@ -1491,8 +1750,9 @@ private fun HomePage(
 
         Text(
             text = when {
-                busy -> "处理中…"
+                busy || autoConnectBusy -> "处理中…"
                 statusNote != null -> statusNote!!
+                autoConnectNote != null -> autoConnectNote!!
                 // #27: a stop that failed outranks "已连接" — the
                 // core is running, but not because the user wants
                 // it to be.
@@ -1510,7 +1770,9 @@ private fun HomePage(
                 // #40: amber only when the stale note is the text
                 // actually shown (busy / statusNote outrank it).
                 coreStaleNote != null && !busy &&
-                    statusNote == null -> WarnAmber
+                    !autoConnectBusy &&
+                    statusNote == null &&
+                    autoConnectNote == null -> WarnAmber
                 connected -> IndigoSoft
                 else -> TextDim
             },
