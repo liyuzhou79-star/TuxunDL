@@ -1,10 +1,7 @@
 package com.tuxundl.android.design
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.view.View
-import androidx.core.content.getSystemService
 import androidx.core.widget.doOnTextChanged
 import com.tuxundl.android.core.Clash
 import com.tuxundl.android.core.model.ConfigurationOverride
@@ -359,8 +356,7 @@ class MetaFeatureSettingsDesign(
                 if (value.isBlank())
                     return
 
-                val data = ClipData.newPlainText(label, value)
-                context.getSystemService<ClipboardManager>()?.setPrimaryClip(data)
+                copySensitive(context, value, label)
 
                 launch { showToast(R.string.copied, ToastDuration.Short) }
             }

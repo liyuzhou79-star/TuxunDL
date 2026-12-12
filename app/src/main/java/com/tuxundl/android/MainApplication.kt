@@ -13,6 +13,7 @@ import com.tuxundl.android.log.CrashLog
 import com.tuxundl.android.remote.Remote
 import com.tuxundl.android.service.util.sendServiceRecreated
 import com.tuxundl.android.util.AppLockManager
+import com.tuxundl.android.util.PrivacyCleanup
 import com.tuxundl.android.util.TrafficSampler
 import com.tuxundl.android.util.clashDir
 import java.io.File
@@ -76,6 +77,11 @@ class MainApplication : Application() {
             } catch (t: Throwable) {
                 CrashLog.writeGuard(this, step = "TrafficSampler.init", error = t)
             }
+            // Log retention sweep (1.7.24): UI process only, off the
+            // main thread, internally throttled to one check a day.
+            Thread {
+                runCatching { PrivacyCleanup.runRetentionCleanupIfDue(this) }
+            }.start()
         } else {
             sendServiceRecreated()
             // Traffic sampling runs in the tunnel's own process

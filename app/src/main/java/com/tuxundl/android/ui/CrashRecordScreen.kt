@@ -38,14 +38,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.tuxundl.android.R
+import com.tuxundl.android.util.copySensitive
 import kotlinx.coroutines.launch
 import com.tuxundl.android.design.R as DesignR
 
@@ -68,7 +67,6 @@ fun CrashRecordScreen(
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
-    val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     var showClearDialog by remember { mutableStateOf(false) }
 
@@ -155,11 +153,15 @@ fun CrashRecordScreen(
                     Row(modifier = Modifier.fillMaxWidth()) {
                         OutlinedButton(
                             onClick = {
-                                clipboard.setText(AnnotatedString(record))
+                                val scheduled = copySensitive(context, record)
                                 scope.launch {
                                     state.snackbarHostState.showSnackbar(
                                         message = context.getString(
-                                            R.string.crash_record_copied,
+                                            if (scheduled) {
+                                                R.string.privacy_clipboard_copied
+                                            } else {
+                                                R.string.crash_record_copied
+                                            },
                                         ),
                                     )
                                 }

@@ -13,6 +13,7 @@ import com.tuxundl.android.common.util.intent
 import com.tuxundl.android.design.store.UiStore
 import com.tuxundl.android.remote.StatusClient
 import com.tuxundl.android.service.RemoteService
+import com.tuxundl.android.service.store.ServiceStore
 import com.tuxundl.android.service.remote.IClashManager
 import com.tuxundl.android.service.remote.IRemoteService
 import com.tuxundl.android.service.remote.unwrap
@@ -146,6 +147,24 @@ object TrafficSampler {
     private const val DELAY_FILE = "traffic-delay.json"
     private const val MAX_DELAY_SAMPLES = 480
 
+    /**
+     * One-time clear request (1.7.24): the UI process deletes the
+     * four recorded-history files and drops this sentinel; the
+     * writer process notices it on its next tick and zeroes its
+     * in-memory history too, instead of writing the cleared data
+     * straight back. Single-writer discipline is kept — the UI only
+     * ever deletes files and leaves a note, the writer owns memory.
+     */
+    private const val CLEAR_REQUEST_FILE = "traffic-clear-request"
+
+    /** The recorded-history files (everything except the live file). */
+    private val RECORDED_HISTORY_FILES = listOf(
+        HISTORY_FILE,
+        DAILY_FILE,
+        MONTHLY_FILE,
+        DELAY_FILE,
+    )
+
     /** Stall instants (1.7.8, item 5): last 512, like disconnectTimes. */
     private const val MAX_STALL_TIMES = 512
 
@@ -189,6 +208,31 @@ object TrafficSampler {
     private var started = false
     private lateinit var app: Application
     private lateinit var uiStore: UiStore
+
+    /**
+     * Multi-process store holding `privacy_no_traffic_history`
+     * (1.7.24): the switch is flipped in the UI process but obeyed
+     * here in the writer process, so it must live in the store both
+     * processes read from the same source.
+     */
+    private lateinit var serviceStore: ServiceStore
+
+    /**
+     * Latest reading of the no-traffic-history switch, refreshed
+     * every tick in both processes. While true the writer records
+     * nothing beyond the live session: no history/daily/monthly/
+     * delay writes, no in-memory accumulation of them either, so
+     * turning the switch back off starts from zero and the period
+     * spent on never reappears.
+     */
+    @Volatile
+    private var noHistoryNow = false
+
+    /** Writer: the on-transition purge has run for this on-period. */
+    private var writerNoHistoryApplied = false
+
+    /** Reader: the on-transition mirror purge has run for this on-period. */
+    private var readerNoHistoryApplied = false
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /**
@@ -281,6 +325,7 @@ object TrafficSampler {
         if (started) return
         app = application
         uiStore = UiStore(application)
+        serviceStore = ServiceStore(application)
         dailyStore = DailyTrafficStore(File(application.filesDir, DAILY_FILE))
         runCatching { dailyStore.load() }
         monthlyStore = MonthlyTrafficStore(File(application.filesDir, MONTHLY_FILE))
@@ -302,11 +347,26 @@ object TrafficSampler {
         writer = application.currentProcessName
             .endsWith(BACKGROUND_PROCESS_SUFFIX)
 
+        noHistoryNow = noHistoryFlag()
+        if (writer) {
+            writerNoHistoryApplied = noHistoryNow
+            // A clear requested while this process was dead, or the
+            // no-history switch already on at startup: purge the
+            // recorded files before anything restores from them, and
+            // zero the just-loaded daily/monthly stores with them.
+            if (noHistoryNow || clearRequestFile().exists()) {
+                clearRequestFile().delete()
+                deleteRecordedHistoryFiles()
+                synchronized(dailyStore) { runCatching { dailyStore.load() } }
+                synchronized(monthlyStore) { runCatching { monthlyStore.load() } }
+            }
+        }
+
         // First run of 1.7.6 (writer only — the reader never writes):
         // seed the monthly file from the daily file's days of this
         // month, then save it so the file exists from here on. From
         // then on the monthly file accumulates itself.
-        if (writer && !monthlyStore.exists()) {
+        if (writer && !noHistoryNow && !monthlyStore.exists()) {
             if (monthlyStore.seedFromDaily(dailyStore)) {
                 runCatching { monthlyStore.save() }
             }
@@ -328,17 +388,108 @@ object TrafficSampler {
      */
     fun flush() {
         if (!::dailyStore.isInitialized) return
+        // No-history (1.7.24): the writer must not recreate the
+        // daily/monthly files it is supposed to stop writing. The
+        // reader still reloads (an absent file loads as zeroes).
+        val noHistory = noHistoryFlag()
         synchronized(dailyStore) {
             runCatching {
-                if (writer) dailyStore.save() else dailyStore.load()
+                when {
+                    writer && noHistory -> Unit
+                    writer -> dailyStore.save()
+                    else -> dailyStore.load()
+                }
             }
         }
         if (!::monthlyStore.isInitialized) return
         synchronized(monthlyStore) {
             runCatching {
-                if (writer) monthlyStore.save() else monthlyStore.load()
+                when {
+                    writer && noHistory -> Unit
+                    writer -> monthlyStore.save()
+                    else -> monthlyStore.load()
+                }
             }
         }
+    }
+
+    /** Fresh reading of the no-traffic-history switch; false pre-init. */
+    private fun noHistoryFlag(): Boolean =
+        ::serviceStore.isInitialized &&
+            runCatching { serviceStore.privacyNoTrafficHistory }
+                .getOrDefault(false)
+
+    private fun clearRequestFile() = File(app.filesDir, CLEAR_REQUEST_FILE)
+
+    /** Delete the four recorded-history files (and stray tmp files). */
+    private fun deleteRecordedHistoryFiles() {
+        for (name in RECORDED_HISTORY_FILES) {
+            File(app.filesDir, name).delete()
+            File(app.filesDir, "$name.tmp").delete()
+        }
+    }
+
+    /**
+     * UI entry point for clearing recorded traffic (1.7.24: the
+     * no-history switch's confirm, and one-tap clear's traffic
+     * category). Deletes the four history files now and leaves a
+     * clear-request sentinel: the writer process zeroes its
+     * in-memory history/daily/monthly/delay data on its next tick
+     * (within a second while it lives; at its next start otherwise)
+     * instead of writing the cleared data back. The live file is
+     * never touched and the proxy keeps running.
+     *
+     * Called from the UI process, the reader mirror is emptied
+     * immediately so the chart clears without waiting for the
+     * writer; the writer-side memory purge still happens through
+     * the sentinel, per single-writer discipline.
+     */
+    fun clearTrafficHistory(context: Context) {
+        val dir = context.filesDir
+        for (name in RECORDED_HISTORY_FILES) {
+            File(dir, name).delete()
+            File(dir, "$name.tmp").delete()
+        }
+        runCatching {
+            File(dir, CLEAR_REQUEST_FILE)
+                .writeText(System.currentTimeMillis().toString())
+        }
+        if (::app.isInitialized && !writer) {
+            readerHistoryPoints = emptyList()
+            readerDisconnects = emptyList()
+            snapshot = snapshot.copy(
+                historyPoints = emptyList(),
+                disconnectTimes = emptyList(),
+                todayUp = 0L,
+                todayDown = 0L,
+                todayConnectedSeconds = 0L,
+            )
+            if (::dailyStore.isInitialized) {
+                synchronized(dailyStore) { runCatching { dailyStore.load() } }
+            }
+            if (::monthlyStore.isInitialized) {
+                synchronized(monthlyStore) { runCatching { monthlyStore.load() } }
+            }
+        }
+    }
+
+    /**
+     * Writer-side purge (loop thread only): zero every in-memory
+     * recorded-history structure and delete the four files. Session
+     * totals and the live samples are current-session state, not
+     * history, and stay.
+     */
+    private fun applyWriterClear() {
+        history.clear()
+        delaySamples = emptyList()
+        stallTimes = emptyList()
+        deleteRecordedHistoryFiles()
+        synchronized(dailyStore) { runCatching { dailyStore.load() } }
+        synchronized(monthlyStore) { runCatching { monthlyStore.load() } }
+        // Move the history stamp so the reader notices the change
+        // on its next mirror pass even before a new history file
+        // is written.
+        lastHistoryWriteWall = System.currentTimeMillis()
     }
 
     private suspend fun loop() {
@@ -358,6 +509,22 @@ object TrafficSampler {
             .getOrDefault(false)
 
     private suspend fun step() {
+        // No-history switch + clear requests (1.7.24), checked every
+        // tick whether or not the tunnel is up, so flipping the
+        // switch or clearing records takes effect within a second
+        // and never needs a restart.
+        val noHistory = noHistoryFlag()
+        noHistoryNow = noHistory
+        if (noHistory && !writerNoHistoryApplied) {
+            writerNoHistoryApplied = true
+            applyWriterClear()
+        }
+        if (!noHistory) writerNoHistoryApplied = false
+        if (clearRequestFile().exists()) {
+            clearRequestFile().delete()
+            applyWriterClear()
+        }
+
         if (!sampling) {
             if (tunnelUp()) {
                 if (restoredSession) {
@@ -512,6 +679,9 @@ object TrafficSampler {
     }
 
     private fun appendDelaySample(sample: DelaySample) {
+        // No-history (1.7.24): the probe still runs (it refreshes
+        // the node's live delay), but no probe is recorded.
+        if (noHistoryNow) return
         delaySamples = (delaySamples + sample).takeLast(MAX_DELAY_SAMPLES)
         writeDelayFile()
     }
@@ -589,17 +759,19 @@ object TrafficSampler {
             upRate = (deltaUp / seconds).roundToLong()
             downRate = (deltaDown / seconds).roundToLong()
 
-            if (counterReset) {
-                // Cumulative counters dropped: the core restarted or
-                // the tunnel reconnected — a real drop moment.
-                history.recordDisconnect(wallNow)
+            if (!noHistoryNow) {
+                if (counterReset) {
+                    // Cumulative counters dropped: the core restarted or
+                    // the tunnel reconnected — a real drop moment.
+                    history.recordDisconnect(wallNow)
+                }
+                history.record(
+                    startMillis = wallNow - elapsedMs,
+                    durationMillis = elapsedMs,
+                    upBytes = deltaUp,
+                    downBytes = deltaDown,
+                )
             }
-            history.record(
-                startMillis = wallNow - elapsedMs,
-                durationMillis = elapsedMs,
-                upBytes = deltaUp,
-                downBytes = deltaDown,
-            )
             samples = (samples + TrafficRatePoint(upRate, downRate)).takeLast(120)
         } else {
             // Late tick: the process was frozen (background / doze)
@@ -623,7 +795,7 @@ object TrafficSampler {
             val spanStart = wallNow - seconds * 1000L
             val fillSeconds = seconds.coerceAtMost(MAX_FILL_SECONDS)
             val overflowSeconds = seconds - fillSeconds
-            if (overflowSeconds > 0L) {
+            if (overflowSeconds > 0L && !noHistoryNow) {
                 history.record(
                     startMillis = spanStart,
                     durationMillis = overflowSeconds * 1000L,
@@ -638,12 +810,14 @@ object TrafficSampler {
                 val index = overflowSeconds + i
                 val upShare = share(deltaUp, seconds, index)
                 val downShare = share(deltaDown, seconds, index)
-                history.record(
-                    startMillis = fillStart + i * 1000L,
-                    durationMillis = 1000L,
-                    upBytes = upShare,
-                    downBytes = downShare,
-                )
+                if (!noHistoryNow) {
+                    history.record(
+                        startMillis = fillStart + i * 1000L,
+                        durationMillis = 1000L,
+                        upBytes = upShare,
+                        downBytes = downShare,
+                    )
+                }
                 newSamples += TrafficRatePoint(upShare, downShare)
             }
             samples = (samples + newSamples).takeLast(120)
@@ -670,26 +844,28 @@ object TrafficSampler {
         // Daily totals: accumulate the raw byte deltas for today,
         // plus the real connected time (a frozen span still counts —
         // the tunnel was up throughout it).
-        val todayKey = dailyStore.todayKey()
-        synchronized(dailyStore) {
-            dailyStore.add(todayKey, deltaUp, deltaDown)
-            dailyStore.addHourly(
-                System.currentTimeMillis() / 3_600_000L,
-                deltaUp,
-                deltaDown,
-            )
-            dailyStore.addConnected(
-                todayKey,
-                (elapsedMs / 1000L).coerceAtLeast(1L),
-            )
-        }
+        if (!noHistoryNow) {
+            val todayKey = dailyStore.todayKey()
+            synchronized(dailyStore) {
+                dailyStore.add(todayKey, deltaUp, deltaDown)
+                dailyStore.addHourly(
+                    System.currentTimeMillis() / 3_600_000L,
+                    deltaUp,
+                    deltaDown,
+                )
+                dailyStore.addConnected(
+                    todayKey,
+                    (elapsedMs / 1000L).coerceAtLeast(1L),
+                )
+            }
 
-        // Monthly totals (1.7.6): the same deltas, the same
-        // measure — forwarded through the mihomo core, up+down —
-        // fed next to the daily add, under the monthly store's own
-        // lock.
-        synchronized(monthlyStore) {
-            monthlyStore.add(deltaUp, deltaDown)
+            // Monthly totals (1.7.6): the same deltas, the same
+            // measure — forwarded through the mihomo core, up+down —
+            // fed next to the daily add, under the monthly store's own
+            // lock.
+            synchronized(monthlyStore) {
+                monthlyStore.add(deltaUp, deltaDown)
+            }
         }
 
         // This session's totals, for the advanced panel and for
@@ -841,6 +1017,7 @@ object TrafficSampler {
 
     /** The persisted delay probes (1.7.8, item 1): last 480 = 2 hours. */
     private fun writeDelayFile() {
+        if (noHistoryNow) return
         val samplesJson = JSONArray()
         for (sample in delaySamples) {
             samplesJson.put(JSONArray().put(sample.atMillis).put(sample.delayMs))
@@ -911,6 +1088,7 @@ object TrafficSampler {
 
     /** The tiered 2-hour history + disconnect marks. */
     private fun writeHistoryFile() {
+        if (noHistoryNow) return
         val pointsJson = JSONArray()
         for (point in history.points()) {
             pointsJson.put(
@@ -1035,6 +1213,46 @@ object TrafficSampler {
 
     private fun readerStep() {
         val now = System.currentTimeMillis()
+
+        // No-history switch (1.7.24), mirrored on the reader side:
+        // on the on-transition, purge any recorded files the writer
+        // has not got to yet (it may be dead) and empty the mirror,
+        // so the chart and week views clear this session instead of
+        // showing stale history until a restart.
+        val noHistory = noHistoryFlag()
+        noHistoryNow = noHistory
+        if (noHistory && !readerNoHistoryApplied) {
+            readerNoHistoryApplied = true
+            deleteRecordedHistoryFiles()
+            readerHistoryPoints = emptyList()
+            readerDisconnects = emptyList()
+            synchronized(dailyStore) { runCatching { dailyStore.load() } }
+            synchronized(monthlyStore) { runCatching { monthlyStore.load() } }
+            readerDailyModified = dailyFile().lastModified()
+            readerMonthlyModified = monthlyFile().lastModified()
+            snapshot = snapshot.copy(
+                historyPoints = emptyList(),
+                disconnectTimes = emptyList(),
+                todayUp = 0L,
+                todayDown = 0L,
+                todayConnectedSeconds = 0L,
+            )
+        }
+        if (!noHistory) readerNoHistoryApplied = false
+
+        // One-tap clear visibility: the history file is gone (the UI
+        // deleted it) but the mirror still holds its points. The
+        // writer recreates an empty file on its next history write;
+        // until then, show the cleared state, not the old curve.
+        if (!historyFile().exists() && readerHistoryPoints.isNotEmpty()) {
+            readerHistoryPoints = emptyList()
+            readerDisconnects = emptyList()
+            snapshot = snapshot.copy(
+                historyPoints = emptyList(),
+                disconnectTimes = emptyList(),
+            )
+        }
+
         val live = readJson(liveFile())
 
         if (live == null) {
@@ -1048,9 +1266,32 @@ object TrafficSampler {
         if (stale) {
             // The writer is gone (its process hosts the tunnel, so
             // the tunnel is gone too): show the session as stopped,
-            // keeping the last recorded chart on screen.
-            if (snapshot.running) {
-                snapshot = snapshot.copy(running = false, upRate = 0L, downRate = 0L)
+            // keeping the last recorded chart on screen — unless
+            // no-history is on, in which case there is no recorded
+            // chart to keep.
+            if (snapshot.running || (noHistory && snapshot.historyPoints.isNotEmpty())) {
+                snapshot = snapshot.copy(
+                    running = false,
+                    upRate = 0L,
+                    downRate = 0L,
+                    historyPoints = if (noHistory) {
+                        emptyList()
+                    } else {
+                        snapshot.historyPoints
+                    },
+                    disconnectTimes = if (noHistory) {
+                        emptyList()
+                    } else {
+                        snapshot.disconnectTimes
+                    },
+                    todayUp = if (noHistory) 0L else snapshot.todayUp,
+                    todayDown = if (noHistory) 0L else snapshot.todayDown,
+                    todayConnectedSeconds = if (noHistory) {
+                        0L
+                    } else {
+                        snapshot.todayConnectedSeconds
+                    },
+                )
             }
             return
         }
@@ -1131,11 +1372,15 @@ object TrafficSampler {
             upRate = live.optLong("upRate"),
             downRate = live.optLong("downRate"),
             samples = mirroredSamples,
-            historyPoints = readerHistoryPoints,
-            disconnectTimes = readerDisconnects,
-            todayUp = live.optLong("todayUp"),
-            todayDown = live.optLong("todayDown"),
-            todayConnectedSeconds = live.optLong("todayConn"),
+            historyPoints = if (noHistory) emptyList() else readerHistoryPoints,
+            disconnectTimes = if (noHistory) emptyList() else readerDisconnects,
+            todayUp = if (noHistory) 0L else live.optLong("todayUp"),
+            todayDown = if (noHistory) 0L else live.optLong("todayDown"),
+            todayConnectedSeconds = if (noHistory) {
+                0L
+            } else {
+                live.optLong("todayConn")
+            },
             sessionUpBytes = live.optLong("sessionUp"),
             sessionDownBytes = live.optLong("sessionDown"),
             stallCount = live.optInt("stallCount"),

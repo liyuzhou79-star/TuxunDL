@@ -1,10 +1,7 @@
 package com.tuxundl.android.design
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.view.View
-import androidx.core.content.getSystemService
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.tuxundl.android.core.model.LogMessage
 import com.tuxundl.android.design.adapter.LogMessageAdapter
@@ -27,9 +24,7 @@ class LogcatDesign(
         .inflate(context.layoutInflater, context.root, false)
     private val adapter = LogMessageAdapter(context) {
         launch {
-            val data = ClipData.newPlainText("log_message", it.message)
-
-            context.getSystemService<ClipboardManager>()?.setPrimaryClip(data)
+            copySensitive(context, it.message, "log_message")
 
             showToast(R.string.copied, ToastDuration.Short)
         }

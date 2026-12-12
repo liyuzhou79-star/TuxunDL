@@ -62,9 +62,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -82,6 +80,7 @@ import com.tuxundl.android.remote.Remote
 import com.tuxundl.android.ui.TuxunCard
 import com.tuxundl.android.ui.TuxunSegmentedRow
 import com.tuxundl.android.ui.theme.TuxunDLTheme
+import com.tuxundl.android.util.copySensitive
 import com.tuxundl.android.util.startClashService
 import com.tuxundl.android.util.withProfile
 import java.net.URLEncoder
@@ -811,9 +810,10 @@ private fun DetailsPanel(
     modifier: Modifier = Modifier
 ) {
     val listState = rememberLazyListState()
-    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     var viewIndex by remember { mutableStateOf(0) }
     var copied by remember { mutableStateOf(false) }
+    var copiedClears by remember { mutableStateOf(false) }
 
     val plainLines = remember(state.logs) { TorLogTranslate.translate(state.logs) }
     val shownLogs = if (viewIndex == 0) state.logs else plainLines
@@ -828,6 +828,7 @@ private fun DetailsPanel(
         if (copied) {
             delay(1600)
             copied = false
+            copiedClears = false
         }
     }
 
@@ -908,13 +909,22 @@ private fun DetailsPanel(
                     Spacer(Modifier.width(8.dp))
                     TextButton(
                         onClick = {
-                            clipboard.setText(
-                                AnnotatedString(shownLogs.joinToString("\n"))
+                            copiedClears = copySensitive(
+                                context,
+                                shownLogs.joinToString("\n"),
+                                "tor_log",
                             )
                             copied = true
                         }
                     ) {
-                        Text(if (copied) "已复制" else "复制", fontSize = 12.sp)
+                        Text(
+                            when {
+                                copied && copiedClears -> "已复制，60秒后清除"
+                                copied -> "已复制"
+                                else -> "复制"
+                            },
+                            fontSize = 12.sp,
+                        )
                     }
                 }
                 Spacer(Modifier.height(6.dp))
