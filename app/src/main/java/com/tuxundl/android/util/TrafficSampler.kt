@@ -11,6 +11,7 @@ import com.tuxundl.android.common.compat.currentProcessName
 import com.tuxundl.android.common.log.Log
 import com.tuxundl.android.common.util.intent
 import com.tuxundl.android.core.Clash
+import com.tuxundl.android.core.model.ProxySort
 import com.tuxundl.android.design.store.UiStore
 import com.tuxundl.android.remote.StatusClient
 import com.tuxundl.android.service.RemoteService
@@ -26,7 +27,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
+import org.xmlpull.v1.XmlPullParser
 import java.io.File
+import java.io.FileInputStream
+import java.util.Calendar
 import kotlin.math.roundToLong
 
 /** One second of traffic: upload/download rates in bytes per second. */
@@ -292,12 +296,29 @@ object TrafficSampler {
                 service.unwrap(IRemoteService::class).clash()
             } catch (e: Exception) {
                 Log.w("TrafficSampler: unwrap remote failed: $e")
+                // Audit #182: a failed unwrap must not leave bound
+                // set with no manager — that wedged bind() forever
+                // and sampling silently stopped. Drop the binding
+                // so the next tick rebinds from scratch.
+                bound = false
+                runCatching { app.unbindServiceSilent(this) }
                 null
             }
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
             clashManager = null
+            // Audit #182: clear bound too, or every later bind()
+            // returns early and the sampler never rebinds after
+            // the remote service is recreated. The system keeps
+            // this connection registered and would redeliver
+            // onServiceConnected on its own, but unbinding and
+            // rebinding on the next tick reaches the same state
+            // through the one path step() already drives.
+            if (bound) {
+                bound = false
+                runCatching { app.unbindServiceSilent(this) }
+            }
         }
     }
 
@@ -331,6 +352,19 @@ object TrafficSampler {
      */
     private var delaySamples: List<DelaySample> = emptyList()
     private var probeTickCount = 0
+
+    /**
+     * Delay-probe generation (audit #180): bumped whenever the
+     * recorded delay history is cleared or the session resets. A
+     * probe captures the generation at launch; if it changed by
+     * the time the (seconds-long) health check returns, the sample
+     * is dropped instead of resurrecting the just-cleared history
+     * file. [delayLock] serialises append vs clear/reset so the
+     * read-append-write cannot interleave with a purge either.
+     */
+    @Volatile
+    private var delayGeneration = 0L
+    private val delayLock = Any()
 
     @Volatile
     private var probeRunning = false
@@ -435,11 +469,14 @@ object TrafficSampler {
 
     private fun clearRequestFile() = File(app.filesDir, CLEAR_REQUEST_FILE)
 
-    /** Delete the four recorded-history files (and stray tmp files). */
+    /**
+     * Delete the four recorded-history files with their .bak /
+     * .corrupt / stray tmp sidecars (audit #181: a surviving
+     * backup would resurrect cleared history on the next load).
+     */
     private fun deleteRecordedHistoryFiles() {
         for (name in RECORDED_HISTORY_FILES) {
-            File(app.filesDir, name).delete()
-            File(app.filesDir, "$name.tmp").delete()
+            TrafficFileIo.deleteWithSidecars(File(app.filesDir, name))
         }
     }
 
@@ -461,8 +498,7 @@ object TrafficSampler {
     fun clearTrafficHistory(context: Context) {
         val dir = context.filesDir
         for (name in RECORDED_HISTORY_FILES) {
-            File(dir, name).delete()
-            File(dir, "$name.tmp").delete()
+            TrafficFileIo.deleteWithSidecars(File(dir, name))
         }
         runCatching {
             File(dir, CLEAR_REQUEST_FILE)
@@ -495,7 +531,12 @@ object TrafficSampler {
      */
     private fun applyWriterClear() {
         history.clear()
-        delaySamples = emptyList()
+        // Audit #180: invalidate any probe still in flight, under
+        // the same lock appendDelaySample takes.
+        synchronized(delayLock) {
+            delayGeneration++
+            delaySamples = emptyList()
+        }
         stallTimes = emptyList()
         deleteRecordedHistoryFiles()
         synchronized(dailyStore) { runCatching { dailyStore.load() } }
@@ -589,7 +630,14 @@ object TrafficSampler {
         } catch (e: Exception) {
             // Core mid-restart: drop the manager; the state is
             // re-checked on the next tick before anything is recorded.
+            // Clear bound as well (audit #182): manager == null with
+            // bound still set made bind() a no-op and sampling
+            // never recovered.
             clashManager = null
+            if (bound) {
+                bound = false
+                app.unbindServiceSilent(connection)
+            }
             return
         }
         if (rawTotal.size < 2) return
@@ -602,9 +650,12 @@ object TrafficSampler {
         probeTickCount++
         if (probeTickCount % PROBE_EVERY_TICKS == 0 && !probeRunning) {
             probeRunning = true
+            // Audit #180: capture the generation now; a clear or
+            // reset during the probe invalidates its sample.
+            val generation = delayGeneration
             scope.launch {
                 try {
-                    runDelayProbe(manager)
+                    runDelayProbe(manager, generation)
                 } finally {
                     probeRunning = false
                 }
@@ -656,7 +707,12 @@ object TrafficSampler {
         history.clear()
         // Delay probes reset with the session, like the traffic
         // history above: a new connection starts with no probes.
-        delaySamples = emptyList()
+        // Audit #180: bump the generation so a probe from the old
+        // session cannot append into the new one.
+        synchronized(delayLock) {
+            delayGeneration++
+            delaySamples = emptyList()
+        }
         writeDelayFile()
     }
 
@@ -669,9 +725,20 @@ object TrafficSampler {
      * the activity being swiped away or reclaimed. The Binder is
      * the sampler's own, held for as long as the tunnel runs.
      */
-    private suspend fun runDelayProbe(manager: IClashManager) {
-        val (group, node) = runCatching { findMainGroupAndNode(manager) }
-            .getOrNull() ?: return
+    private suspend fun runDelayProbe(manager: IClashManager, generation: Long) {
+        // Audit #178: re-read the probe parameters from disk for
+        // every probe. UiStore is a MODE_PRIVATE file owned by the
+        // UI process; this process's SharedPreferences cache is
+        // from process start and never sees later UI edits, so
+        // uiStore.testSourceUrl / proxySort here could be hours
+        // stale. (The widget rates that used to be written back
+        // through that same stale cache moved to the
+        // multi-process ServiceStore in 1.7.31; the sampler now
+        // writes nothing to UiStore at all.)
+        val (testSourceUrl, proxySort) = freshProbeParams()
+        val (group, node) = runCatching {
+            findMainGroupAndNode(manager, proxySort)
+        }.getOrNull() ?: return
         if (node.isEmpty()) return
 
         var delay = -1
@@ -679,10 +746,10 @@ object TrafficSampler {
             try {
                 manager.healthCheckProxy(
                     node,
-                    TestSource.effectiveUrl(uiStore.testSourceUrl),
+                    TestSource.effectiveUrl(testSourceUrl),
                 )
                 delay = runCatching {
-                    val current = manager.queryProxyGroup(group, uiStore.proxySort)
+                    val current = manager.queryProxyGroup(group, proxySort)
                     current.proxies.firstOrNull { it.name == current.now }?.delay ?: -1
                 }.getOrDefault(-1)
             } catch (e: CancellationException) {
@@ -700,13 +767,65 @@ object TrafficSampler {
                 atMillis = System.currentTimeMillis(),
                 delayMs = if (delay in 1..65534) delay else -1,
             ),
+            generation,
         )
     }
 
+    /**
+     * Current delay-probe parameters (test-source URL, proxy sort)
+     * read fresh from the UI process's preferences file on disk
+     * (audit #178). Both keys are written with commit=true in
+     * UiStore, so the file is current; this process's
+     * SharedPreferences cache is not, and constructing a new
+     * UiStore would return the same cached instance. Reading the
+     * XML directly is read-only — the file stays single-writer.
+     * Any failure falls back to the cached UiStore values.
+     */
+    private fun freshProbeParams(): Pair<String, ProxySort> {
+        val fallback = uiStore.testSourceUrl to uiStore.proxySort
+        return try {
+            val prefsFile = File(
+                app.filesDir.parentFile,
+                "shared_prefs/ui.xml",
+            )
+            if (!prefsFile.exists()) return fallback
+            var url: String? = null
+            var sort: ProxySort? = null
+            FileInputStream(prefsFile).use { input ->
+                val parser = android.util.Xml.newPullParser()
+                parser.setInput(input, Charsets.UTF_8.name())
+                var event = parser.eventType
+                while (event != XmlPullParser.END_DOCUMENT &&
+                    (url == null || sort == null)
+                ) {
+                    if (event == XmlPullParser.START_TAG &&
+                        parser.name == "string"
+                    ) {
+                        when (parser.getAttributeValue(null, "name")) {
+                            "test_source_url" -> url = parser.nextText()
+                            "proxy_sort" -> sort = runCatching {
+                                ProxySort.valueOf(parser.nextText())
+                            }.getOrNull()
+                            else -> Unit
+                        }
+                    }
+                    event = parser.next()
+                }
+            }
+            (url ?: fallback.first) to (sort ?: fallback.second)
+        } catch (e: Exception) {
+            Log.w("TrafficSampler fresh probe params failed: $e")
+            fallback
+        }
+    }
+
     /** First Selector group + its current node, like MainActivity.fetchCurrentNode. */
-    private fun findMainGroupAndNode(manager: IClashManager): Pair<String, String>? {
+    private fun findMainGroupAndNode(
+        manager: IClashManager,
+        proxySort: ProxySort,
+    ): Pair<String, String>? {
         for (name in manager.queryProxyGroupNames(false)) {
-            val group = manager.queryProxyGroup(name, uiStore.proxySort)
+            val group = manager.queryProxyGroup(name, proxySort)
             if (group.type == "Selector") {
                 return name to group.now
             }
@@ -714,24 +833,38 @@ object TrafficSampler {
         return null
     }
 
-    private fun appendDelaySample(sample: DelaySample) {
+    private fun appendDelaySample(sample: DelaySample, generation: Long) {
         // No-history (1.7.24): the probe still runs (it refreshes
         // the node's live delay), but no probe is recorded.
         if (noHistoryNow) return
-        delaySamples = (delaySamples + sample).takeLast(MAX_DELAY_SAMPLES)
-        writeDelayFile()
+        synchronized(delayLock) {
+            // Audit #180: the history was cleared or the session
+            // reset while this probe was in flight — dropping the
+            // sample is the whole point of the clear.
+            if (generation != delayGeneration) return
+            if (noHistoryNow) return
+            delaySamples = (delaySamples + sample).takeLast(MAX_DELAY_SAMPLES)
+            writeDelayFileLocked()
+        }
     }
 
     private fun bind() {
         if (bound) return
         try {
-            app.bindService(
+            // Audit #182: only mark bound when the system accepted
+            // the binding. bindService returning false (service
+            // not found / not allowed) used to set bound anyway,
+            // and no tick ever retried.
+            bound = app.bindService(
                 RemoteService::class.intent,
                 connection,
                 Context.BIND_AUTO_CREATE,
             )
-            bound = true
+            if (!bound) {
+                Log.w("TrafficSampler bindService returned false; retry next tick")
+            }
         } catch (e: Exception) {
+            bound = false
             Log.w("TrafficSampler bind failed: $e", e)
         }
     }
@@ -889,41 +1022,100 @@ object TrafficSampler {
         prevDown = down
         prevAt = now
 
-        onDeltas(deltaUp, deltaDown, elapsedMs, upRate, downRate)
+        onDeltas(deltaUp, deltaDown, elapsedMs, wallNow, upRate, downRate)
     }
 
-    /** Bookkeeping shared by normal and spread ticks. */
+    /** Next epoch-hour boundary strictly after [millis]. */
+    private fun nextHourBoundary(millis: Long): Long =
+        (millis / 3_600_000L + 1L) * 3_600_000L
+
+    /** Next local midnight strictly after [millis]. */
+    private fun nextMidnight(millis: Long): Long {
+        val cal = Calendar.getInstance()
+        cal.timeInMillis = millis
+        cal.set(Calendar.HOUR_OF_DAY, 0)
+        cal.set(Calendar.MINUTE, 0)
+        cal.set(Calendar.SECOND, 0)
+        cal.set(Calendar.MILLISECOND, 0)
+        cal.add(Calendar.DAY_OF_YEAR, 1)
+        return cal.timeInMillis
+    }
+
+    /**
+     * Bookkeeping shared by normal and spread ticks.
+     *
+     * Audit #177: the span [wallEndMillis - elapsedMs, wallEndMillis]
+     * is split at every hour / local-midnight boundary (a month
+     * boundary is a midnight) and each segment's proportional share
+     * is booked to that segment's own day / month / hour bucket —
+     * the same even-spread assumption the chart fill-in already
+     * makes. Before, a tick that woke after Doze across midnight
+     * booked the whole night to the new day (and, at month end,
+     * to the new month). Connected time splits the same way.
+     * Cumulative rounding keeps the segment shares summing exactly
+     * to the tick totals.
+     */
     private fun onDeltas(
         deltaUp: Long,
         deltaDown: Long,
         elapsedMs: Long,
+        wallEndMillis: Long,
         upRate: Long,
         downRate: Long,
     ) {
-        // Daily totals: accumulate the raw byte deltas for today,
-        // plus the real connected time (a frozen span still counts —
-        // the tunnel was up throughout it).
         if (!noHistoryNow) {
-            val todayKey = dailyStore.todayKey()
-            synchronized(dailyStore) {
-                dailyStore.add(todayKey, deltaUp, deltaDown)
-                dailyStore.addHourly(
-                    System.currentTimeMillis() / 3_600_000L,
-                    deltaUp,
-                    deltaDown,
-                )
-                dailyStore.addConnected(
-                    todayKey,
-                    (elapsedMs / 1000L).coerceAtLeast(1L),
-                )
-            }
+            val spanMs = elapsedMs.coerceAtLeast(1L)
+            val spanStart = wallEndMillis - spanMs
+            val connectedSeconds = (elapsedMs / 1000L).coerceAtLeast(1L)
+            var cursor = spanStart
+            var bookedUp = 0L
+            var bookedDown = 0L
+            var bookedSeconds = 0L
+            while (cursor < wallEndMillis) {
+                // Boundaries at/before the cursor (a skipped local
+                // midnight on a DST jump) are ignored rather than
+                // stepping 1 ms at a time.
+                val segmentEnd = listOf(
+                    wallEndMillis,
+                    nextHourBoundary(cursor),
+                    nextMidnight(cursor),
+                ).filter { it > cursor }.min()
+                val doneMs = segmentEnd - spanStart
+                val upShare =
+                    (deltaUp.toDouble() * doneMs / spanMs).roundToLong() -
+                        bookedUp
+                val downShare =
+                    (deltaDown.toDouble() * doneMs / spanMs).roundToLong() -
+                        bookedDown
+                val secondsShare =
+                    (connectedSeconds.toDouble() * doneMs / spanMs)
+                        .roundToLong() - bookedSeconds
+                bookedUp += upShare
+                bookedDown += downShare
+                bookedSeconds += secondsShare
 
-            // Monthly totals (1.7.6): the same deltas, the same
-            // measure — forwarded through the mihomo core, up+down —
-            // fed next to the daily add, under the monthly store's own
-            // lock.
-            synchronized(monthlyStore) {
-                monthlyStore.add(deltaUp, deltaDown)
+                val dateKey = dailyStore.dateKeyAt(cursor)
+                synchronized(dailyStore) {
+                    dailyStore.add(dateKey, upShare, downShare)
+                    dailyStore.addHourly(
+                        cursor / 3_600_000L,
+                        upShare,
+                        downShare,
+                    )
+                    if (secondsShare != 0L) {
+                        dailyStore.addConnected(dateKey, secondsShare)
+                    }
+                }
+                // Monthly totals (1.7.6): the same segment share,
+                // booked to the segment's own month.
+                synchronized(monthlyStore) {
+                    monthlyStore.addAt(
+                        monthlyStore.monthKeyAt(cursor),
+                        upShare,
+                        downShare,
+                    )
+                }
+                cursor = segmentEnd
             }
         }
 
@@ -948,9 +1140,17 @@ object TrafficSampler {
             zeroStreak = 0
         }
 
-        // Persist the daily totals once a minute.
+        // Persist the daily/monthly totals every 10 seconds
+        // (audit #179; was 60). The stores are a few KB and the
+        // history file already writes on this cadence, so the
+        // extra writes are negligible — and a :background kill
+        // now loses at most ~10 s of day/month totals instead of
+        // ~60 s that nothing ever re-booked. (The alternative,
+        // carrying unflushed deltas in the live file and merging
+        // them on restart, risks double-booking against the
+        // restored counter baseline for the same saving.)
         saveTickCount++
-        if (saveTickCount % 60 == 0) {
+        if (saveTickCount % 10 == 0) {
             flush()
         }
 
@@ -1014,27 +1214,22 @@ object TrafficSampler {
 
     private fun monthlyFile() = File(app.filesDir, MONTHLY_FILE)
 
+    /**
+     * Durable atomic write (audit #180/#181): unique tmp name,
+     * fd.sync() before rename, directory sync after, .bak of the
+     * previous good file for everything except the per-tick live
+     * file, and no in-place truncating fallback on rename failure.
+     */
     private fun writeAtomic(file: File, text: String) {
-        try {
-            val tmp = File(file.parentFile, file.name + ".tmp")
-            tmp.writeText(text)
-            if (!tmp.renameTo(file)) {
-                file.writeText(text)
-                tmp.delete()
-            }
-        } catch (e: Exception) {
-            Log.w("TrafficSampler write ${file.name} failed: $e")
-        }
+        TrafficFileIo.writeAtomic(
+            file,
+            text,
+            keepBackup = file.name != LIVE_FILE,
+        )
     }
 
-    private fun readJson(file: File): JSONObject? {
-        return try {
-            if (!file.exists()) return null
-            JSONObject(file.readText())
-        } catch (e: Exception) {
-            null
-        }
-    }
+    private fun readJson(file: File): JSONObject? =
+        TrafficFileIo.readJsonOrBackup(file)
 
     /** The light live-state file: everything the home screen needs. */
     private fun writeLiveFile() {
@@ -1078,6 +1273,11 @@ object TrafficSampler {
 
     /** The persisted delay probes (1.7.8, item 1): last 480 = 2 hours. */
     private fun writeDelayFile() {
+        synchronized(delayLock) { writeDelayFileLocked() }
+    }
+
+    /** [writeDelayFile] with [delayLock] already held (audit #180). */
+    private fun writeDelayFileLocked() {
         if (noHistoryNow) return
         val samplesJson = JSONArray()
         for (sample in delaySamples) {

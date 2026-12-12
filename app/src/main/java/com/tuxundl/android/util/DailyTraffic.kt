@@ -1,11 +1,16 @@
 package com.tuxundl.android.util
 
+import android.system.Os
+import android.system.OsConstants
 import com.tuxundl.android.common.log.Log
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
 import java.util.Locale
+import java.util.UUID
 
 /** One day of forwarded traffic, in raw bytes. */
 data class DailyTrafficDay(
@@ -25,6 +30,162 @@ data class HourTrafficBucket(
 )
 
 /**
+ * Durable atomic JSON file writes shared by the traffic stores and
+ * the sampler (audit #180/#181).
+ *
+ * Write path: unique tmp name (concurrent writers can no longer
+ * truncate each other's tmp), write + fd.sync(), optional .bak copy
+ * of the previous good file, rename over the target, then fsync the
+ * directory so the rename itself survives power loss. A failed
+ * rename deletes the tmp and keeps the old file — there is no
+ * in-place truncating fallback, which used to be able to leave a
+ * zero-length file if the process died mid-write.
+ *
+ * Read path for the daily/monthly stores: a file that does not
+ * parse (or lacks every expected key) is quarantined to
+ * `<name>.corrupt-<millis>` instead of being silently zeroed and
+ * then overwritten by the next save, and the .bak copy is tried
+ * before giving up. Only when neither copy parses does the store
+ * start from zero — with the corrupt bytes preserved aside.
+ */
+internal object TrafficFileIo {
+    fun backupFile(file: File): File =
+        File(file.parentFile, file.name + ".bak")
+
+    /** True when [file] exists and parses as a JSON object [accept] likes. */
+    private fun parses(file: File, accept: (JSONObject) -> Boolean): JSONObject? =
+        try {
+            if (!file.exists()) {
+                null
+            } else {
+                JSONObject(file.readText()).takeIf(accept)
+            }
+        } catch (e: Exception) {
+            null
+        }
+
+    /**
+     * Load [file], quarantining a corrupt main file and falling
+     * back to its .bak. Returns null only when no usable copy
+     * exists (fresh install, or both copies corrupt — the corrupt
+     * main file is still preserved under its .corrupt name).
+     */
+    fun readWithRecovery(
+        file: File,
+        accept: (JSONObject) -> Boolean,
+    ): JSONObject? {
+        parses(file, accept)?.let { return it }
+        if (file.exists()) {
+            // Present but unusable: isolate it before any save can
+            // overwrite it with zeroes.
+            val quarantine = File(
+                file.parentFile,
+                file.name + ".corrupt-" + System.currentTimeMillis() +
+                    "-" + UUID.randomUUID().toString().take(8),
+            )
+            if (file.renameTo(quarantine)) {
+                Log.w("Quarantined corrupt ${file.name} as ${quarantine.name}")
+            } else {
+                Log.w("Could not quarantine corrupt ${file.name}")
+            }
+        }
+        val backup = backupFile(file)
+        parses(backup, accept)?.let {
+            Log.w("Recovered ${file.name} from backup")
+            return it
+        }
+        return null
+    }
+
+    /** Parse [file] or, failing that, its .bak; never mutates disk. */
+    fun readJsonOrBackup(file: File): JSONObject? =
+        parses(file) { true } ?: parses(backupFile(file)) { true }
+
+    /**
+     * Atomically replace [file] with [text]. When [keepBackup] and
+     * the current file is valid JSON, it is first copied to .bak
+     * (a corrupt current file never overwrites a good backup).
+     * Returns false — leaving the old file untouched — on failure.
+     */
+    fun writeAtomic(file: File, text: String, keepBackup: Boolean): Boolean {
+        val dir = file.parentFile ?: return false
+        dir.mkdirs()
+        val tmp = File(
+            dir,
+            file.name + "." + UUID.randomUUID().toString() + ".tmp",
+        )
+        try {
+            FileOutputStream(tmp).use { out ->
+                out.write(text.toByteArray(Charsets.UTF_8))
+                out.flush()
+                out.fd.sync()
+            }
+            if (keepBackup && parses(file) { true } != null) {
+                val backupTmp = File(
+                    dir,
+                    file.name + ".bak." + UUID.randomUUID().toString() + ".tmp",
+                )
+                try {
+                    FileOutputStream(backupTmp).use { out ->
+                        out.write(file.readBytes())
+                        out.flush()
+                        out.fd.sync()
+                    }
+                    if (!backupTmp.renameTo(backupFile(file))) {
+                        backupTmp.delete()
+                    }
+                } catch (e: Exception) {
+                    backupTmp.delete()
+                    Log.w("Backup of ${file.name} failed: $e")
+                }
+            }
+            if (!tmp.renameTo(file)) {
+                Log.w("Rename over ${file.name} failed; keeping old file")
+                tmp.delete()
+                return false
+            }
+            syncDirectory(dir)
+            return true
+        } catch (e: Exception) {
+            Log.w("Write ${file.name} failed: $e")
+            tmp.delete()
+            return false
+        }
+    }
+
+    /** fsync a directory so a rename inside it survives power loss. */
+    private fun syncDirectory(dir: File) {
+        try {
+            val fd = Os.open(dir.absolutePath, OsConstants.O_RDONLY, 0)
+            try {
+                Os.fsync(fd)
+            } finally {
+                Os.close(fd)
+            }
+        } catch (e: Exception) {
+            // Best effort: some filesystems refuse directory fsync.
+            Log.w("Directory sync for ${dir.name} failed: $e")
+        }
+    }
+
+    /** Delete [file] plus its backup, quarantines and stray tmps. */
+    fun deleteWithSidecars(file: File) {
+        file.delete()
+        backupFile(file).delete()
+        val dir = file.parentFile ?: return
+        val prefix = file.name + "."
+        dir.listFiles()?.forEach { candidate ->
+            if (candidate.name.startsWith(prefix) &&
+                (candidate.name.endsWith(".tmp") ||
+                    candidate.name.contains(".corrupt-"))
+            ) {
+                candidate.delete()
+            }
+        }
+    }
+}
+
+/**
  * Per-day forwarded traffic, kept in one small JSON file
  * (`filesDir/traffic-daily.json`):
  * `{"days": {"2026-11-17": {"up": 123, "down": 456, "conn": 60}},
@@ -37,8 +198,8 @@ data class HourTrafficBucket(
  * in the tunnel's own (:background) process, so traffic forwarded
  * while the UI process is dead reaches this file too; the UI
  * process only reads it. Writes are throttled by the sampler
- * (every 60 seconds and once when the tunnel stops); only the
- * last 14 days and the last 48 hourly buckets are kept.
+ * (every 10 seconds and once when the tunnel stops, audit #179);
+ * only the last 14 days and the last 48 hourly buckets are kept.
  * Lifetime totals never reset. Files written by older versions
  * (days only, no "conn"/"lifetime"/"hourly") load unchanged.
  */
@@ -57,14 +218,21 @@ class DailyTrafficStore(private val file: File) {
     /** Key for "today" in the device's local timezone. */
     fun todayKey(): String = dateFormat.format(Calendar.getInstance().time)
 
+    /** Key for the local day containing [millis] (audit #177 splits). */
+    fun dateKeyAt(millis: Long): String = dateFormat.format(Date(millis))
+
     fun load() {
         days.clear()
         hourly.clear()
         lifetime.fill(0L)
-        if (!file.exists()) return
 
         try {
-            val root = JSONObject(file.readText())
+            // Audit #181: a corrupt file is quarantined and the
+            // .bak tried, never zeroed-then-overwritten.
+            val root = TrafficFileIo.readWithRecovery(file) { candidate ->
+                candidate.has("days") || candidate.has("lifetime") ||
+                    candidate.has("hourly")
+            } ?: return
 
             val stored = root.optJSONObject("days")
             if (stored != null) {
@@ -265,12 +433,11 @@ class DailyTrafficStore(private val file: File) {
                 )
             }
 
-            file.parentFile?.mkdirs()
-            // Atomic replace (1.6.1): the UI process reads this file
-            // while the sampler's process writes it — a tmp file +
-            // rename means a reader never sees a half-written page.
-            val tmp = File(file.parentFile, file.name + ".tmp")
-            tmp.writeText(
+            // Durable atomic replace (1.6.1; audit #181): unique
+            // tmp + fd.sync() + .bak of the previous good file +
+            // rename + directory sync, no truncating fallback.
+            TrafficFileIo.writeAtomic(
+                file,
                 JSONObject()
                     .put("days", stored)
                     .put(
@@ -282,11 +449,8 @@ class DailyTrafficStore(private val file: File) {
                     )
                     .put("hourly", storedHours)
                     .toString(),
+                keepBackup = true,
             )
-            if (!tmp.renameTo(file)) {
-                file.writeText(tmp.readText())
-                tmp.delete()
-            }
         } catch (e: Exception) {
             Log.w("Write daily traffic failed: $e", e)
         }
