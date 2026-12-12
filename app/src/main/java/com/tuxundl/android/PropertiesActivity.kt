@@ -18,6 +18,8 @@ import com.tuxundl.android.ui.PropertiesScreen
 import com.tuxundl.android.ui.PropertiesUiState
 import com.tuxundl.android.ui.theme.TuxunDLTheme
 import com.tuxundl.android.ui.theme.customSeedColor
+import com.tuxundl.android.util.fetchNeedsOfflineDialog
+import com.tuxundl.android.util.grantFetchDirectOnce
 import com.tuxundl.android.util.withProfile
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
@@ -92,7 +94,7 @@ class PropertiesActivity : BaseActivity<PropertiesDesign>() {
         }
     }
 
-    private suspend fun verifyAndCommit() {
+    private suspend fun verifyAndCommit(directOnce: Boolean = false) {
         val profile = current
 
         when {
@@ -109,6 +111,17 @@ class PropertiesActivity : BaseActivity<PropertiesDesign>() {
                 )
             }
             else -> {
+                // 1.7.22: first add / edit-save fetches the
+                // subscription. Fetch-via-proxy on + offline asks
+                // first; the dialog callbacks re-enter here with a
+                // one-shot grant or cancel the save.
+                if (!directOnce && profile.type != Profile.Type.File &&
+                    fetchNeedsOfflineDialog(profile.source, clashRunning)
+                ) {
+                    uiState.showFetchOfflineDialog = true
+                    return
+                }
+
                 try {
                     uiState.progressing = true
                     uiState.progressText = getString(R.string.initializing)
@@ -147,10 +160,34 @@ class PropertiesActivity : BaseActivity<PropertiesDesign>() {
         }
     }
 
+    private fun onFetchConnectFirst() {
+        uiState.showFetchOfflineDialog = false
+
+        // Home is where connecting happens; this save is cancelled
+        // (the pending profile stays, so saving again after
+        // connecting still works).
+        startActivity(MainActivity::class.intent)
+    }
+
+    private fun onFetchDirectOnce() {
+        uiState.showFetchOfflineDialog = false
+        grantFetchDirectOnce(listOf(current.uuid))
+
+        launch { verifyAndCommit(directOnce = true) }
+    }
+
     private fun applyStatus(status: FetchStatus) {
         when (status.action) {
             FetchStatus.Action.FetchConfiguration -> {
-                uiState.progressText = getString(R.string.format_fetching_configuration, status.args[0])
+                // 1.7.22: private-IP hosts fetch direct on purpose;
+                // the core flags it in the status args.
+                val note = if (status.args.contains("private-direct")) {
+                    "（局域网地址，已直连）"
+                } else {
+                    ""
+                }
+                uiState.progressText =
+                    getString(R.string.format_fetching_configuration, status.args[0]) + note
                 uiState.progressIndeterminate = true
             }
             FetchStatus.Action.FetchProviders -> {
@@ -191,6 +228,11 @@ class PropertiesActivity : BaseActivity<PropertiesDesign>() {
                         onRequest = { request -> uiRequests.trySend(request) },
                         onBack = { onBackPressed() },
                         onExitConfirmed = { finish() },
+                        onFetchConnectFirst = { onFetchConnectFirst() },
+                        onFetchDirectOnce = { onFetchDirectOnce() },
+                        onFetchOfflineDismiss = {
+                            uiState.showFetchOfflineDialog = false
+                        },
                     )
                 }
             }

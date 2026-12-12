@@ -24,18 +24,18 @@ type ageKeyPair struct {
 }
 
 //export fetchAndValid
-func fetchAndValid(callback unsafe.Pointer, path, url C.c_string, force C.int) {
-	go func(path, url string, callback unsafe.Pointer) {
+func fetchAndValid(callback unsafe.Pointer, path, url C.c_string, force C.int, proxyPort C.int, proxyAuth C.c_string) {
+	go func(path, url, proxyAuth string, callback unsafe.Pointer) {
 		cb := &remoteValidCallback{callback: callback}
 
-		err := config.FetchAndValid(path, url, force != 0, cb.reportStatus)
+		err := config.FetchAndValid(path, url, force != 0, int(proxyPort), proxyAuth, cb.reportStatus)
 
 		C.fetch_complete(callback, marshalString(err))
 
 		C.release_object(callback)
 
 		runtime.GC()
-	}(C.GoString(path), C.GoString(url), callback)
+	}(C.GoString(path), C.GoString(url), C.GoString(proxyAuth), callback)
 }
 
 //export load

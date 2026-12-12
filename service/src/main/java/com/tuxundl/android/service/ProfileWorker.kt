@@ -1,21 +1,30 @@
 package com.tuxundl.android.service
 
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.os.Binder
 import android.os.IBinder
 import androidx.core.app.NotificationChannelCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.tuxundl.android.common.compat.getColorCompat
+import com.tuxundl.android.common.compat.registerReceiverCompat
 import com.tuxundl.android.common.compat.pendingIntentFlags
 import com.tuxundl.android.common.compat.startForegroundCompat
+import com.tuxundl.android.common.compat.startForegroundServiceCompat
 import com.tuxundl.android.common.constants.Components
 import com.tuxundl.android.common.constants.Intents
+import com.tuxundl.android.common.constants.Permissions
 import com.tuxundl.android.common.id.UndefinedIds
+import com.tuxundl.android.common.log.Log
+import com.tuxundl.android.common.util.componentName
 import com.tuxundl.android.common.util.setUUID
 import com.tuxundl.android.common.util.uuid
 import com.tuxundl.android.service.data.ImportedDao
+import com.tuxundl.android.service.store.ServiceStore
 import com.tuxundl.android.service.util.scrubUrl
 import com.tuxundl.android.service.util.sendProfileUpdateCompleted
 import com.tuxundl.android.service.util.sendProfileUpdateFailed
@@ -91,12 +100,32 @@ class ProfileWorker : BaseService() {
     private suspend fun run(uuid: UUID, scheduled: Boolean, retryAttempt: Int) {
         val imported = ImportedDao().queryByUUID(uuid) ?: return
 
+        // 1.7.22: a scheduled update while fetch-via-proxy is on
+        // and the proxy is offline is deferred, never direct and
+        // never an error notification. Mark it waiting (the
+        // profiles page shows it), arm the connect listener for
+        // an immediate catch-up, and re-check in 5 minutes via
+        // the retry alarm in case this process dies first. The
+        // next regular round is re-armed by the catch-up run.
+        if (scheduled && shouldDeferForProxy(imported.source)) {
+            val store = ServiceStore(this)
+            store.privacyFetchWaitingUuids =
+                store.privacyFetchWaitingUuids + imported.uuid.toString()
+
+            ensureConnectListener(applicationContext)
+            ProfileReceiver.scheduleRetry(this, imported, 1)
+
+            Log.i("Profile update deferred until proxy connects: ${imported.name}")
+            return
+        }
+
         try {
+            var privateDirect = false
             processing(imported.name) {
-                ProfileProcessor.update(this, imported.uuid, null)
+                privateDirect = ProfileProcessor.update(this, imported.uuid, null)
             }
 
-            completed(imported.uuid, imported.name)
+            completed(imported.uuid, imported.name, privateDirect)
 
             ProfileReceiver.scheduleNext(this, imported)
         } catch (e: Exception) {
@@ -204,12 +233,18 @@ class ProfileWorker : BaseService() {
             .setGroup(RESULT_CHANNEL)
     }
 
-    private fun completed(uuid: UUID, name: String) {
+    private fun completed(uuid: UUID, name: String, privateDirect: Boolean = false) {
         val id = UndefinedIds.next()
+
+        // 1.7.22: a private-IP subscription fetched direct on
+        // purpose; say so in the result instead of implying it
+        // went through the proxy.
+        val text = getString(R.string.format_update_complete, name) +
+            if (privateDirect) "（局域网地址，已直连）" else ""
 
         val notification = resultBuilder(id, uuid)
             .setContentTitle(getString(R.string.update_successfully))
-            .setContentText(getString(R.string.format_update_complete, name))
+            .setContentText(text)
             .build()
 
         NotificationManagerCompat.from(this)
@@ -280,10 +315,84 @@ class ProfileWorker : BaseService() {
         return SimpleDateFormat(pattern, Locale.getDefault()).format(Date(millis))
     }
 
+    /**
+     * Scheduled fetch must wait for the proxy (1.7.22): switch on,
+     * HTTP source, not a private-IP host, and the core is not up
+     * (serviceRunning flips before the first config load, so also
+     * require a loaded profile before calling it connected).
+     */
+    private fun shouldDeferForProxy(source: String): Boolean {
+        if (!ServiceStore(this).privacyFetchViaProxy) return false
+        if (!ProfileProcessor.isHttpSource(source)) return false
+        if (ProfileProcessor.isPrivateIpHost(source)) return false
+
+        return !(StatusProvider.serviceRunning && StatusProvider.currentProfile != null)
+    }
+
     companion object {
         private const val SERVICE_CHANNEL = "profile_service_channel"
         private const val STATUS_CHANNEL = "profile_status_channel"
         private const val RESULT_CHANNEL = "profile_result_channel"
+
+        @Volatile
+        private var connectListenerRegistered = false
+
+        /**
+         * Catch up deferred updates the moment the proxy connects
+         * (1.7.22). Registered once per background process on the
+         * application context; if the process dies first, the
+         * 5-minute retry alarm armed at defer time still lands
+         * the update. Starting the worker from here can be
+         * refused by foreground-service rules when the app is
+         * fully backgrounded — that failure is logged and the
+         * retry alarm remains the fallback, never a direct fetch.
+         */
+        fun ensureConnectListener(context: Context) {
+            if (connectListenerRegistered) return
+
+            synchronized(this) {
+                if (connectListenerRegistered) return
+
+                val receiver = object : BroadcastReceiver() {
+                    override fun onReceive(context: Context?, intent: Intent?) {
+                        if (context == null ||
+                            intent?.action != Intents.ACTION_CLASH_STARTED
+                        ) {
+                            return
+                        }
+
+                        val waiting = ServiceStore(context).privacyFetchWaitingUuids
+                        for (value in waiting) {
+                            val uuid = runCatching { UUID.fromString(value) }
+                                .getOrNull() ?: continue
+
+                            val update = Intent(Intents.ACTION_PROFILE_REQUEST_UPDATE)
+                                .setComponent(ProfileWorker::class.componentName)
+                                .setUUID(uuid)
+                                .putExtra(ProfileReceiver.EXTRA_SCHEDULED, true)
+
+                            runCatching {
+                                context.startForegroundServiceCompat(update)
+                            }.onFailure {
+                                Log.w("Deferred profile update start refused: $it")
+                            }
+                        }
+                    }
+                }
+
+                runCatching {
+                    context.registerReceiverCompat(
+                        receiver,
+                        IntentFilter(Intents.ACTION_CLASH_STARTED),
+                        Permissions.RECEIVE_SELF_BROADCASTS,
+                        null
+                    )
+                    connectListenerRegistered = true
+                }.onFailure {
+                    Log.w("Register deferred-update listener failed: $it")
+                }
+            }
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder {

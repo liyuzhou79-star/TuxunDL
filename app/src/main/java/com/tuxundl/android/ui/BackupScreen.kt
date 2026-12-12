@@ -56,6 +56,9 @@ class BackupUiState {
     /** Lines shown in the result dialog after a restore (or export). */
     var resultLines by mutableStateOf<List<String>?>(null)
 
+    /** Offline fetch-via-proxy dialog is showing (1.7.22). */
+    var showFetchOfflineDialog by mutableStateOf(false)
+
     val snackbarHostState = SnackbarHostState()
 }
 
@@ -69,6 +72,9 @@ fun BackupScreen(
     onExportAutoBackup: (AutoBackupFile) -> Unit,
     onDeleteAutoBackup: (AutoBackupFile) -> Unit,
     onBack: () -> Unit,
+    onFetchConnectFirst: () -> Unit = {},
+    onFetchDirectOnce: () -> Unit = {},
+    onFetchOfflineDismiss: () -> Unit = {},
 ) {
     // Delete needs two taps within 3 seconds; the arming auto-expires.
     var deleteArmedName by remember { mutableStateOf<String?>(null) }
@@ -275,6 +281,14 @@ fun BackupScreen(
                 }
             }
         }
+    }
+
+    if (state.showFetchOfflineDialog) {
+        FetchOfflineDialog(
+            onConnectFirst = onFetchConnectFirst,
+            onDirectOnce = onFetchDirectOnce,
+            onDismiss = onFetchOfflineDismiss,
+        )
     }
 
     val lines = state.resultLines

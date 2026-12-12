@@ -53,6 +53,9 @@ class PropertiesUiState {
     /** Set by the activity when a back press needs the exit-without-saving dialog. */
     var showExitConfirm by mutableStateOf(false)
 
+    /** Offline fetch-via-proxy dialog is showing (1.7.22). */
+    var showFetchOfflineDialog by mutableStateOf(false)
+
     /** Field editor currently open, if any. */
     var editField by mutableStateOf<Field?>(null)
 
@@ -71,6 +74,9 @@ fun PropertiesScreen(
     onRequest: (PropertiesDesign.Request) -> Unit,
     onBack: () -> Unit,
     onExitConfirmed: () -> Unit,
+    onFetchConnectFirst: () -> Unit = {},
+    onFetchDirectOnce: () -> Unit = {},
+    onFetchOfflineDismiss: () -> Unit = {},
 ) {
     val profile = state.profile
 
@@ -260,6 +266,14 @@ fun PropertiesScreen(
                 }
             },
             confirmButton = {},
+        )
+    }
+
+    if (state.showFetchOfflineDialog) {
+        FetchOfflineDialog(
+            onConnectFirst = onFetchConnectFirst,
+            onDirectOnce = onFetchDirectOnce,
+            onDismiss = onFetchOfflineDismiss,
         )
     }
 

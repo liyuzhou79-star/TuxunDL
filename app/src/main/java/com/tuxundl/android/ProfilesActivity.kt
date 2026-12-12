@@ -18,6 +18,9 @@ import com.tuxundl.android.ui.ProfilesUiState
 import com.tuxundl.android.ui.theme.TuxunDLTheme
 import com.tuxundl.android.ui.theme.customSeedColor
 import com.tuxundl.android.util.UpdateAllTracker
+import com.tuxundl.android.util.fetchNeedsOfflineDialog
+import com.tuxundl.android.util.fetchWaitingUuids
+import com.tuxundl.android.util.grantFetchDirectOnce
 import com.tuxundl.android.util.withProfile
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.isActive
@@ -57,6 +60,14 @@ class ProfilesActivity : BaseActivity<ProfilesDesign>() {
         }
     }
 
+    /**
+     * Fetch held back by the offline fetch-via-proxy dialog
+     * (1.7.22): the uuids a direct-once grant would cover, and
+     * the update to run if the user picks it.
+     */
+    private var pendingFetchUuids: List<UUID> = emptyList()
+    private var pendingFetchAction: (suspend () -> Unit)? = null
+
     override suspend fun main() {
         val ticker = ticker(TimeUnit.MINUTES.toMillis(1))
 
@@ -66,7 +77,8 @@ class ProfilesActivity : BaseActivity<ProfilesDesign>() {
             select<Unit> {
                 events.onReceive {
                     when (it) {
-                        Event.ActivityStart, Event.ProfileChanged -> {
+                        Event.ActivityStart, Event.ProfileChanged,
+                        Event.ClashStart -> {
                             fetch()
                         }
                         else -> Unit
@@ -77,36 +89,9 @@ class ProfilesActivity : BaseActivity<ProfilesDesign>() {
                         ProfilesDesign.Request.Create ->
                             startActivity(NewProfileActivity::class.intent)
                         ProfilesDesign.Request.UpdateAll ->
-                            withProfile {
-                                var targets = emptyList<Profile>()
-                                try {
-                                    targets = queryAll().filter { p ->
-                                        p.imported && p.type != Profile.Type.File
-                                    }
-                                    uiState.updatingUuids =
-                                        uiState.updatingUuids + targets.map { it.uuid }
-                                    updateAllTracker.begin(targets.map { it.uuid })
-                                    targets.forEach { p -> update(p.uuid) }
-                                } catch (e: Exception) {
-                                    // Firing the updates failed midway:
-                                    // abandon the batch so no summary is
-                                    // ever shown for it.
-                                    updateAllTracker.abandon()
-                                    throw e
-                                }
-                                finally {
-                                    uiState.allUpdating = false
-                                    // Safety net: per-profile callbacks
-                                    // normally clear these one by one.
-                                    uiState.updatingUuids =
-                                        uiState.updatingUuids - targets.map { it.uuid }.toSet()
-                                }
-                            }
-                        is ProfilesDesign.Request.Update -> {
-                            uiState.updatingUuids =
-                                uiState.updatingUuids + it.profile.uuid
-                            withProfile { update(it.profile.uuid) }
-                        }
+                            handleUpdateAll()
+                        is ProfilesDesign.Request.Update ->
+                            handleUpdate(it.profile)
                         is ProfilesDesign.Request.Delete ->
                             withProfile { delete(it.profile.uuid) }
                         is ProfilesDesign.Request.Edit ->
@@ -143,6 +128,95 @@ class ProfilesActivity : BaseActivity<ProfilesDesign>() {
             uiState.updatable = profiles.any { it.imported && it.type != Profile.Type.File }
             uiState.pinnedUuids = uiStore.pinnedProfiles
         }
+        uiState.waitingUuids = fetchWaitingUuids()
+    }
+
+    /**
+     * Manual update entry points (1.7.22): with fetch-via-proxy
+     * on and the proxy offline, the dialog decides first —
+     * connect (update cancelled) or direct exactly once. One
+     * dialog covers a whole update-all batch.
+     */
+    private suspend fun handleUpdate(profile: Profile) {
+        if (fetchNeedsOfflineDialog(profile.source, clashRunning)) {
+            pendingFetchUuids = listOf(profile.uuid)
+            pendingFetchAction = { executeUpdate(profile) }
+            uiState.showFetchOfflineDialog = true
+        } else {
+            executeUpdate(profile)
+        }
+    }
+
+    private suspend fun executeUpdate(profile: Profile) {
+        uiState.updatingUuids = uiState.updatingUuids + profile.uuid
+        withProfile { update(profile.uuid) }
+    }
+
+    private suspend fun handleUpdateAll() {
+        val targets = withProfile {
+            queryAll().filter { p -> p.imported && p.type != Profile.Type.File }
+        }
+
+        if (targets.any { fetchNeedsOfflineDialog(it.source, clashRunning) }) {
+            pendingFetchUuids = targets.map { it.uuid }
+            pendingFetchAction = { executeUpdateAll(targets) }
+            uiState.showFetchOfflineDialog = true
+        } else {
+            executeUpdateAll(targets)
+        }
+    }
+
+    private suspend fun executeUpdateAll(targets: List<Profile>) {
+        try {
+            uiState.updatingUuids =
+                uiState.updatingUuids + targets.map { it.uuid }
+            updateAllTracker.begin(targets.map { it.uuid })
+            withProfile {
+                targets.forEach { p -> update(p.uuid) }
+            }
+        } catch (e: Exception) {
+            // Firing the updates failed midway: abandon the batch
+            // so no summary is ever shown for it.
+            updateAllTracker.abandon()
+            throw e
+        } finally {
+            uiState.allUpdating = false
+            // Safety net: per-profile callbacks normally clear
+            // these one by one.
+            uiState.updatingUuids =
+                uiState.updatingUuids - targets.map { it.uuid }.toSet()
+        }
+    }
+
+    private fun onFetchConnectFirst() {
+        pendingFetchUuids = emptyList()
+        pendingFetchAction = null
+        uiState.showFetchOfflineDialog = false
+        uiState.allUpdating = false
+
+        // Home is where connecting happens; the update is cancelled.
+        startActivity(MainActivity::class.intent)
+    }
+
+    private fun onFetchDirectOnce() {
+        val action = pendingFetchAction
+        grantFetchDirectOnce(pendingFetchUuids)
+        pendingFetchUuids = emptyList()
+        pendingFetchAction = null
+        uiState.showFetchOfflineDialog = false
+
+        if (action != null) {
+            launch { action() }
+        } else {
+            uiState.allUpdating = false
+        }
+    }
+
+    private fun onFetchOfflineDismiss() {
+        pendingFetchUuids = emptyList()
+        pendingFetchAction = null
+        uiState.showFetchOfflineDialog = false
+        uiState.allUpdating = false
     }
 
     /** Pin/unpin a profile; pinned profiles sort to the top of the list. */
@@ -237,6 +311,9 @@ class ProfilesActivity : BaseActivity<ProfilesDesign>() {
                         onRequest = { request -> uiRequests.trySend(request) },
                         onTogglePin = { profile -> togglePin(profile) },
                         onBack = { finish() },
+                        onFetchConnectFirst = { onFetchConnectFirst() },
+                        onFetchDirectOnce = { onFetchDirectOnce() },
+                        onFetchOfflineDismiss = { onFetchOfflineDismiss() },
                     )
                 }
             }

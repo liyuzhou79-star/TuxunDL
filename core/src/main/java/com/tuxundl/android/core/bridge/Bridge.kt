@@ -33,7 +33,12 @@ object Bridge {
         completable: FetchCallback,
         path: String,
         url: String,
-        force: Boolean
+        force: Boolean,
+        // 1.7.22: local mixed port to fetch through; 0 = direct.
+        // proxyAuth is "user:password" or "" (never null: the JNI
+        // string helper cannot take a null jstring).
+        proxyPort: Int,
+        proxyAuth: String
     )
 
     external fun nativeLoad(completable: CompletableDeferred<Unit>, path: String)

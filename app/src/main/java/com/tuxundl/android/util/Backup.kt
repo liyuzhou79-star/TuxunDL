@@ -6,6 +6,7 @@ import com.tuxundl.android.design.model.AppInfoSort
 import com.tuxundl.android.design.model.DarkMode
 import com.tuxundl.android.design.model.ThemePalette
 import com.tuxundl.android.design.store.UiStore
+import com.tuxundl.android.service.ProfileProcessor
 import com.tuxundl.android.service.model.AccessControlMode
 import com.tuxundl.android.service.model.Profile
 import com.tuxundl.android.service.remote.IProfileManager
@@ -58,6 +59,12 @@ data class BackupRestoreResult(
     val prefsRestored: Boolean,
     /** True when a "service" section was present and applied (1.6.1). */
     val serviceRestored: Boolean = false,
+    /**
+     * Restored profiles fetched direct because their host is a
+     * private IP while fetch-via-proxy is on (1.7.22); noted in
+     * the restore result.
+     */
+    val privateDirectProfiles: Int = 0,
 )
 
 fun buildBackupJson(
@@ -165,6 +172,15 @@ suspend fun restoreBackupJson(
     uiStore: UiStore,
     root: JSONObject,
     profileManager: IProfileManager,
+    /**
+     * The user picked "direct this once" for the whole restore
+     * (1.7.22 fetch-via-proxy, offline): every rebuilt profile
+     * gets a one-shot grant, so the restore asks once, not per
+     * profile. False keeps the normal route decision per profile
+     * (via proxy when connected; the processor refuses a silent
+     * direct fetch when offline).
+     */
+    directOnce: Boolean = false,
 ): BackupRestoreResult {
     if (root.optInt("tuxundl_backup_version", -1) != BACKUP_FORMAT_VERSION) {
         throw IllegalArgumentException("Not a TuxunDL backup")
@@ -177,6 +193,8 @@ suspend fun restoreBackupJson(
     var dnsRestored = false
     var prefsRestored = false
     var serviceRestored = false
+    var privateDirectProfiles = 0
+    val fetchViaProxy = ServiceStore(context).privacyFetchViaProxy
 
     val existing = runCatching { profileManager.queryAll() }.getOrNull().orEmpty()
     val existingSources = existing
@@ -220,10 +238,22 @@ suspend fun restoreBackupJson(
                     source,
                     null,
                 )
+                if (directOnce) {
+                    context.grantFetchDirectOnce(listOf(uuid))
+                }
                 profileManager.commit(uuid, null)
             }.isSuccess
 
-            if (ok) restoredProfiles++ else failedProfiles++
+            if (ok) {
+                restoredProfiles++
+                if (fetchViaProxy &&
+                    ProfileProcessor.isPrivateIpHost(source)
+                ) {
+                    privateDirectProfiles++
+                }
+            } else {
+                failedProfiles++
+            }
         }
     }
 
@@ -382,6 +412,7 @@ suspend fun restoreBackupJson(
         dnsRestored = dnsRestored,
         prefsRestored = prefsRestored,
         serviceRestored = serviceRestored,
+        privateDirectProfiles = privateDirectProfiles,
     )
 }
 

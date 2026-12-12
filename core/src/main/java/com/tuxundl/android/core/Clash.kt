@@ -144,10 +144,21 @@ object Clash {
         return Bridge.nativePatchSelector(selector, name)
     }
 
+    /**
+     * Fetch + validate a profile. [proxyPort] > 0 routes the HTTP
+     * fetch (and any provider fetch inside it) through
+     * http://127.0.0.1:<proxyPort> — the running core's mixed
+     * listener — and a failed proxy dial is an error, never a
+     * silent direct retry (1.7.22). 0 fetches direct. Private-IP
+     * hosts always go direct in the core and are flagged in the
+     * status args ("private-direct").
+     */
     fun fetchAndValid(
         path: File,
         url: String,
         force: Boolean,
+        proxyPort: Int = 0,
+        proxyAuth: String? = null,
         reportStatus: (FetchStatus) -> Unit
     ): CompletableDeferred<Unit> {
         return CompletableDeferred<Unit>().apply {
@@ -171,7 +182,9 @@ object Clash {
                 },
                 path.absolutePath,
                 url,
-                force
+                force,
+                proxyPort,
+                proxyAuth ?: ""
             )
         }
     }
