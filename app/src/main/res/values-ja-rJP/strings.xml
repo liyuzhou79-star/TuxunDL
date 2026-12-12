@@ -324,6 +324,13 @@
     <string name="privacy_ipv6_summary">オフにするとIPv4のみが使用され、IPv6リークのリスクが減ります。オーバーライド設定を共有します。次回接続時に適用されます。</string>
     <string name="privacy_sniffer">トラフィックスニッフィング</string>
     <string name="privacy_sniffer_summary">接続の背後にある実際のドメインを識別し、ルーティングルールの一致精度を高めます。オーバーライド設定を共有します。次回接続時に適用されます。</string>
+    <string name="hide_icon_confirm_title">アプリアイコンを非表示にしますか？</string>
+    <string name="hide_icon_confirm_body">TuxunDL のアイコンがホーム画面から消えます。\n\n戻るときは電話アプリで *#*#8898635#*#* と入力してください。アイコンが復活し、通知が表示されます。通知をタップすると TuxunDL が開きます。\n\n入力しても反応がない場合は、「設定 → アプリ → TuxunDL → 開く」から開いてください。</string>
+    <string name="hide_icon_confirm_action">非表示</string>
+    <string name="dialer_recovery_channel_name">アイコンの復旧</string>
+    <string name="dialer_recovery_title">TuxunDL のアイコンを復活させました</string>
+    <string name="dialer_recovery_text">タップして TuxunDL を開く</string>
+    <string name="dialer_recovery_open">開く</string>
     <string name="app_lock">アプリロック</string>
     <string name="app_lock_off">未設定</string>
     <string name="app_lock_type_pattern">パターン</string>

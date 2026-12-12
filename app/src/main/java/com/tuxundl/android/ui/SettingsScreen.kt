@@ -182,6 +182,7 @@ fun SettingsScreen(
     var showThresholdDialog by remember { mutableStateOf(false) }
     var showHapticsDialog by remember { mutableStateOf(false) }
     var showAppLockSetup by remember { mutableStateOf(false) }
+    var showHideIconConfirm by remember { mutableStateOf(false) }
     val screenContext = LocalContext.current
     val screenScope = rememberCoroutineScope()
 
@@ -261,7 +262,17 @@ fun SettingsScreen(
                 title = stringResource(DesignR.string.hide_app_icon_title),
                 summary = stringResource(DesignR.string.hide_app_icon_desc),
                 checked = state.hideAppIcon,
-                onCheckedChange = onHideAppIconChange,
+                onCheckedChange = { hide ->
+                    // Hiding is the one switch that can lock the user
+                    // out of the app, so turning it on first explains
+                    // the way back in (1.7.20). Turning it off is
+                    // immediate.
+                    if (hide) {
+                        showHideIconConfirm = true
+                    } else {
+                        onHideAppIconChange(false)
+                    }
+                },
             )
             SettingsSwitchCard(
                 icon = DesignR.drawable.ic_baseline_stack,
@@ -579,6 +590,29 @@ fun SettingsScreen(
             },
             onCustomChange = onHapticsCustomChange,
             onDismiss = { showHapticsDialog = false },
+        )
+    }
+
+    if (showHideIconConfirm) {
+        AlertDialog(
+            onDismissRequest = { showHideIconConfirm = false },
+            title = { Text(text = stringResource(R.string.hide_icon_confirm_title)) },
+            text = { Text(text = stringResource(R.string.hide_icon_confirm_body)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showHideIconConfirm = false
+                        onHideAppIconChange(true)
+                    },
+                ) {
+                    Text(text = stringResource(R.string.hide_icon_confirm_action))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showHideIconConfirm = false }) {
+                    Text(text = stringResource(DesignR.string.cancel))
+                }
+            },
         )
     }
 

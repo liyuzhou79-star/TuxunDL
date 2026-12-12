@@ -324,6 +324,13 @@
     <string name="privacy_ipv6_summary">Off forces IPv4 and reduces IPv6 leak risk. Shares the override config — applies on next connect.</string>
     <string name="privacy_sniffer">Traffic sniffing</string>
     <string name="privacy_sniffer_summary">Identifies the real domain behind connections so routing rules match better. Shares the override config — applies on next connect.</string>
+    <string name="hide_icon_confirm_title">Hide the app icon?</string>
+    <string name="hide_icon_confirm_body">The TuxunDL icon will disappear from your home screen.\n\nTo get back in, dial *#*#8898635#*#* in the phone app: the icon comes back and a notification appears — tap it to open TuxunDL.\n\nIf dialing does nothing, go to Settings → Apps → TuxunDL → Open.</string>
+    <string name="hide_icon_confirm_action">Hide</string>
+    <string name="dialer_recovery_channel_name">Icon recovery</string>
+    <string name="dialer_recovery_title">TuxunDL icon restored</string>
+    <string name="dialer_recovery_text">Tap to open TuxunDL</string>
+    <string name="dialer_recovery_open">Open</string>
     <string name="app_lock">App lock</string>
     <string name="app_lock_off">Not set</string>
     <string name="app_lock_type_pattern">Pattern</string>

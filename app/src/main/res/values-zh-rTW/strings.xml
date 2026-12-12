@@ -311,6 +311,13 @@
     <string name="privacy_ipv6_summary">關閉後連接全部走 IPv4，可減少 IPv6 泄漏。與覆寫設定同源，下次連接生效。</string>
     <string name="privacy_sniffer">流量嗅探</string>
     <string name="privacy_sniffer_summary">識別連接的真實域名，讓分流規則匹配更準。與覆寫設定同源，下次連接生效。</string>
+    <string name="hide_icon_confirm_title">隱藏桌面圖示？</string>
+    <string name="hide_icon_confirm_body">TuxunDL 的圖示會從桌面消失。\n\n想回來時，在撥號鍵盤輸入 *#*#8898635#*#*：圖示會恢復，還會跳出一則通知，點通知就能開啟 TuxunDL。\n\n如果撥號沒反應，去「設定 → 應用程式 → TuxunDL → 開啟」。</string>
+    <string name="hide_icon_confirm_action">隱藏</string>
+    <string name="dialer_recovery_channel_name">圖示恢復</string>
+    <string name="dialer_recovery_title">TuxunDL 圖示已恢復</string>
+    <string name="dialer_recovery_text">點這裡開啟 TuxunDL</string>
+    <string name="dialer_recovery_open">開啟</string>
     <string name="app_lock">應用鎖</string>
     <string name="app_lock_off">未設定</string>
     <string name="app_lock_type_pattern">圖形圖案</string>
