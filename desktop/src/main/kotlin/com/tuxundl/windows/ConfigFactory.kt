@@ -7,6 +7,7 @@ package com.tuxundl.windows
  * mode adds its block when the profile does not define one itself.
  *
  * Safety rules (win 1.6.13, audit #9 / #19):
+ * - mixed-port outside 1..65535 falls back to 7890 (audit #67);
  * - log-level / mode only ever take values the app itself offers;
  *   anything else (hand-edited settings, a tampered backup, a hostile
  *   profile) falls back to the default instead of being pasted into
@@ -56,6 +57,9 @@ object ConfigFactory {
         // and can never carry an injected top-level key into the config.
         val safeLogLevel = if (logLevel in LOG_LEVELS) logLevel else "info"
         val safeMode = if (mode in CORE_MODES) mode else "rule"
+        // Audit #67: a hand-edited or damaged settings file must not
+        // hand the core an impossible port; 7890 is the app default.
+        val safeMixedPort = if (mixedPort in 1..65535) mixedPort else 7890
 
         // A BOM is only legal at the very start of the stream; once
         // keys are inserted above the first line it would sit in the
@@ -64,7 +68,7 @@ object ConfigFactory {
         // #19 (option 1): strip the subscription's own secrets.
         out = removeTopLevel(out, "secret")
         out = removeTopLevel(out, "external-controller-secret")
-        out = overrideTopLevel(out, "mixed-port", mixedPort.toString())
+        out = overrideTopLevel(out, "mixed-port", safeMixedPort.toString())
         out = overrideTopLevel(out, "external-controller", "127.0.0.1:$controllerPort")
         out = overrideTopLevel(out, "allow-lan", "false")
         out = overrideTopLevel(out, "log-level", safeLogLevel)
