@@ -6,6 +6,9 @@ import androidx.activity.compose.setContent
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import com.tuxundl.android.common.util.intent
 import com.tuxundl.android.design.NetworkSettingsDesign
 import com.tuxundl.android.design.model.DarkMode
@@ -21,13 +24,17 @@ class NetworkSettingsActivity : BaseActivity<NetworkSettingsDesign>() {
     private val uiRequests = Channel<NetworkSettingsDesign.Request>(Channel.UNLIMITED)
     private val snackbarHostState = SnackbarHostState()
 
+    /** #94: observable running state; start/stop no longer recreates the page. */
+    private var running by mutableStateOf(false)
+
     override suspend fun main() {
         while (isActive) {
             select<Unit> {
                 events.onReceive {
                     when (it) {
-                        Event.ClashStart, Event.ClashStop, Event.ServiceRecreated ->
-                            recreate()
+                        Event.ClashStart -> running = true
+                        Event.ClashStop, Event.ServiceRecreated ->
+                            running = false
                         else -> Unit
                     }
                 }
@@ -51,7 +58,7 @@ class NetworkSettingsActivity : BaseActivity<NetworkSettingsDesign>() {
             DarkMode.ForceDark -> true
         }
 
-        val running = clashRunning
+        running = clashRunning
 
         setContent {
             TuxunDLTheme(darkTheme = darkTheme, palette = uiStore.themePalette, customSeed = customSeedColor(uiStore), animStyle = uiStore.animationStyle) {

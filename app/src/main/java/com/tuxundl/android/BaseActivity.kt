@@ -25,7 +25,6 @@ import com.tuxundl.android.design.util.showExceptionToast
 import com.tuxundl.android.remote.Broadcasts
 import com.tuxundl.android.remote.Remote
 import com.tuxundl.android.util.ActivityResultLifecycle
-import com.tuxundl.android.util.ApplicationObserver
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import java.util.Locale
@@ -56,6 +55,63 @@ abstract class BaseActivity<D : Design<*>> : AppCompatActivity(),
 
     private var defer: suspend () -> Unit = {}
     private var deferRunning = false
+
+    /**
+     * #86: appearance/language signature captured at creation.
+     * Changing theme, palette, animation style or language used to
+     * recreate every created activity at once, destroying unsaved
+     * input on background pages. Now only the resumed page
+     * recreates immediately; a background page notices the changed
+     * signature in onResume and recreates itself then, before the
+     * user can interact with stale theme/language resources.
+     * Language needs the recreate (resources are wrapped in
+     * attachBaseContext), so it is part of the signature rather
+     * than refreshed in place.
+     */
+    private var activityResumed = false
+    private var forceRecreate = false
+    private var appearanceSignature: List<Any?>? = null
+
+    private fun currentAppearanceSignature(): List<Any?> = listOf(
+        uiStore.darkMode,
+        uiStore.themePalette,
+        uiStore.customThemeColor,
+        uiStore.animationStyle,
+        uiStore.appLanguage,
+        resources.configuration.uiMode and
+            Configuration.UI_MODE_NIGHT_MASK,
+    )
+
+    override fun recreate() {
+        if (activityResumed || forceRecreate) {
+            forceRecreate = false
+            super.recreate()
+        }
+        // Background page: deferred. onResume compares the
+        // appearance signature and recreates then if it changed;
+        // if nothing appearance-related changed, the page keeps
+        // its state instead of being rebuilt for nothing.
+    }
+
+    override fun onResume() {
+        super.onResume()
+        activityResumed = true
+
+        val signature = currentAppearanceSignature()
+        if (appearanceSignature != null &&
+            signature != appearanceSignature &&
+            !isFinishing
+        ) {
+            forceRecreate = true
+            recreate()
+        }
+    }
+
+    override fun onPause() {
+        activityResumed = false
+        super.onPause()
+    }
+
     private val nextRequestKey = AtomicInteger(0)
     private var dayNight: DayNight = DayNight.Day
 
@@ -119,6 +175,7 @@ abstract class BaseActivity<D : Design<*>> : AppCompatActivity(),
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        appearanceSignature = currentAppearanceSignature()
         applyDayNight()
 
         // Apply excludeFromRecents setting to all app tasks.
@@ -170,9 +227,10 @@ abstract class BaseActivity<D : Design<*>> : AppCompatActivity(),
         super.onConfigurationChanged(newConfig)
 
         if (queryDayNight(newConfig) != dayNight) {
-            ApplicationObserver.createdActivities.forEach {
-                it.recreate()
-            }
+            // #86: only this page, and only while it is the visible
+            // one. Background pages pick the change up through the
+            // appearance-signature check in onResume.
+            recreate()
         }
     }
 

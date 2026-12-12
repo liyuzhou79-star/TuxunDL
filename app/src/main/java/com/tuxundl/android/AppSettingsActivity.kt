@@ -6,6 +6,9 @@ import android.os.Bundle
 import androidx.activity.compose.setContent
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import com.tuxundl.android.common.util.componentName
 import com.tuxundl.android.design.AppSettingsDesign
 import com.tuxundl.android.design.model.Behavior
@@ -14,7 +17,6 @@ import com.tuxundl.android.service.store.ServiceStore
 import com.tuxundl.android.ui.AppSettingsScreen
 import com.tuxundl.android.ui.theme.TuxunDLTheme
 import com.tuxundl.android.ui.theme.customSeedColor
-import com.tuxundl.android.util.ApplicationObserver
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.selects.select
@@ -22,20 +24,26 @@ import kotlinx.coroutines.selects.select
 class AppSettingsActivity : BaseActivity<AppSettingsDesign>(), Behavior {
     private val uiRequests = Channel<AppSettingsDesign.Request>(Channel.UNLIMITED)
 
+    /** #94: observable running state; start/stop no longer recreates the page. */
+    private var running by mutableStateOf(false)
+
     override suspend fun main() {
         while (isActive) {
             select<Unit> {
                 events.onReceive {
                     when (it) {
-                        Event.ClashStart, Event.ClashStop, Event.ServiceRecreated ->
-                            recreate()
+                        Event.ClashStart -> running = true
+                        Event.ClashStop, Event.ServiceRecreated ->
+                            running = false
                         else -> Unit
                     }
                 }
                 uiRequests.onReceive {
-                    ApplicationObserver.createdActivities.forEach {
-                        it.recreate()
-                    }
+                    // #86: dark-mode change recreates only this
+                    // visible page. Background pages refresh
+                    // themselves in onResume (BaseActivity
+                    // appearance signature), keeping their state.
+                    recreate()
                 }
             }
         }
@@ -72,7 +80,7 @@ class AppSettingsActivity : BaseActivity<AppSettingsDesign>(), Behavior {
             DarkMode.ForceDark -> true
         }
 
-        val running = clashRunning
+        running = clashRunning
 
         setContent {
             TuxunDLTheme(darkTheme = darkTheme, palette = uiStore.themePalette, customSeed = customSeedColor(uiStore), animStyle = uiStore.animationStyle) {

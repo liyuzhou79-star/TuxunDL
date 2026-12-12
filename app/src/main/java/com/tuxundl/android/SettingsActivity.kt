@@ -1,9 +1,11 @@
 package com.tuxundl.android
 
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts.RequestPermission
 import androidx.compose.material3.MaterialTheme
@@ -19,15 +21,16 @@ import com.tuxundl.android.log.CrashLog
 import com.tuxundl.android.ui.SettingsScreen
 import com.tuxundl.android.ui.SettingsUiState
 import com.tuxundl.android.ui.theme.TuxunDLTheme
+import com.tuxundl.android.service.util.sendBroadcastSelf
 import com.tuxundl.android.ui.theme.customSeedColor
 import com.tuxundl.android.util.AppLock
 import com.tuxundl.android.util.BiometricUnlock
-import com.tuxundl.android.util.ApplicationObserver
 import com.tuxundl.android.util.UpdateCheckCenter
 import com.tuxundl.android.util.UpdateCheckResult
 import com.tuxundl.android.util.UpdateCheckSnapshot
 import com.tuxundl.android.util.UpdateFailure
 import com.tuxundl.android.util.withClash
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -250,16 +253,36 @@ class SettingsActivity : BaseActivity<SettingsDesign>() {
         ).format(Date(millis))
     }
 
-    /** Mutate the persistent override and write it back at once. */
-    private fun patchPersistOverride(
-        transform: (ConfigurationOverride) -> Unit,
-    ) {
-        val config = persistOverride ?: return
-        transform(config)
+    /**
+     * #77: write the IPv6 switch through at once, but never leave
+     * the UI claiming a state the override does not have. On any
+     * failure the switch and the in-memory override roll back to
+     * the previous value and the user is told.
+     */
+    private fun setIpv6Enabled(on: Boolean) {
+        val previous = uiState.ipv6Enabled
+        if (on == previous) return
+
+        uiState.ipv6Enabled = on
 
         launch {
-            runCatching {
-                withClash { patchOverride(Clash.OverrideSlot.Persist, config) }
+            try {
+                val config = persistOverride
+                    ?: throw IllegalStateException("override not loaded")
+                config.ipv6 = on
+                withClash {
+                    patchOverride(Clash.OverrideSlot.Persist, config)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                persistOverride?.ipv6 = previous
+                uiState.ipv6Enabled = previous
+                Toast.makeText(
+                    this@SettingsActivity,
+                    R.string.ipv6_toggle_failed,
+                    Toast.LENGTH_LONG,
+                ).show()
             }
         }
     }
@@ -387,11 +410,28 @@ class SettingsActivity : BaseActivity<SettingsDesign>() {
                             uiStore.appLanguage = tag
                             uiState.appLanguage = tag
 
-                            // Same recreate sweep the appearance page
-                            // uses for palette / dark-mode changes.
-                            ApplicationObserver.createdActivities.forEach {
-                                it.recreate()
-                            }
+                            // #100: tell the :background process to
+                            // re-read the language and refresh its
+                            // notification. Same self-broadcast
+                            // channel (package-scoped, permission
+                            // guarded) as the other service events;
+                            // the receiver lives in the service
+                            // notification modules.
+                            sendBroadcastSelf(
+                                Intent(
+                                    "$packageName.intent.action" +
+                                        ".LANGUAGE_CHANGED",
+                                ).putExtra("language", tag),
+                            )
+
+                            // #86: recreate only this visible page.
+                            // Background pages keep their state and
+                            // recreate themselves on resume when
+                            // BaseActivity sees the language change
+                            // (resources are wrapped per activity in
+                            // attachBaseContext, so a deferred
+                            // recreate is the honest refresh).
+                            recreate()
                         },
                         onHideAppIconChange = { hide ->
                             uiStore.hideAppIcon = hide
@@ -414,10 +454,7 @@ class SettingsActivity : BaseActivity<SettingsDesign>() {
                             uiStore.hideIconRecoveryCode = code
                             uiState.hideIconRecoveryCode = code
                         },
-                        onIpv6Change = { on ->
-                            uiState.ipv6Enabled = on
-                            patchPersistOverride { it.ipv6 = on }
-                        },
+                        onIpv6Change = { on -> setIpv6Enabled(on) },
                         onAppLockChanged = {
                             uiState.appLockEnabled =
                                 AppLock.isConfigured(uiStore)

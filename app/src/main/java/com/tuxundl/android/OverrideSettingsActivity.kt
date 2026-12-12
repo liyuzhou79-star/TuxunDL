@@ -13,6 +13,8 @@ import com.tuxundl.android.core.model.ConfigurationOverride
 import com.tuxundl.android.design.OverrideSettingsDesign
 import com.tuxundl.android.design.model.DarkMode
 import com.tuxundl.android.ui.OverrideSettingsScreen
+import com.tuxundl.android.ui.applyChangedOverrideFields
+import com.tuxundl.android.ui.deepCopyOverride
 import com.tuxundl.android.ui.OverrideUiState
 import com.tuxundl.android.ui.theme.TuxunDLTheme
 import com.tuxundl.android.ui.theme.customSeedColor
@@ -29,11 +31,20 @@ class OverrideSettingsActivity : BaseActivity<OverrideSettingsDesign>() {
 
     override suspend fun main() {
         val configuration = withClash { queryOverride(Clash.OverrideSlot.Persist) }
+        // #78: snapshot at entry; on exit only this page's changed
+        // fields are applied onto a freshly queried override, so
+        // changes made elsewhere meanwhile are not reverted.
+        val initial = configuration.deepCopyOverride()
         this.configuration = configuration
 
         defer {
-            withClash {
-                patchOverride(Clash.OverrideSlot.Persist, configuration)
+            val fresh = withClash {
+                queryOverride(Clash.OverrideSlot.Persist)
+            }
+            if (applyChangedOverrideFields(initial, configuration, fresh)) {
+                withClash {
+                    patchOverride(Clash.OverrideSlot.Persist, fresh)
+                }
             }
         }
 

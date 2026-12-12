@@ -49,7 +49,7 @@ fun NetworkSettingsScreen(
     // Kill switch (1.7.23): read once on entry, like every other
     // value on this page; while it is on, allow-bypass is forced
     // off and its row is disabled with a note.
-    val killSwitch = remember { srvStore.privacyKillSwitch }
+    var killSwitch by remember { mutableStateOf(srvStore.privacyKillSwitch) }
     var allowIpv6 by remember { mutableStateOf(srvStore.allowIpv6) }
     var systemProxy by remember { mutableStateOf(srvStore.systemProxy) }
     var tunStackMode by remember { mutableStateOf(srvStore.tunStackMode) }
@@ -58,13 +58,37 @@ fun NetworkSettingsScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
+    // #81: re-read every store value when returning to this page,
+    // so a change made on another page (or by the anti-leak /
+    // kill-switch logic) never leaves a stale switch here. Edits
+    // on this page write through immediately, so re-reading can
+    // never clobber a local change.
+    PrivacyResumeEffect {
+        enableVpn = uiStore.enableVpn
+        bypassPrivateNetwork = srvStore.bypassPrivateNetwork
+        dnsHijacking = srvStore.dnsHijacking
+        allowBypass = srvStore.allowBypass
+        killSwitch = srvStore.privacyKillSwitch
+        allowIpv6 = srvStore.allowIpv6
+        systemProxy = srvStore.systemProxy
+        tunStackMode = srvStore.tunStackMode
+        accessControlMode = srvStore.accessControlMode
+    }
+
     val optionsUnavailable = stringResource(DesignR.string.options_unavailable)
+    val closeLabel = stringResource(DesignR.string.close)
+    // #75: fixed duration plus a close action instead of an
+    // indefinite bar covering the bottom options; stopping the
+    // proxy dismisses it explicitly.
     LaunchedEffect(running) {
         if (running) {
             snackbarHostState.showSnackbar(
                 message = optionsUnavailable,
-                duration = SnackbarDuration.Indefinite,
+                actionLabel = closeLabel,
+                duration = SnackbarDuration.Long,
             )
+        } else {
+            snackbarHostState.currentSnackbarData?.dismiss()
         }
     }
 

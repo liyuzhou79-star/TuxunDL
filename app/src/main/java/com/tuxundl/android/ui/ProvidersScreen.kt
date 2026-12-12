@@ -39,10 +39,12 @@ import com.tuxundl.android.design.R as DesignR
 /** State holder for the Compose providers screen. */
 class ProvidersUiState {
     var providers by mutableStateOf<List<Provider>>(emptyList())
-    var updating by mutableStateOf<Set<Int>>(emptySet())
+
+    /** #76: keyed by provider name, never by list index. */
+    var updating by mutableStateOf<Set<String>>(emptySet())
 
     /** Local updated-at overrides after a successful manual update. */
-    var updatedAt by mutableStateOf<Map<Int, Long>>(emptyMap())
+    var updatedAt by mutableStateOf<Map<String, Long>>(emptyMap())
 
     /** Refreshed once a minute by the activity so elapsed labels stay fresh. */
     var now by mutableStateOf(System.currentTimeMillis())
@@ -69,10 +71,10 @@ fun ProvidersScreen(
                     IconButton(
                         onClick = {
                             state.providers.forEachIndexed { index, provider ->
-                                if (index !in state.updating &&
+                                if (provider.name !in state.updating &&
                                     provider.vehicleType != Provider.VehicleType.Inline
                                 ) {
-                                    state.updating = state.updating + index
+                                    state.updating = state.updating + provider.name
                                     onRequest(ProvidersDesign.Request.Update(index, provider))
                                 }
                             }
@@ -94,7 +96,10 @@ fun ProvidersScreen(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            itemsIndexed(state.providers) { index, provider ->
+            itemsIndexed(
+                state.providers,
+                key = { _, provider -> provider.name },
+            ) { index, provider ->
                 val itemStyle = LocalAnimStyle.current
                 TuxunCard(
                     modifier = Modifier
@@ -124,13 +129,14 @@ fun ProvidersScreen(
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
                                 text = (
-                                    state.now - (state.updatedAt[index] ?: provider.updatedAt)
+                                    state.now - (state.updatedAt[provider.name]
+                                        ?: provider.updatedAt)
                                     ).elapsedIntervalString(context),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        if (index in state.updating) {
+                        if (provider.name in state.updating) {
                             CircularProgressIndicator(
                                 modifier = Modifier
                                     .padding(12.dp)
@@ -139,7 +145,7 @@ fun ProvidersScreen(
                         } else {
                             IconButton(
                                 onClick = {
-                                    state.updating = state.updating + index
+                                    state.updating = state.updating + provider.name
                                     onRequest(ProvidersDesign.Request.Update(index, provider))
                                 },
                             ) {
