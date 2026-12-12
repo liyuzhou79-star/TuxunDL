@@ -17,12 +17,14 @@ import com.tuxundl.android.ui.ProfilesScreen
 import com.tuxundl.android.ui.ProfilesUiState
 import com.tuxundl.android.ui.theme.TuxunDLTheme
 import com.tuxundl.android.ui.theme.customSeedColor
+import com.tuxundl.android.util.SubscriptionTrafficStore
 import com.tuxundl.android.util.UpdateAllTracker
 import com.tuxundl.android.util.fetchNeedsOfflineDialog
 import com.tuxundl.android.util.fetchWaitingUuids
 import com.tuxundl.android.util.grantFetchDirectOnce
 import com.tuxundl.android.util.withProfile
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -111,8 +113,18 @@ class ProfilesActivity : BaseActivity<ProfilesDesign>() {
                             handleUpdateAll()
                         is ProfilesDesign.Request.Update ->
                             handleUpdate(it.profile)
-                        is ProfilesDesign.Request.Delete ->
-                            withProfile { delete(it.profile.uuid) }
+                        is ProfilesDesign.Request.Delete -> {
+                            val uuid = it.profile.uuid
+                            withProfile { delete(uuid) }
+                            // Drop the deleted profile's traffic
+                            // snapshots too (1.7.30).
+                            launch(Dispatchers.IO) {
+                                SubscriptionTrafficStore.delete(
+                                    this@ProfilesActivity,
+                                    uuid,
+                                )
+                            }
+                        }
                         is ProfilesDesign.Request.Edit ->
                             startActivity(PropertiesActivity::class.intent.setUUID(it.profile.uuid))
                         is ProfilesDesign.Request.Active -> {
@@ -152,12 +164,21 @@ class ProfilesActivity : BaseActivity<ProfilesDesign>() {
     private suspend fun fetch() {
         // #73: keep the old list when the profile service fails.
         runCatching {
-            withProfile {
+            val profiles = withProfile {
                 val profiles = queryAll()
 
                 uiState.profiles = profiles
                 uiState.updatable = profiles.any { it.imported && it.type != Profile.Type.File }
                 uiState.pinnedUuids = uiStore.pinnedProfiles
+
+                profiles
+            }
+            // Snapshot today's subscription traffic for the
+            // trend chart (1.7.30). Only on a successful fetch:
+            // a failure keeps the old list and records nothing.
+            // The store swallows its own errors.
+            launch(Dispatchers.IO) {
+                SubscriptionTrafficStore.record(this@ProfilesActivity, profiles)
             }
             uiState.waitingUuids = fetchWaitingUuids()
         }.onFailure { e ->
@@ -407,6 +428,15 @@ class ProfilesActivity : BaseActivity<ProfilesDesign>() {
                         onRequest = { request -> uiRequests.trySend(request) },
                         onTogglePin = { profile -> togglePin(profile) },
                         onBack = { finish() },
+                        onTrafficChart = { profile ->
+                            startActivity(
+                                SubscriptionTrafficActivity.intent(
+                                    this@ProfilesActivity,
+                                    profile.uuid,
+                                    profile.name,
+                                ),
+                            )
+                        },
                         onFetchConnectFirst = { onFetchConnectFirst() },
                         onFetchDirectOnce = { onFetchDirectOnce() },
                         onFetchOfflineDismiss = { onFetchOfflineDismiss() },

@@ -101,6 +101,7 @@ fun ProfilesScreen(
     onRequest: (ProfilesDesign.Request) -> Unit,
     onTogglePin: (Profile) -> Unit,
     onBack: () -> Unit,
+    onTrafficChart: (Profile) -> Unit = {},
     onFetchConnectFirst: () -> Unit = {},
     onFetchDirectOnce: () -> Unit = {},
     onFetchOfflineDismiss: () -> Unit = {},
@@ -225,6 +226,7 @@ fun ProfilesScreen(
                     pinned = profile.uuid.toString() in state.pinnedUuids,
                     onClick = { onRequest(ProfilesDesign.Request.Active(profile)) },
                     onMenu = { state.menuProfile = profile },
+                    onTrafficChart = onTrafficChart,
                 )
             }
         }
@@ -266,6 +268,7 @@ private fun ProfileCard(
     pinned: Boolean,
     onClick: () -> Unit,
     onMenu: () -> Unit,
+    onTrafficChart: (Profile) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -280,7 +283,29 @@ private fun ProfileCard(
                 .padding(start = 8.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            RadioButton(selected = profile.active, onClick = onClick)
+            // Left column (1.7.30): traffic chart entry on top,
+            // aligned with the profile name row, selection radio
+            // below it. The icon button consumes its own click,
+            // so opening the chart never selects the profile.
+            Column(
+                modifier = Modifier
+                    .width(48.dp)
+                    .align(Alignment.Top),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                IconButton(
+                    onClick = { onTrafficChart(profile) },
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    Icon(
+                        painter = painterResource(DesignR.drawable.ic_baseline_show_chart),
+                        contentDescription = stringResource(R.string.profile_traffic_chart),
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
+                RadioButton(selected = profile.active, onClick = onClick)
+            }
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
