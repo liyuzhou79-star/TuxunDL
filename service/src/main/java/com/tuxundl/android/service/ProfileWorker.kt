@@ -37,7 +37,14 @@ class ProfileWorker : BaseService() {
     private val service: ProfileWorker
         get() = this
 
+    // #28: jobs and lastStartId are touched from the main thread
+    // (onStartCommand) and the watchdog coroutine; every access
+    // goes through jobsLock. lastStartId lets the watchdog stop
+    // only the incarnation it actually drained — a bare stopSelf()
+    // raced a just-arrived update and onDestroy cancelled it.
+    private val jobsLock = Any()
     private val jobs = mutableListOf<Job>()
+    private var lastStartId = 0
 
     override fun onCreate() {
         super.onCreate()
@@ -50,10 +57,27 @@ class ProfileWorker : BaseService() {
             delay(TimeUnit.SECONDS.toMillis(10))
 
             while (true) {
-                jobs.removeFirstOrNull()?.join() ?: break
-            }
+                val job = synchronized(jobsLock) { jobs.removeFirstOrNull() }
 
-            stopSelf()
+                if (job != null) {
+                    job.join()
+                    continue
+                }
+
+                // Queue drained: stop only if no newer start
+                // command has arrived since. stopSelf(startId) is
+                // a no-op when a newer startId exists, and the
+                // re-check below keeps this watchdog alive to drain
+                // that newer command's job instead of stranding the
+                // service in the foreground.
+                val drainedStartId = synchronized(jobsLock) { lastStartId }
+                stopSelf(drainedStartId)
+
+                val newerArrived = synchronized(jobsLock) {
+                    lastStartId != drainedStartId || jobs.isNotEmpty()
+                }
+                if (!newerArrived) break
+            }
         }
     }
 
@@ -66,9 +90,9 @@ class ProfileWorker : BaseService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         super.onStartCommand(intent, flags, startId)
 
-        when (intent?.action) {
+        val job = when (intent?.action) {
             Intents.ACTION_PROFILE_REQUEST_UPDATE -> {
-                intent.uuid?.also {
+                intent.uuid?.let {
                     // #9: the alarm intent carries whether this is a
                     // scheduled update and which retry it is; the
                     // extras survive ProfileReceiver forwarding the
@@ -76,20 +100,26 @@ class ProfileWorker : BaseService() {
                     val scheduled = intent.getBooleanExtra(ProfileReceiver.EXTRA_SCHEDULED, false)
                     val retryAttempt = intent.getIntExtra(ProfileReceiver.EXTRA_RETRY_ATTEMPT, 0)
 
-                    val job = launch {
+                    launch {
                         run(it, scheduled, retryAttempt)
                     }
-
-                    jobs.add(job)
                 }
             }
-            Intents.ACTION_PROFILE_SCHEDULE_UPDATES -> {
-                val job = launch {
-                    ProfileReceiver.rescheduleAll(service)
+            Intents.ACTION_PROFILE_SCHEDULE_UPDATES -> launch {
+                ProfileReceiver.rescheduleAll(service)
 
-                    delay(TimeUnit.SECONDS.toMillis(30))
-                }
+                delay(TimeUnit.SECONDS.toMillis(30))
+            }
+            else -> null
+        }
 
+        // #28: record the startId and enqueue atomically, even when
+        // this command carried no job, so the watchdog's
+        // stopSelf(startId) accounting always sees the newest
+        // command.
+        synchronized(jobsLock) {
+            lastStartId = startId
+            if (job != null) {
                 jobs.add(job)
             }
         }
@@ -119,15 +149,16 @@ class ProfileWorker : BaseService() {
             return
         }
 
-        try {
-            var privateDirect = false
+        val privateDirect = try {
+            var direct = false
             processing(imported.name) {
-                privateDirect = ProfileProcessor.update(this, imported.uuid, null)
+                direct = ProfileProcessor.update(this, imported.uuid, null)
             }
-
-            completed(imported.uuid, imported.name, privateDirect)
-
-            ProfileReceiver.scheduleNext(this, imported)
+            direct
+        } catch (e: CancellationException) {
+            // #28: cancellation (service stopping) is not a failed
+            // update — no failure notification, no retry alarm.
+            throw e
         } catch (e: Exception) {
             // #12: the Go HTTP error text can carry the full
             // subscription URL (with token). Scrub once here: this
@@ -156,6 +187,20 @@ class ProfileWorker : BaseService() {
             } else {
                 failed(imported.uuid, imported.name, reason)
             }
+
+            return
+        }
+
+        // #28: the update itself succeeded; notification/scheduling
+        // trouble after this point must not re-report it as failed.
+        try {
+            completed(imported.uuid, imported.name, privateDirect)
+
+            ProfileReceiver.scheduleNext(this, imported)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("Profile update post-processing failed for ${imported.name}: ${e.message}", e)
         }
     }
 
@@ -317,16 +362,21 @@ class ProfileWorker : BaseService() {
 
     /**
      * Scheduled fetch must wait for the proxy (1.7.22): switch on,
-     * HTTP source, not a private-IP host, and the core is not up
-     * (serviceRunning flips before the first config load, so also
-     * require a loaded profile before calling it connected).
+     * HTTP source, not a private-IP host, and the core is not up.
+     * "Up" matches ProfileProcessor's fetch-route criterion (#16):
+     * serviceRunning flips before the first config load and stays
+     * up through the kill-switch blackhole, so also require a
+     * loaded profile and no blackhole before calling it connected.
      */
     private fun shouldDeferForProxy(source: String): Boolean {
-        if (!ServiceStore(this).privacyFetchViaProxy) return false
+        val store = ServiceStore(this)
+        if (!store.privacyFetchViaProxy) return false
         if (!ProfileProcessor.isHttpSource(source)) return false
         if (ProfileProcessor.isPrivateIpHost(source)) return false
 
-        return !(StatusProvider.serviceRunning && StatusProvider.currentProfile != null)
+        return !(StatusProvider.serviceRunning &&
+            StatusProvider.currentProfile != null &&
+            !store.killSwitchBlackhole)
     }
 
     companion object {
