@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/liyuzhou79-star/TuxunDL/releases/tag/v1.7.31"><img src="https://img.shields.io/badge/Android-1.7.31-3DDC84" alt="Android 1.7.31"></a>
+  <a href="https://github.com/liyuzhou79-star/TuxunDL/releases/tag/v1.7.40"><img src="https://img.shields.io/badge/Android-1.7.40-3DDC84" alt="Android 1.7.40"></a>
   <a href="https://github.com/liyuzhou79-star/TuxunDL/releases/tag/win-v1.6.23"><img src="https://img.shields.io/badge/Windows-1.6.23-0078D6" alt="Windows 1.6.23"></a>
   <a href="https://github.com/liyuzhou79-star/TuxunDL/releases/tag/linux-v1.1.2"><img src="https://img.shields.io/badge/Linux-1.1.2-FCC624" alt="Linux 1.1.2"></a>
   <a href="https://github.com/liyuzhou79-star/TuxunDL/releases/tag/mac-v1.0.2"><img src="https://img.shields.io/badge/macOS-1.0.2-555555" alt="Mac 1.0.2"></a>
@@ -69,7 +69,7 @@ Android 版界面以 Kotlin + Jetpack Compose + Material 3 打造，吉祥物是
 
 **各平台当前最新版本（直达发布页）：**
 
-- Android：[1.7.31](https://github.com/liyuzhou79-star/TuxunDL/releases/tag/v1.7.31)
+- Android：[1.7.40](https://github.com/liyuzhou79-star/TuxunDL/releases/tag/v1.7.40)
 - Windows：[1.6.23](https://github.com/liyuzhou79-star/TuxunDL/releases/tag/win-v1.6.23)
 - Linux：[1.1.2](https://github.com/liyuzhou79-star/TuxunDL/releases/tag/linux-v1.1.2)
 - Mac：[1.0.2](https://github.com/liyuzhou79-star/TuxunDL/releases/tag/mac-v1.0.2)
