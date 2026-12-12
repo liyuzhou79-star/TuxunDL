@@ -45,6 +45,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
+import com.tuxundl.android.R
 import com.tuxundl.android.design.AccessControlDesign
 import com.tuxundl.android.design.model.AppInfo
 import com.tuxundl.android.design.model.AppInfoSort
@@ -116,7 +117,7 @@ fun AccessControlScreen(
                     IconButton(onClick = onBack) {
                         Icon(
                             painter = painterResource(DesignR.drawable.ic_baseline_arrow_back),
-                            contentDescription = null,
+                            contentDescription = stringResource(R.string.a11y_back),
                         )
                     }
                 },
@@ -124,7 +125,7 @@ fun AccessControlScreen(
                     IconButton(onClick = { menuOpen = true }) {
                         Icon(
                             painter = painterResource(DesignR.drawable.ic_baseline_more_vert),
-                            contentDescription = null,
+                            contentDescription = stringResource(DesignR.string.more),
                         )
                     }
                     DropdownMenu(
@@ -328,7 +329,7 @@ fun AccessControlScreen(
                         IconButton(onClick = { keyword = "" }) {
                             Icon(
                                 painter = painterResource(DesignR.drawable.ic_baseline_close),
-                                contentDescription = null,
+                                contentDescription = stringResource(R.string.a11y_clear_search),
                             )
                         }
                     }

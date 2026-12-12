@@ -89,7 +89,7 @@ fun PropertiesScreen(
                     IconButton(onClick = onBack) {
                         Icon(
                             painter = painterResource(DesignR.drawable.ic_baseline_arrow_back),
-                            contentDescription = null,
+                            contentDescription = stringResource(R.string.a11y_back),
                         )
                     }
                 },
@@ -104,7 +104,7 @@ fun PropertiesScreen(
                         IconButton(onClick = { onRequest(PropertiesDesign.Request.Commit) }) {
                             Icon(
                                 painter = painterResource(DesignR.drawable.ic_baseline_save),
-                                contentDescription = null,
+                                contentDescription = stringResource(DesignR.string.save),
                             )
                         }
                     }

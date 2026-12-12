@@ -818,4 +818,7 @@
     <string name="subscription_traffic_intro_point4_title">You are in charge</string>
     <string name="subscription_traffic_intro_point4_body">Changed your mind? Turn on “Don\'t record traffic history” in More privacy, or wipe it any time with one-tap cleanup.</string>
     <string name="subscription_traffic_intro_got_it">Got it</string>
+    <string name="a11y_back">Back</string>
+    <string name="a11y_clear_search">Clear search</string>
+    <string name="a11y_reset_to_auto">Reset to auto</string>
 </resources>

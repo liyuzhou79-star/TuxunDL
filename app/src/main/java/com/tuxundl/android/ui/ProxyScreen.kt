@@ -169,7 +169,7 @@ fun ProxyScreen(
                     IconButton(onClick = onBack) {
                         Icon(
                             painter = painterResource(DesignR.drawable.ic_baseline_arrow_back),
-                            contentDescription = null,
+                            contentDescription = stringResource(R.string.a11y_back),
                         )
                     }
                 },
@@ -230,7 +230,7 @@ fun ProxyScreen(
                         ) {
                             Icon(
                                 painter = painterResource(DesignR.drawable.ic_baseline_close),
-                                contentDescription = null,
+                                contentDescription = stringResource(R.string.a11y_clear_search),
                             )
                         }
                     }
@@ -731,6 +731,10 @@ private fun GroupCard(
                     .clickable(
                         interactionSource = headerInteraction,
                         indication = null,
+                        // While searching every group is force-expanded,
+                        // so toggling would change nothing on screen;
+                        // disable the header instead of faking a button.
+                        enabled = !forceExpand,
                         onClick = onToggleExpand,
                     )
                     .padding(start = 20.dp, top = 16.dp, bottom = 16.dp, end = 8.dp),

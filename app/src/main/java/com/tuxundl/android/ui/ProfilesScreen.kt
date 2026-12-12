@@ -115,7 +115,7 @@ fun ProfilesScreen(
                     IconButton(onClick = onBack) {
                         Icon(
                             painter = painterResource(DesignR.drawable.ic_baseline_arrow_back),
-                            contentDescription = null,
+                            contentDescription = stringResource(R.string.a11y_back),
                         )
                     }
                 },
@@ -136,7 +136,7 @@ fun ProfilesScreen(
                             ) {
                                 Icon(
                                     painter = painterResource(DesignR.drawable.ic_baseline_sync),
-                                    contentDescription = null,
+                                    contentDescription = stringResource(DesignR.string.update_all),
                                 )
                             }
                         }
@@ -153,7 +153,7 @@ fun ProfilesScreen(
             ) {
                 Icon(
                     painter = painterResource(DesignR.drawable.ic_baseline_add),
-                    contentDescription = null,
+                    contentDescription = stringResource(DesignR.string.create_profile),
                 )
             }
         },
@@ -426,7 +426,7 @@ private fun ProfileCard(
                 IconButton(onClick = onMenu) {
                     Icon(
                         painter = painterResource(DesignR.drawable.ic_baseline_more_vert),
-                        contentDescription = null,
+                        contentDescription = stringResource(DesignR.string.more),
                     )
                 }
             }

@@ -816,4 +816,7 @@
     <string name="subscription_traffic_intro_point4_title">Решаете вы</string>
     <string name="subscription_traffic_intro_point4_body">Передумали? Включите «Не записывать историю трафика» в разделе «Ещё о конфиденциальности» или сотрите всё в любой момент одной очисткой.</string>
     <string name="subscription_traffic_intro_got_it">Понятно</string>
+    <string name="a11y_back">Назад</string>
+    <string name="a11y_clear_search">Очистить поиск</string>
+    <string name="a11y_reset_to_auto">Вернуть авто</string>
 </resources>

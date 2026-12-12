@@ -817,4 +817,7 @@
     <string name="subscription_traffic_intro_point4_title">隨時能關、能清</string>
     <string name="subscription_traffic_intro_point4_body">不想記了，去「更多隱私」開啟「不記流量歷史」就行；一鍵清記錄也能隨時把這些刪乾淨。</string>
     <string name="subscription_traffic_intro_got_it">知道了</string>
+    <string name="a11y_back">返回</string>
+    <string name="a11y_clear_search">清除搜尋</string>
+    <string name="a11y_reset_to_auto">恢復自動</string>
 </resources>

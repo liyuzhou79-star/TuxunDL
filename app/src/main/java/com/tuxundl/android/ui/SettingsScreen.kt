@@ -1011,10 +1011,11 @@ private fun ThresholdDialog(
                     val value = text.toIntOrNull()
                     if (value != null) {
                         onConfirm(value.coerceIn(1, 999))
-                    } else {
-                        onDismiss()
                     }
                 },
+                // Empty input cannot confirm (it used to silently
+                // dismiss, looking like the change was saved).
+                enabled = text.isNotEmpty(),
             ) {
                 Text(text = stringResource(DesignR.string.ok))
             }

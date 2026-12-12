@@ -816,4 +816,7 @@
     <string name="subscription_traffic_intro_point4_title">決めるのはあなたです</string>
     <string name="subscription_traffic_intro_point4_body">気が変わったら、「プライバシーの詳細」で「通信量の履歴を記録しない」をオンにできます。ワンタップのクリーンアップでいつでも消せます。</string>
     <string name="subscription_traffic_intro_got_it">わかりました</string>
+    <string name="a11y_back">戻る</string>
+    <string name="a11y_clear_search">検索をクリア</string>
+    <string name="a11y_reset_to_auto">自動に戻す</string>
 </resources>

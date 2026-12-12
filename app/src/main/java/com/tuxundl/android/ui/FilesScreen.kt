@@ -91,7 +91,7 @@ fun FilesScreen(
                         ) {
                             Icon(
                                 painter = painterResource(DesignR.drawable.ic_baseline_add),
-                                contentDescription = null,
+                                contentDescription = stringResource(DesignR.string.import_),
                             )
                         }
                     }
@@ -163,7 +163,7 @@ fun FilesScreen(
                         IconButton(onClick = { state.menuFile = file }) {
                             Icon(
                                 painter = painterResource(DesignR.drawable.ic_baseline_more_vert),
-                                contentDescription = null,
+                                contentDescription = stringResource(DesignR.string.more),
                             )
                         }
                     }
