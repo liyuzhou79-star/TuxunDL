@@ -8,7 +8,9 @@ import androidx.compose.material3.Surface
 import com.tuxundl.android.design.AppSettingsDesign
 import com.tuxundl.android.design.model.DarkMode
 import com.tuxundl.android.service.util.CustomRule
+import com.tuxundl.android.service.util.cnDirectStatusFile
 import com.tuxundl.android.service.util.customRulesFile
+import com.tuxundl.android.service.util.firstInvalidCustomRule
 import com.tuxundl.android.service.util.customRulesStatusFile
 import com.tuxundl.android.service.util.loadCustomRules
 import com.tuxundl.android.service.util.loadInjectStatus
@@ -64,6 +66,25 @@ class RulesActivity : BaseActivity<AppSettingsDesign>() {
                 saveRequests.onReceive { rules ->
                     val uuid = profileUuid ?: return@onReceive
 
+                    // #45 backstop: the editor dialog validates
+                    // before confirming; never persist an invalid
+                    // enabled rule even if a future caller skips
+                    // that check. The on-screen list is re-read
+                    // from disk so it cannot diverge from the file.
+                    val invalid = firstInvalidCustomRule(rules)
+                    if (invalid != null) {
+                        uiState.rules = withContext(Dispatchers.IO) {
+                            loadCustomRules(customRulesFile(uuid))
+                        }
+                        uiState.snackbarHostState.showSnackbar(
+                            // TODO(i18n): rule_invalid_input with
+                            // the rule index; see RulesScreen.
+                            message = "Rule ${invalid.first} is invalid: " +
+                                invalid.second,
+                        )
+                        return@onReceive
+                    }
+
                     withContext(Dispatchers.IO) {
                         saveCustomRules(customRulesFile(uuid), rules)
                     }
@@ -105,6 +126,11 @@ class RulesActivity : BaseActivity<AppSettingsDesign>() {
             }
         } else {
             null
+        }
+
+        // #43: CN direct status rides its own sidecar.
+        uiState.cnDirectNotEffectiveReason = withContext(Dispatchers.IO) {
+            loadInjectStatus(cnDirectStatusFile())?.reason
         }
 
         refreshGroupNames()

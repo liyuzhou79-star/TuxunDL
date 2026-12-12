@@ -7,8 +7,13 @@ import androidx.core.content.getSystemService
 import com.tuxundl.android.common.log.Log
 import com.tuxundl.android.core.Clash
 import com.tuxundl.android.service.util.asSocketAddressText
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import java.net.InetAddress
@@ -35,6 +40,18 @@ class NetworkObserveModule(service: Service) : Module<Network>(service) {
 
     private val networkInfos = ConcurrentHashMap<Network, NetworkInfo>()
 
+    /**
+     * DNS computation + the JNI notify run here, never on the
+     * system's network callback (Binder) thread (#40): the old code
+     * called getNetworkCapabilities and Clash.notifyDnsChanged
+     * inline in onLosing/onLost/onLinkPropertiesChanged, dragging
+     * the system callback behind native work.
+     */
+    private val dnsScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    @Volatile
+    private var active = true
+
     @Volatile
     private var curDnsList = emptyList<String>()
 
@@ -42,12 +59,28 @@ class NetworkObserveModule(service: Service) : Module<Network>(service) {
         override fun onAvailable(network: Network) {
             Log.i("NetworkObserve onAvailable network=$network")
             networkInfos[network] = NetworkInfo()
+            // #40: a new network must refresh the core's system
+            // DNS even when no LinkProperties event follows (or it
+            // arrived before this callback registered the network).
+            // Read the link properties on IO and notify from there.
+            dnsScope.launch {
+                val dns = try {
+                    connectivity.getLinkProperties(network)?.dnsServers
+                } catch (e: Exception) {
+                    Log.w("NetworkObserve getLinkProperties failed", e)
+                    null
+                }
+                if (dns != null) {
+                    networkInfos[network]?.dnsList = dns
+                }
+                notifyDnsChange()
+            }
         }
 
         override fun onLosing(network: Network, maxMsToLive: Int) {
             Log.i("NetworkObserve onLosing network=$network")
             networkInfos[network]?.losingMs = System.currentTimeMillis() + maxMsToLive
-            notifyDnsChange()
+            dnsScope.launch { notifyDnsChange() }
 
             networks.trySend(network)
         }
@@ -55,7 +88,7 @@ class NetworkObserveModule(service: Service) : Module<Network>(service) {
         override fun onLost(network: Network) {
             Log.i("NetworkObserve onLost network=$network")
             networkInfos.remove(network)
-            notifyDnsChange()
+            dnsScope.launch { notifyDnsChange() }
 
             networks.trySend(network)
         }
@@ -63,7 +96,7 @@ class NetworkObserveModule(service: Service) : Module<Network>(service) {
         override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
             Log.i("NetworkObserve onLinkPropertiesChanged network=$network $linkProperties")
             networkInfos[network]?.dnsList = linkProperties.dnsServers
-            notifyDnsChange()
+            dnsScope.launch { notifyDnsChange() }
 
             networks.trySend(network)
         }
@@ -116,11 +149,18 @@ class NetworkObserveModule(service: Service) : Module<Network>(service) {
         } + (if (entry.value.isAvailable()) 0 else 10)
     }
 
+    /** Runs on [dnsScope] (IO), never on the callback thread. */
     private fun notifyDnsChange() {
+        if (!active) return
+
         val dnsList = (networkInfos.asSequence().minByOrNull { networkToInt(it) }?.value?.dnsList
             ?: emptyList()).map { x -> x.asSocketAddressText(53) }
         val prevDnsList = curDnsList
-        if (dnsList.isNotEmpty() && prevDnsList != dnsList) {
+        // #46: becoming empty is a change too. The old non-empty
+        // guard kept the previous network's DNS in the core after
+        // losing it (or moving to a network with no DNS), so
+        // queries kept going to a dead or foreign resolver.
+        if (prevDnsList != dnsList) {
             Log.i("notifyDnsChange $prevDnsList -> $dnsList")
             curDnsList = dnsList
             Clash.notifyDnsChanged(dnsList)
@@ -145,9 +185,16 @@ class NetworkObserveModule(service: Service) : Module<Network>(service) {
             }
         } finally {
             withContext(NonCancellable) {
+                // Stop queued DNS work first so a late IO notify
+                // cannot resurrect system DNS after the clear
+                // below (#40/#46).
+                active = false
+                dnsScope.cancel()
+
                 unregister()
 
                 Log.i("NetworkObserve dns = []")
+                curDnsList = emptyList()
                 Clash.notifyDnsChanged(emptyList())
             }
         }

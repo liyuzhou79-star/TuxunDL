@@ -107,6 +107,15 @@ class ClashManager(private val context: Context) : IClashManager,
 
     override fun clearOverride(slot: Clash.OverrideSlot) {
         Clash.clearOverride(slot)
+
+        // #21: resetting the persist override used to notify
+        // nobody, so the running core kept the old override until
+        // the next connect and the reset looked like a no-op.
+        // Session clears stay silent: they are runtime teardown
+        // (Tor/mode), not a user settings change.
+        if (slot == Clash.OverrideSlot.Persist) {
+            context.sendOverrideChanged()
+        }
     }
 
     override suspend fun healthCheck(group: String, url: String) {

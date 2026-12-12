@@ -75,6 +75,169 @@ fun saveCustomDns(file: File, settings: CustomDnsSettings) {
     file.writeText(item.toString())
 }
 
+/**
+ * One invalid custom DNS entry (#44): [field] is "nameserver" or
+ * "fallback", [line] is the 1-based line in that field's list (the
+ * editor validates the raw text first so blank lines keep their
+ * numbers; this list-based check is the backstop for saves and
+ * injection), [value] is the offending entry as entered.
+ */
+data class DnsAddressError(val field: String, val line: Int, val value: String)
+
+/** Every invalid entry in [settings], nameserver column first. */
+fun validateCustomDns(settings: CustomDnsSettings): List<DnsAddressError> =
+    settings.nameservers.mapIndexedNotNull { index, value ->
+        if (isValidDnsAddress(value)) null
+        else DnsAddressError("nameserver", index + 1, value)
+    } + settings.fallback.mapIndexedNotNull { index, value ->
+        if (isValidDnsAddress(value)) null
+        else DnsAddressError("fallback", index + 1, value)
+    }
+
+private val DNS_SCHEMES = setOf(
+    "udp", "tcp", "tls", "quic", "https", "http", "system", "dhcp",
+)
+
+/**
+ * Whether [raw] is a DNS server address mihomo can parse (#44):
+ * a plain IPv4/IPv6 address or fully-qualified hostname, optionally
+ * with a port, or a scheme URL (udp/tcp/tls/quic/https/http, plus
+ * system:// and dhcp://interface), optionally with a `#proxy` /
+ * `#interface` fragment. Single labels ("abc"), non-numeric ports
+ * ("foo:bar"), braces, quotes, commas and whitespace are rejected
+ * here instead of failing the whole profile load in the core with
+ * an error that names no line.
+ */
+fun isValidDnsAddress(raw: String): Boolean {
+    val value = raw.trim()
+    if (value.isEmpty() || value != raw) return false
+    // Brackets are left to the host checks below (legal only around
+    // an IPv6 literal); everything here can never appear in a DNS
+    // server address.
+    if (value.any { it.isWhitespace() || it in ",{}'\"" }) return false
+
+    // Fragment (#proxy group / #interface) and query parameters are
+    // mihomo suffixes; validate the address in front of them.
+    val base = value.substringBefore('#').substringBefore('?')
+    if (base.isEmpty()) return false
+
+    val schemeEnd = base.indexOf("://")
+    if (schemeEnd >= 0) {
+        val scheme = base.substring(0, schemeEnd).lowercase()
+        if (scheme !in DNS_SCHEMES) return false
+
+        val rest = base.substring(schemeEnd + 3)
+        if (scheme == "system") return rest.isEmpty()
+        if (scheme == "dhcp") {
+            return rest.isNotEmpty() && rest.all { it.isLetterOrDigit() || it in "._-" }
+        }
+
+        val authority = rest.substringBefore('/')
+        val path = rest.substring(authority.length)
+        if (scheme != "https" && scheme != "http" && path.isNotEmpty()) return false
+
+        return isValidDnsHostPort(authority, allowLocalhost = true)
+    }
+
+    if (base.startsWith("[")) {
+        val close = base.indexOf(']')
+        if (close < 0) return false
+        if (!isValidIpv6(base.substring(1, close))) return false
+
+        val tail = base.substring(close + 1)
+        return tail.isEmpty() || (tail.startsWith(":") && isValidPort(tail.substring(1)))
+    }
+
+    // A bare IPv6 literal contains several colons and no port.
+    if (base.count { it == ':' } >= 2) return isValidIpv6(base)
+
+    return isValidDnsHostPort(base, allowLocalhost = false)
+}
+
+private fun isValidPort(text: String): Boolean {
+    if (text.isEmpty() || text.any { !it.isDigit() }) return false
+    val port = text.toIntOrNull() ?: return false
+    return port in 1..65535
+}
+
+private fun isValidDnsHostPort(authority: String, allowLocalhost: Boolean): Boolean {
+    if (authority.isEmpty() || '@' in authority) return false
+
+    val host: String
+    val colon = authority.lastIndexOf(':')
+    if (colon >= 0) {
+        host = authority.substring(0, colon)
+        if (!isValidPort(authority.substring(colon + 1))) return false
+    } else {
+        host = authority
+    }
+
+    if (host.startsWith("[") && host.endsWith("]")) {
+        return isValidIpv6(host.substring(1, host.length - 1))
+    }
+    if (isValidIpv4(host)) return true
+    if (allowLocalhost && host == "localhost") return true
+
+    return isValidHostname(host)
+}
+
+private fun isValidIpv4(host: String): Boolean {
+    val parts = host.split('.')
+    if (parts.size != 4) return false
+    return parts.all { part ->
+        part.isNotEmpty() && part.length <= 3 &&
+            part.all { it.isDigit() } &&
+            (part.toIntOrNull() ?: -1) in 0..255
+    }
+}
+
+private fun isValidIpv6(host: String): Boolean {
+    if (host.isEmpty() || host.count { it == ':' } < 2) return false
+    if (host.contains(":::")) return false
+
+    val halves = host.split("::")
+    if (halves.size > 2) return false
+
+    var groups = 0
+    for (half in halves) {
+        if (half.isEmpty()) continue
+        for (group in half.split(':')) {
+            if (group.isEmpty()) return false
+            if (group.contains('.')) {
+                // Embedded IPv4 tail counts as two groups.
+                if (!isValidIpv4(group)) return false
+                groups += 2
+            } else {
+                if (group.length > 4 || group.any { it !in '0'..'9' && it !in 'a'..'f' && it !in 'A'..'F' }) {
+                    return false
+                }
+                groups += 1
+            }
+        }
+    }
+
+    return if (halves.size == 2) groups < 8 else groups == 8
+}
+
+private fun isValidHostname(host: String): Boolean {
+    // A DNS server hostname must be fully qualified: a bare label
+    // like "abc" resolves through search domains, which is exactly
+    // the leak-shaped ambiguity #44 rejects.
+    if ('.' !in host || host.length > 253) return false
+    if (host.startsWith(".") || host.endsWith(".")) return false
+
+    val labels = host.split('.')
+    if (labels.any { label ->
+            label.isEmpty() || label.length > 63 ||
+                label.startsWith("-") || label.endsWith("-") ||
+                label.any { !it.isLetterOrDigit() && it != '-' }
+        }
+    ) return false
+
+    val tld = labels.last()
+    return tld.length >= 2 && tld.any { it.isLetter() }
+}
+
 private fun JSONArray?.toStringList(): List<String> {
     if (this == null) return emptyList()
 
@@ -114,18 +277,73 @@ private val DNS_KEY_LINE = Regex("""^dns\s*:\s*(#.*)?$""")
  * "nothing to inject".
  */
 fun injectCustomDns(context: Context, profileDir: File): InjectResult {
-    val result = injectDnsInner(context, profileDir)
-    recordInjectStatus(context.customDnsStatusFile(), result)
-    return result
+    val outcome = injectDnsInner(context, profileDir)
+    recordInjectStatus(context.customDnsStatusFile(), outcome.result)
+    // The anti-leak bypass clearing (#30) gets its own sidecar so
+    // the anti-leak row and the custom DNS page never blame each
+    // other's skip. Applied (including anti-leak off) deletes it.
+    recordInjectStatus(context.dnsAntiLeakStatusFile(), outcome.antiLeakResult)
+    return outcome.result
 }
 
-private fun injectDnsInner(context: Context, profileDir: File): InjectResult {
+private class DnsInjectOutcome(
+    val result: InjectResult,
+    val antiLeakResult: InjectResult,
+)
+
+/**
+ * Whether the DNS anti-leak preset is in the persist override
+ * (#30): respect-rules=true is written only by the preset (the
+ * override page has no row for it), and reading override.json
+ * directly is the cross-process-safe signal — the switch itself
+ * lives in the app process's preferences.
+ */
+private fun isDnsAntiLeakPresetActive(context: Context): Boolean = try {
+    val file = context.filesDir.resolve("clash/override.json")
+    if (!file.exists()) {
+        false
+    } else {
+        JSONObject(file.readText())
+            .optJSONObject("dns")
+            ?.optBoolean("respect-rules", false) == true
+    }
+} catch (e: Exception) {
+    Log.w("Read override for DNS anti-leak state failed: $e", e)
+    false
+}
+
+private fun injectDnsInner(context: Context, profileDir: File): DnsInjectOutcome {
     try {
         val configFile = profileDir.resolve("config.yaml")
 
-        if (!configFile.exists()) return InjectResult.Applied
+        if (!configFile.exists()) {
+            return DnsInjectOutcome(InjectResult.Applied, InjectResult.Applied)
+        }
 
         val settings = loadCustomDnsStrict(context, context.customDnsFile())
+        val antiLeakActive = isDnsAntiLeakPresetActive(context)
+
+        // #44 injection backstop: an invalid address that reached
+        // the file without the editor's save check (backup restore,
+        // hand-edited JSON) fails the load with the field and line
+        // named, instead of the core rejecting the whole profile
+        // with an error that points nowhere.
+        if (settings.enabled) {
+            val errors = validateCustomDns(settings)
+            if (errors.isNotEmpty()) {
+                val first = errors.first()
+                Log.w(
+                    "Custom DNS invalid ${first.field} line ${first.line}: ${first.value}",
+                )
+                // TODO(i18n): new key custom_dns_invalid_address
+                // (service, %1$s field, %2$d line) replaces this
+                // placeholder in the wrap; see leg C report.
+                val failed = InjectResult.Failed(
+                    context.getString(R.string.custom_dns_inject_failed),
+                )
+                return DnsInjectOutcome(failed, failed)
+            }
+        }
 
         val original = configFile.readText()
         val lines = original.split("\n")
@@ -141,10 +359,32 @@ private fun injectDnsInner(context: Context, profileDir: File): InjectResult {
         val nameservers = settings.nameservers.sanitized()
         val fallback = settings.fallback.sanitized()
 
+        val customActive = settings.enabled &&
+            (nameservers.isNotEmpty() || fallback.isNotEmpty())
+
         var result: InjectResult = InjectResult.Applied
-        if (settings.enabled && (nameservers.isNotEmpty() || fallback.isNotEmpty())) {
-            if (!insertDnsBlock(lines, nameservers, fallback)) {
-                result = InjectResult.Skipped(context.getString(R.string.custom_dns_streaming_skip))
+        var antiLeakResult: InjectResult = InjectResult.Applied
+        if (customActive || antiLeakActive) {
+            // #30: while either feature owns DNS, the profile's
+            // bypass fields (nameserver-policy / default-nameserver
+            // / direct-nameserver) are commented out and a plain
+            // bootstrap default-nameserver is written, so no
+            // resolution path routes around the chosen servers.
+            // Anti-leak alone (custom DNS off) still gets this
+            // block; the preset lists themselves live in the
+            // override and are not duplicated here.
+            val inserted = insertDnsBlock(
+                lines,
+                nameservers = if (customActive) nameservers else emptyList(),
+                fallback = if (customActive) fallback else emptyList(),
+                manageServerLists = customActive,
+            )
+            if (!inserted) {
+                val skipped = InjectResult.Skipped(
+                    context.getString(R.string.custom_dns_streaming_skip),
+                )
+                if (customActive) result = skipped
+                if (antiLeakActive) antiLeakResult = skipped
             }
         } else if (settings.enabled) {
             // On but nothing to write: a soft skip, not a failure —
@@ -159,7 +399,7 @@ private fun injectDnsInner(context: Context, profileDir: File): InjectResult {
             configFile.writeText(updated)
         }
 
-        return result
+        return DnsInjectOutcome(result, antiLeakResult)
     } catch (e: Exception) {
         Log.w("Inject custom DNS failed: $e", e)
         // The strict loader already phrases its own failure in plain
@@ -169,7 +409,8 @@ private fun injectDnsInner(context: Context, profileDir: File): InjectResult {
         } else {
             context.getString(R.string.custom_dns_inject_failed)
         }
-        return InjectResult.Failed(reason)
+        val failed = InjectResult.Failed(reason)
+        return DnsInjectOutcome(failed, failed)
     }
 }
 
@@ -239,10 +480,20 @@ private fun sectionEnd(lines: List<String>, start: Int): Int {
     return lines.size
 }
 
+/**
+ * Plain direct resolvers written as default-nameserver whenever the
+ * bypass fields are cleared (#30): they only bootstrap resolution
+ * of the chosen servers' own hostnames (DoH endpoints), the same
+ * role the anti-leak preset's proxy-server-nameserver fill plays.
+ * Keep in step with DnsAntiLeak's preset direct list.
+ */
+private val BOOTSTRAP_DEFAULT_NAMESERVER = listOf("223.5.5.5", "119.29.29.29")
+
 private fun insertDnsBlock(
     lines: MutableList<String>,
     nameservers: List<String>,
     fallback: List<String>,
+    manageServerLists: Boolean,
 ): Boolean {
     var dnsIndex = lines.indexOfFirst { DNS_KEY.matches(it) }
 
@@ -270,7 +521,20 @@ private fun insertDnsBlock(
     }
 
     val pad = " ".repeat(childIndent)
-    val keyName = Regex("""(enable|nameserver|fallback)\s*:.*""")
+    // Managed keys are commented out and (where listed below)
+    // rewritten inside the block. The bypass fields are always
+    // managed here (#30); enable/nameserver/fallback only when
+    // custom DNS owns the lists — anti-leak alone must not strip
+    // the profile's lists, its preset supersedes them through the
+    // override instead.
+    val keyName = if (manageServerLists) {
+        Regex(
+            """(enable|nameserver|fallback|nameserver-policy|""" +
+                """default-nameserver|direct-nameserver)\s*:.*""",
+        )
+    } else {
+        Regex("""(nameserver-policy|default-nameserver|direct-nameserver)\s*:.*""")
+    }
 
     fun isManagedKey(line: String): Boolean =
         line.startsWith(pad) &&
@@ -308,15 +572,19 @@ private fun insertDnsBlock(
     }
 
     val block = mutableListOf(pad + CUSTOM_DNS_BEGIN)
-    block += pad + "enable: true"
-    if (nameservers.isNotEmpty()) {
-        block += pad + "nameserver:"
-        nameservers.mapTo(block) { "$pad  - $it" }
+    if (manageServerLists) {
+        block += pad + "enable: true"
+        if (nameservers.isNotEmpty()) {
+            block += pad + "nameserver:"
+            nameservers.mapTo(block) { "$pad  - $it" }
+        }
+        if (fallback.isNotEmpty()) {
+            block += pad + "fallback:"
+            fallback.mapTo(block) { "$pad  - $it" }
+        }
     }
-    if (fallback.isNotEmpty()) {
-        block += pad + "fallback:"
-        fallback.mapTo(block) { "$pad  - $it" }
-    }
+    block += pad + "default-nameserver:"
+    BOOTSTRAP_DEFAULT_NAMESERVER.mapTo(block) { "$pad  - $it" }
     block += pad + CUSTOM_DNS_END
 
     lines.addAll(dnsIndex + 1, block)

@@ -8,6 +8,7 @@ import com.tuxundl.android.service.store.ServiceStore
 import com.tuxundl.android.service.util.CustomDnsSettings
 import com.tuxundl.android.service.util.customDnsFile
 import com.tuxundl.android.service.util.customDnsStatusFile
+import com.tuxundl.android.service.util.dnsAntiLeakStatusFile
 import com.tuxundl.android.service.util.importedDir
 import com.tuxundl.android.service.util.loadCustomDns
 import com.tuxundl.android.service.util.loadInjectStatus
@@ -63,12 +64,17 @@ data class DnsAntiLeakState(
  * still resolve outside the tunnel under respect-rules. IPv6 fields
  * are never touched; fake-ip IPv6 follows the existing IPv6 switch.
  *
- * When custom DNS is active it owns nameserver/fallback (it splices
- * them into the profile at load), so the preset does not write those
- * two fields. If custom DNS is later turned off while anti-leak is
- * on, the preset server lists are written then (extending the
- * snapshot with the values they replace) instead of silently leaving
- * the old lists in effect under an "on" switch.
+ * When custom DNS is active it owns the server column(s) it filled
+ * in (it splices them into the profile at load, per column #30), so
+ * the preset writes only the column custom DNS does not own. If
+ * custom DNS later stops owning a column while anti-leak is on, the
+ * preset list is written then (extending the snapshot with the
+ * values it replaces) instead of silently leaving the old list in
+ * effect under an "on" switch. The bypass fields
+ * (nameserver-policy in the override, plus the profile's policy /
+ * default-nameserver / direct-nameserver at injection time) are
+ * cleared while the switch is on so no resolution path routes
+ * around the preset (#30).
  */
 object DnsAntiLeak {
     private val PRESET_NAMESERVER = listOf(
@@ -93,6 +99,12 @@ object DnsAntiLeak {
     private const val FIELD_NAMESERVER = "nameServer"
     private const val FIELD_FALLBACK = "fallback"
     private const val FIELD_PROXY_SERVER_NAMESERVER = "proxyServerNameserver"
+    private const val FIELD_NAMESERVER_POLICY = "nameserverPolicy"
+    private const val FIELD_DEFAULT_NAMESERVER = "defaultNameserver"
+
+    /** Snapshot pending markers (#20), see [Snapshot.pending]. */
+    private const val PENDING_ENABLE = "enable"
+    private const val PENDING_DISABLE = "disable"
 
     /** Serializes load/setEnabled/checks so they cannot interleave. */
     private val mutex = Mutex()
@@ -114,10 +126,21 @@ object DnsAntiLeak {
         var nameServer: List<String>? = null,
         var fallback: List<String>? = null,
         var proxyServerNameserver: List<String>? = null,
+        var nameserverPolicy: Map<String, String>? = null,
+        var defaultNameserver: List<String>? = null,
+        /**
+         * Half-finished enable/disable marker (#20): the snapshot
+         * (with this set) is persisted BEFORE the override is
+         * touched and cleared only after the switch itself is
+         * written, so a process death in between is recognised by
+         * reconcile and completed instead of losing the snapshot
+         * or inverting the state. Null = settled.
+         */
+        var pending: String? = null,
     )
 
     suspend fun load(context: Context): DnsAntiLeakState = mutex.withLock {
-        reconcileLocked(context, customDnsActiveOverride = null)
+        reconcileLocked(context, customDnsOverride = null)
         stateLocked(context)
     }
 
@@ -146,9 +169,52 @@ object DnsAntiLeak {
             if (!uiStore.privacyDnsAntiLeak) return@withLock
 
             val snapshot = decodeSnapshot(uiStore.privacyDnsAntiLeakSnapshot)
-            if (snapshot == null || !matchesPreset(configuration, snapshot.written)) {
+            // A pending enable/disable is completed by reconcile,
+            // not judged as a manual edit (#20).
+            if (snapshot?.pending != null) return@withLock
+            if (snapshot == null ||
+                !matchesPreset(context, configuration, snapshot.written)
+            ) {
                 markManuallyModifiedLocked(uiStore)
             }
+        }
+    }
+
+    /**
+     * Hook for the network settings page's DNS hijacking switch
+     * (#21/#66): turning hijacking off by hand while anti-leak is
+     * on is a manual modification — the switch turns itself off
+     * and the snapshot is voided, so a later disable cannot write
+     * the snapshotted hijacking value back over the user's choice.
+     * Turning it on changes nothing (the preset wants it on).
+     */
+    suspend fun onDnsHijackingChanged(context: Context, enabled: Boolean) {
+        if (enabled) return
+        mutex.withLock {
+            val uiStore = UiStore(context)
+            if (!uiStore.privacyDnsAntiLeak) return@withLock
+            val snapshot = decodeSnapshot(uiStore.privacyDnsAntiLeakSnapshot)
+            if (snapshot?.pending != null) return@withLock
+            markManuallyModifiedLocked(uiStore)
+        }
+    }
+
+    /**
+     * Hook for the override reset paths (#21): clearing the persist
+     * override removes the preset, so an anti-leak switch that is
+     * still on would be claiming protection that no longer exists.
+     * Turn it off as manually modified; the user's reset values
+     * (none) and dnsHijacking are left exactly as they are.
+     */
+    suspend fun onOverrideReset(context: Context) {
+        mutex.withLock {
+            val uiStore = UiStore(context)
+            if (!uiStore.privacyDnsAntiLeak &&
+                decodeSnapshot(uiStore.privacyDnsAntiLeakSnapshot)?.pending == null
+            ) {
+                return@withLock
+            }
+            markManuallyModifiedLocked(uiStore)
         }
     }
 
@@ -164,28 +230,47 @@ object DnsAntiLeak {
      */
     suspend fun onCustomDnsSaved(context: Context, settings: CustomDnsSettings) {
         mutex.withLock {
-            reconcileLocked(context, customDnsActiveOverride = settings.isActive())
+            reconcileLocked(context, customDnsOverride = settings)
         }
     }
 
     private suspend fun enableLocked(context: Context) {
         val uiStore = UiStore(context)
-        val customActive = readCustomDnsActive(context)
+        val custom = readCustomDns(context)
         val configuration = withClash { queryOverride(Clash.OverrideSlot.Persist) }
 
         // Re-enabling while already on (e.g. re-applying the preset)
         // keeps the original snapshot: capturing the current values
         // would snapshot the preset itself and "restore" it later.
-        val snapshot = if (uiStore.privacyDnsAntiLeak) {
-            decodeSnapshot(uiStore.privacyDnsAntiLeakSnapshot)
+        // A pending snapshot is kept for the same reason. A settled
+        // snapshot left behind with the switch off is stale and is
+        // captured over.
+        val existing = decodeSnapshot(uiStore.privacyDnsAntiLeakSnapshot)
+        val snapshot = if (uiStore.privacyDnsAntiLeak || existing?.pending != null) {
+            existing
         } else {
             null
         } ?: captureSnapshot(context, configuration)
 
-        applyPreset(configuration, customActive, snapshot)
+        applyPreset(
+            configuration,
+            customNameserverActive = custom.nameserverActive(),
+            customFallbackActive = custom.fallbackActive(),
+            snapshot = snapshot,
+        )
+
+        // #20 ordering: snapshot + pending marker first, then the
+        // override, then dnsHijacking, and only then the switch.
+        // Death anywhere in between leaves a pending snapshot that
+        // reconcile completes; the old order (override first,
+        // snapshot last) lost the original values for good.
+        snapshot.pending = PENDING_ENABLE
+        uiStore.privacyDnsAntiLeakSnapshot = encodeSnapshot(snapshot)
+
         withClash { patchOverride(Clash.OverrideSlot.Persist, configuration) }
         ServiceStore(context).dnsHijacking = true
 
+        snapshot.pending = null
         uiStore.privacyDnsAntiLeakSnapshot = encodeSnapshot(snapshot)
         uiStore.privacyDnsAntiLeak = true
         uiStore.privacyDnsAntiLeakManualModified = false
@@ -193,10 +278,17 @@ object DnsAntiLeak {
 
     private suspend fun disableLocked(context: Context) {
         val uiStore = UiStore(context)
-        if (!uiStore.privacyDnsAntiLeak) return
-
         val snapshot = decodeSnapshot(uiStore.privacyDnsAntiLeakSnapshot)
+        if (!uiStore.privacyDnsAntiLeak && snapshot?.pending == null) return
+
         if (snapshot != null) {
+            // #20 ordering, mirrored: pending marker first, then
+            // restore, then the switch. Death after the restore
+            // used to leave the switch on over restored values,
+            // which reconcile then misjudged as a manual edit.
+            snapshot.pending = PENDING_DISABLE
+            uiStore.privacyDnsAntiLeakSnapshot = encodeSnapshot(snapshot)
+
             val configuration = withClash { queryOverride(Clash.OverrideSlot.Persist) }
             restoreSnapshot(configuration, snapshot)
             withClash { patchOverride(Clash.OverrideSlot.Persist, configuration) }
@@ -212,46 +304,93 @@ object DnsAntiLeak {
 
     /**
      * Bring the stored switch in line with reality before reporting
-     * it: a written preset field that no longer matches (edited on
-     * some path that did not call [checkManualModification], override
-     * reset, backup restore) turns the switch off as manually
-     * modified; custom DNS having been turned off since enabling
-     * gets the preset server lists written (snapshot extended).
+     * it: a half-finished enable/disable (pending snapshot, #20) is
+     * completed first; a written preset field that no longer
+     * matches — including dnsHijacking turned off elsewhere
+     * (#66) — turns the switch off as manually modified; a server
+     * column custom DNS no longer owns (#30, per column), or a
+     * bypass field an older snapshot never covered, gets the
+     * preset written with the snapshot extended.
      */
     private suspend fun reconcileLocked(
         context: Context,
-        customDnsActiveOverride: Boolean?,
+        customDnsOverride: CustomDnsSettings?,
     ) {
         val uiStore = UiStore(context)
+        val snapshot = decodeSnapshot(uiStore.privacyDnsAntiLeakSnapshot)
+
+        when (snapshot?.pending) {
+            PENDING_ENABLE -> {
+                // The user pressed enable and the process died
+                // mid-write: finish it rather than rolling back a
+                // choice that was already made.
+                enableLocked(context)
+                return
+            }
+            PENDING_DISABLE -> {
+                disableLocked(context)
+                return
+            }
+        }
+
         if (!uiStore.privacyDnsAntiLeak) return
 
-        val snapshot = decodeSnapshot(uiStore.privacyDnsAntiLeakSnapshot)
         if (snapshot == null) {
             markManuallyModifiedLocked(uiStore)
             return
         }
 
-        val customActive = customDnsActiveOverride ?: readCustomDnsActive(context)
+        val custom = customDnsOverride ?: readCustomDns(context)
         val configuration = withClash { queryOverride(Clash.OverrideSlot.Persist) }
 
-        if (!matchesPreset(configuration, snapshot.written)) {
+        if (!matchesPreset(context, configuration, snapshot.written)) {
             markManuallyModifiedLocked(uiStore)
             return
         }
 
-        val serversMissing = FIELD_NAMESERVER !in snapshot.written ||
-            FIELD_FALLBACK !in snapshot.written
-        if (!customActive && serversMissing) {
-            // Custom DNS owned the lists at enable time and no longer
-            // does: snapshot what is there now, then write the preset.
-            if (FIELD_NAMESERVER !in snapshot.written) {
-                snapshot.nameServer = configuration.dns.nameServer
+        // What the preset still owes: a column custom DNS owned at
+        // enable time and no longer does (#30), the bypass policy
+        // an older snapshot never wrote, or a bootstrap list that
+        // is still unset. Snapshot whatever is there now before
+        // overwriting it, under the same pending ordering (#20).
+        val nameserverMissing = FIELD_NAMESERVER !in snapshot.written &&
+            !custom.nameserverActive()
+        val fallbackMissing = FIELD_FALLBACK !in snapshot.written &&
+            !custom.fallbackActive()
+        val policyMissing = FIELD_NAMESERVER_POLICY !in snapshot.written
+        val defaultMissing = FIELD_DEFAULT_NAMESERVER !in snapshot.written &&
+            configuration.dns.defaultServer.isNullOrEmpty()
+        val proxyServerMissing =
+            FIELD_PROXY_SERVER_NAMESERVER !in snapshot.written &&
+                configuration.dns.proxyServerNameserver.isNullOrEmpty()
+
+        if (nameserverMissing || fallbackMissing || policyMissing ||
+            defaultMissing || proxyServerMissing
+        ) {
+            if (nameserverMissing) snapshot.nameServer = configuration.dns.nameServer
+            if (fallbackMissing) snapshot.fallback = configuration.dns.fallback
+            if (policyMissing) {
+                snapshot.nameserverPolicy = configuration.dns.nameserverPolicy
             }
-            if (FIELD_FALLBACK !in snapshot.written) {
-                snapshot.fallback = configuration.dns.fallback
+            if (defaultMissing) {
+                snapshot.defaultNameserver = configuration.dns.defaultServer
             }
-            applyPreset(configuration, customDnsActive = false, snapshot)
+            if (proxyServerMissing) {
+                snapshot.proxyServerNameserver =
+                    configuration.dns.proxyServerNameserver
+            }
+
+            applyPreset(
+                configuration,
+                customNameserverActive = custom.nameserverActive(),
+                customFallbackActive = custom.fallbackActive(),
+                snapshot = snapshot,
+            )
+
+            snapshot.pending = PENDING_ENABLE
+            uiStore.privacyDnsAntiLeakSnapshot = encodeSnapshot(snapshot)
             withClash { patchOverride(Clash.OverrideSlot.Persist, configuration) }
+            snapshot.pending = null
             uiStore.privacyDnsAntiLeakSnapshot = encodeSnapshot(snapshot)
         }
     }
@@ -265,14 +404,22 @@ object DnsAntiLeak {
     private suspend fun stateLocked(context: Context): DnsAntiLeakState {
         val uiStore = UiStore(context)
         val enabled = uiStore.privacyDnsAntiLeak
-        val customActive = readCustomDnsActive(context)
+        val customActive = readCustomDns(context).isActive()
 
-        // The sidecar only describes the custom DNS injection, so it
-        // only makes anti-leak "not effective" while custom DNS owns
-        // the server lists. No sidecar (never injected, or last
+        // Two sidecars can flag "not effective": the custom DNS
+        // injection (only while custom DNS owns a server column)
+        // and the anti-leak bypass-field clearing (#30, flow-style
+        // dns: section). No sidecar (never injected, or last
         // injection applied) means nothing to flag — not a guess.
-        val notEffective = enabled && customActive && withContext(Dispatchers.IO) {
-            loadInjectStatus(context.customDnsStatusFile()) != null
+        // A direct-nameserver sitting in override.json is a third
+        // case: it is unknown to the override model, so the preset
+        // cannot clear it (#22 carries it over); flag it instead
+        // of claiming protection it bypasses.
+        val notEffective = enabled && withContext(Dispatchers.IO) {
+            (customActive &&
+                loadInjectStatus(context.customDnsStatusFile()) != null) ||
+                loadInjectStatus(context.dnsAntiLeakStatusFile()) != null ||
+                overrideHasDirectNameserver(context)
         }
 
         val noProxyTarget = enabled && withContext(Dispatchers.IO) {
@@ -322,18 +469,36 @@ object DnsAntiLeak {
         return matchTarget in definedNames
     }
 
-    private suspend fun readCustomDnsActive(context: Context): Boolean =
+    private suspend fun readCustomDns(context: Context): CustomDnsSettings =
         withContext(Dispatchers.IO) {
-            loadCustomDns(context.customDnsFile()).isActive()
+            loadCustomDns(context.customDnsFile())
         }
 
     /**
-     * Custom DNS only owns the server lists when it would actually
-     * inject something: on, with at least one list filled in. On but
-     * empty injects nothing, so the preset writes its lists instead.
+     * Custom DNS owns a server column only when it would actually
+     * inject that column (#30, per column): on, with that list
+     * filled in. A column it does not own is filled by the preset
+     * instead of silently keeping the subscription's servers.
      */
+    private fun CustomDnsSettings.nameserverActive(): Boolean =
+        enabled && nameservers.isNotEmpty()
+
+    private fun CustomDnsSettings.fallbackActive(): Boolean =
+        enabled && fallback.isNotEmpty()
+
     private fun CustomDnsSettings.isActive(): Boolean =
-        enabled && (nameservers.isNotEmpty() || fallback.isNotEmpty())
+        nameserverActive() || fallbackActive()
+
+    /** See the notEffective note in [stateLocked]. */
+    private fun overrideHasDirectNameserver(context: Context): Boolean = try {
+        val file = context.filesDir.resolve("clash/override.json")
+        file.exists() && JSONObject(file.readText())
+            .optJSONObject("dns")
+            ?.optJSONArray("direct-nameserver")
+            ?.let { it.length() > 0 } == true
+    } catch (e: Exception) {
+        false
+    }
 
     private fun captureSnapshot(
         context: Context,
@@ -346,12 +511,21 @@ object DnsAntiLeak {
         nameServer = configuration.dns.nameServer,
         fallback = configuration.dns.fallback,
         proxyServerNameserver = configuration.dns.proxyServerNameserver,
+        nameserverPolicy = configuration.dns.nameserverPolicy,
+        defaultNameserver = configuration.dns.defaultServer,
     )
 
-    /** Write the preset into [configuration], recording written fields. */
+    /**
+     * Write the preset into [configuration], recording written
+     * fields. Server columns are decided per column (#30): a
+     * column custom DNS owns is left to the injection, the other
+     * is preset-filled here instead of keeping the subscription's
+     * servers under an "on" switch.
+     */
     private fun applyPreset(
         configuration: ConfigurationOverride,
-        customDnsActive: Boolean,
+        customNameserverActive: Boolean,
+        customFallbackActive: Boolean,
         snapshot: Snapshot,
     ) {
         val dns = configuration.dns
@@ -365,17 +539,32 @@ object DnsAntiLeak {
         dns.respectRules = true
         snapshot.written += FIELD_RESPECT_RULES
 
-        if (!customDnsActive) {
+        if (!customNameserverActive) {
             dns.nameServer = PRESET_NAMESERVER
             snapshot.written += FIELD_NAMESERVER
+        }
 
+        if (!customFallbackActive) {
             dns.fallback = PRESET_FALLBACK
             snapshot.written += FIELD_FALLBACK
         }
 
-        // Keep the user's own proxy-server-nameserver (direct node
-        // resolution); only fill in direct resolvers when unset, so
-        // respect-rules cannot pull node domains into the tunnel.
+        // Bypass field (#30): a nameserver-policy in the override
+        // would route chosen domains to chosen servers around the
+        // preset. Clear it (snapshotted, restored on disable); the
+        // profile's own policy is commented out at injection time.
+        dns.nameserverPolicy = emptyMap()
+        snapshot.written += FIELD_NAMESERVER_POLICY
+
+        // Keep the user's own default-nameserver / proxy-server-
+        // nameserver (plain bootstrap + direct node resolution);
+        // only fill in direct resolvers when unset, so DoH
+        // hostnames and node domains still resolve outside the
+        // tunnel under respect-rules.
+        if (dns.defaultServer.isNullOrEmpty()) {
+            dns.defaultServer = PRESET_PROXY_SERVER_NAMESERVER
+            snapshot.written += FIELD_DEFAULT_NAMESERVER
+        }
         if (dns.proxyServerNameserver.isNullOrEmpty()) {
             dns.proxyServerNameserver = PRESET_PROXY_SERVER_NAMESERVER
             snapshot.written += FIELD_PROXY_SERVER_NAMESERVER
@@ -400,13 +589,27 @@ object DnsAntiLeak {
         if (FIELD_PROXY_SERVER_NAMESERVER in snapshot.written) {
             dns.proxyServerNameserver = snapshot.proxyServerNameserver
         }
+        if (FIELD_NAMESERVER_POLICY in snapshot.written) {
+            dns.nameserverPolicy = snapshot.nameserverPolicy
+        }
+        if (FIELD_DEFAULT_NAMESERVER in snapshot.written) {
+            dns.defaultServer = snapshot.defaultNameserver
+        }
     }
 
-    /** True when every field the preset wrote still holds its preset value. */
+    /**
+     * True when every field the preset wrote still holds its preset
+     * value, and DNS hijacking is still on (#66: hijacking turned
+     * off on the network page used to leave this switch showing
+     * "on" over a DNS path that no longer entered the tunnel).
+     */
     private fun matchesPreset(
+        context: Context,
         configuration: ConfigurationOverride,
         written: Set<String>,
     ): Boolean {
+        if (!ServiceStore(context).dnsHijacking) return false
+
         val dns = configuration.dns
 
         if (FIELD_ENABLE in written && dns.enable != true) return false
@@ -418,6 +621,12 @@ object DnsAntiLeak {
         if (FIELD_FALLBACK in written && dns.fallback != PRESET_FALLBACK) return false
         if (FIELD_PROXY_SERVER_NAMESERVER in written &&
             dns.proxyServerNameserver != PRESET_PROXY_SERVER_NAMESERVER
+        ) return false
+        if (FIELD_NAMESERVER_POLICY in written &&
+            !dns.nameserverPolicy.isNullOrEmpty()
+        ) return false
+        if (FIELD_DEFAULT_NAMESERVER in written &&
+            dns.defaultServer != PRESET_PROXY_SERVER_NAMESERVER
         ) return false
 
         return true
@@ -454,6 +663,15 @@ object DnsAntiLeak {
             FIELD_PROXY_SERVER_NAMESERVER,
             snapshot.proxyServerNameserver?.let { JSONArray(it) },
         )
+        putNullable(
+            FIELD_NAMESERVER_POLICY,
+            snapshot.nameserverPolicy?.let { JSONObject(it) },
+        )
+        putNullable(
+            FIELD_DEFAULT_NAMESERVER,
+            snapshot.defaultNameserver?.let { JSONArray(it) },
+        )
+        putNullable("pending", snapshot.pending)
 
         return item.toString()
     }
@@ -465,16 +683,28 @@ object DnsAntiLeak {
         return try {
             val item = JSONObject(text)
 
+            // has() guards keep snapshots written by older builds
+            // (without the #20 pending marker or the #30 bypass
+            // fields) decodable instead of voiding them.
             fun nullableBoolean(key: String): Boolean? =
-                if (item.isNull(key)) null else item.getBoolean(key)
+                if (!item.has(key) || item.isNull(key)) null
+                else item.getBoolean(key)
 
             fun nullableString(key: String): String? =
-                if (item.isNull(key)) null else item.getString(key)
+                if (!item.has(key) || item.isNull(key)) null
+                else item.getString(key)
 
             fun nullableList(key: String): List<String>? {
-                if (item.isNull(key)) return null
+                if (!item.has(key) || item.isNull(key)) return null
                 val array = item.getJSONArray(key)
                 return List(array.length()) { index -> array.getString(index) }
+            }
+
+            fun nullableMap(key: String): Map<String, String>? {
+                if (!item.has(key) || item.isNull(key)) return null
+                val map = item.getJSONObject(key)
+                return map.keys().asSequence()
+                    .associateWith { name -> map.getString(name) }
             }
 
             val writtenArray = item.getJSONArray("written")
@@ -491,6 +721,9 @@ object DnsAntiLeak {
                 nameServer = nullableList(FIELD_NAMESERVER),
                 fallback = nullableList(FIELD_FALLBACK),
                 proxyServerNameserver = nullableList(FIELD_PROXY_SERVER_NAMESERVER),
+                nameserverPolicy = nullableMap(FIELD_NAMESERVER_POLICY),
+                defaultNameserver = nullableList(FIELD_DEFAULT_NAMESERVER),
+                pending = nullableString("pending"),
             )
         } catch (e: Exception) {
             null

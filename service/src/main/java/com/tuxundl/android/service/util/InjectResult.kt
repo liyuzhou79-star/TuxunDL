@@ -45,6 +45,27 @@ fun Context.customRulesStatusFile(uuid: UUID): File =
     customRulesDir().resolve("$uuid.status.json")
 
 /**
+ * Status sidecar for the built-in CN direct rules (#43): the flow-
+ * style `rules:` skip used to be log-only, so domestic traffic
+ * silently fell back to the subscription's MATCH target with no
+ * visible state anywhere. Same contract as the other sidecars: no
+ * file means the block is in effect.
+ */
+fun Context.cnDirectStatusFile(): File = filesDir.resolve("cn-direct-status.json")
+
+/**
+ * Status sidecar for the DNS anti-leak bypass-field clearing (#30):
+ * while anti-leak is on, the custom-DNS injection also comments out
+ * the profile's nameserver-policy / default-nameserver /
+ * direct-nameserver so they cannot route resolution around the
+ * preset. A flow-style `dns:` section makes that impossible; the
+ * skip lands here so the anti-leak switch row can say "not
+ * effective" instead of claiming protection it does not provide.
+ */
+fun Context.dnsAntiLeakStatusFile(): File =
+    filesDir.resolve("dns-anti-leak-status.json")
+
+/**
  * Record an injection outcome in its status sidecar file. [Failed] and
  * [Skipped] are written; [Applied] (or the feature being off, which is
  * also [Applied]) deletes the file — no file means "in effect", there is

@@ -28,8 +28,11 @@ data class CustomRule(
 ) {
     /** One mihomo rule line, without the leading "- ". */
     fun toRuleText(): String {
-        val cleanPayload = payload.trim().replace("\n", "")
-        val cleanTarget = target.trim().replace("\n", "")
+        // \r as well as \n (#45): a CR smuggled in through a
+        // backup file or hand-edited JSON used to survive into
+        // config.yaml and split the rule line.
+        val cleanPayload = payload.trim().replace("\n", "").replace("\r", "")
+        val cleanTarget = target.trim().replace("\n", "").replace("\r", "")
 
         return if (type == "MATCH") {
             "MATCH,$cleanTarget"
@@ -130,6 +133,95 @@ fun saveCustomRules(file: File, rules: List<CustomRule>) {
     file.writeText(array.toString())
 }
 
+/**
+ * Why a custom rule cannot be written into config.yaml (#45), or
+ * null when it can. Checked at save time in the editor/activity
+ * and again at injection, because backup restore and hand-edited
+ * JSON reach the file without passing the editor: an unknown
+ * type, a comma in payload/target (which would split the rule
+ * into extra fields), CR/LF, an empty target, or a malformed
+ * CIDR/port payload used to fail the whole profile load in the
+ * core, or silently route somewhere unintended. The reason is a
+ * short English diagnostic for logs; the UI phrases its own
+ * message. Target existence (a real group/node name) is not
+ * checked: groups only exist once a profile is loaded, and a
+ * target naming nothing is the core's load error to report.
+ */
+fun CustomRule.validationError(): String? {
+    if (type !in CustomRule.TYPES) return "unknown type \"$type\""
+    if (target.isBlank()) return "empty target"
+    if (target.any { it == ',' || it == '\n' || it == '\r' }) {
+        return "target contains a comma or line break"
+    }
+    if (type == "MATCH") return null
+
+    if (payload.isBlank()) return "empty payload"
+    if (payload.any { it == ',' || it == '\n' || it == '\r' }) {
+        return "payload contains a comma or line break"
+    }
+
+    val noWhitespaceTypes = setOf(
+        "DOMAIN", "DOMAIN-SUFFIX", "DOMAIN-KEYWORD",
+        "IP-CIDR", "IP-CIDR6", "GEOIP", "GEOSITE", "DST-PORT",
+    )
+    if (type in noWhitespaceTypes && payload.any { it.isWhitespace() }) {
+        return "payload contains whitespace"
+    }
+
+    when (type) {
+        "IP-CIDR" -> {
+            val parts = payload.trim().split('/')
+            val prefix = parts.getOrNull(1)?.toIntOrNull()
+            if (parts.size != 2 || prefix == null || prefix !in 0..32 ||
+                !isValidIpv4ForRule(parts[0])
+            ) return "payload is not an IPv4 CIDR"
+        }
+        "IP-CIDR6" -> {
+            val parts = payload.trim().split('/')
+            val prefix = parts.getOrNull(1)?.toIntOrNull()
+            if (parts.size != 2 || prefix == null || prefix !in 0..128 ||
+                ':' !in parts[0]
+            ) return "payload is not an IPv6 CIDR"
+        }
+        "DST-PORT" -> {
+            // Single ports, ranges (80-443) and slash lists.
+            val segments = payload.trim().split('/')
+            val valid = segments.all { segment ->
+                val bounds = segment.split('-')
+                bounds.size in 1..2 && bounds.all { bound ->
+                    bound.toIntOrNull()?.let { it in 1..65535 } == true
+                }
+            }
+            if (!valid) return "payload is not a port or port range"
+        }
+    }
+
+    return null
+}
+
+private fun isValidIpv4ForRule(host: String): Boolean {
+    val parts = host.split('.')
+    return parts.size == 4 && parts.all { part ->
+        part.isNotEmpty() && part.length <= 3 &&
+            part.all { it.isDigit() } &&
+            (part.toIntOrNull() ?: -1) in 0..255
+    }
+}
+
+/**
+ * First invalid enabled rule as (1-based index, reason), or null.
+ * Disabled rules are skipped: a broken rule the user already
+ * turned off must not block saving or loading the rest.
+ */
+fun firstInvalidCustomRule(rules: List<CustomRule>): Pair<Int, String>? {
+    rules.forEachIndexed { index, rule ->
+        if (rule.enabled) {
+            rule.validationError()?.let { return (index + 1) to it }
+        }
+    }
+    return null
+}
+
 private const val CUSTOM_RULES_BEGIN = "# TuxunDL-CUSTOM-RULES-BEGIN"
 private const val CUSTOM_RULES_END = "# TuxunDL-CUSTOM-RULES-END"
 
@@ -160,8 +252,22 @@ private fun injectRulesInner(context: Context, profileDir: File, uuid: UUID): In
 
         if (!configFile.exists()) return InjectResult.Applied
 
-        val rules = loadCustomRulesStrict(context, context.customRulesFile(uuid))
-            .filter { it.enabled }
+        val allRules = loadCustomRulesStrict(context, context.customRulesFile(uuid))
+
+        // #45 injection backstop (see validationError): fail the
+        // load naming the rule instead of splicing a line the core
+        // will reject without saying which rule it was.
+        firstInvalidCustomRule(allRules)?.let { (index, reason) ->
+            Log.w("Custom rule #$index invalid: $reason")
+            // TODO(i18n): new key custom_rules_invalid_rule
+            // (service, %1$d index) replaces this placeholder in
+            // the wrap; see leg C report.
+            return InjectResult.Failed(
+                context.getString(R.string.custom_rules_inject_failed),
+            )
+        }
+
+        val rules = allRules.filter { it.enabled }
 
         val original = configFile.readText()
         val lines = original.split("\n")

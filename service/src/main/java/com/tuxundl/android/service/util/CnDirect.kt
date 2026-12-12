@@ -1,6 +1,7 @@
 package com.tuxundl.android.service.util
 
 import android.content.Context
+import com.tuxundl.android.service.R
 import com.tuxundl.android.common.log.Log
 import java.io.File
 
@@ -107,9 +108,13 @@ fun extractCnDirectAssets(context: Context, profileDir: File): Boolean {
  * config never references a provider the core cannot load.
  *
  * Fail-soft like the custom-rules soft skip: flow-style `rules:` or
- * any IO trouble leaves the profile untouched and logs.
+ * any IO trouble leaves the profile untouched and logs. The
+ * outcome is also written to the status sidecar (#43) so the
+ * settings page can show the skip instead of domestic traffic
+ * silently falling back to the subscription's MATCH target.
  */
-fun injectCnDirectRules(profileDir: File, assetsReady: Boolean) {
+fun injectCnDirectRules(context: Context, profileDir: File, assetsReady: Boolean) {
+    var result: InjectResult = InjectResult.Applied
     try {
         val configFile = profileDir.resolve("config.yaml")
 
@@ -126,6 +131,15 @@ fun injectCnDirectRules(profileDir: File, assetsReady: Boolean) {
 
         stripCnDirectBlock(lines)
 
+        if (!assetsReady) {
+            // TODO(i18n): new key cn_direct_assets_missing
+            // (service) replaces this placeholder in the wrap;
+            // see leg C report.
+            result = InjectResult.Skipped(
+                context.getString(R.string.custom_rules_inject_failed),
+            )
+        }
+
         if (assetsReady) {
             // Match the profile's own rules indentation (#1): a
             // hardcoded two spaces corrupts 0-indent profiles into
@@ -137,6 +151,12 @@ fun injectCnDirectRules(profileDir: File, assetsReady: Boolean) {
 
             if (!insertCnDirectBlock(lines, block)) {
                 Log.w("CN direct rules skipped: profile uses a flow-style rules list")
+                // TODO(i18n): new key cn_direct_streaming_skip
+                // (service) replaces this placeholder in the wrap;
+                // see leg C report.
+                result = InjectResult.Skipped(
+                    context.getString(R.string.custom_rules_streaming_skip),
+                )
             }
         }
 
@@ -147,6 +167,13 @@ fun injectCnDirectRules(profileDir: File, assetsReady: Boolean) {
         }
     } catch (e: Exception) {
         Log.w("Inject CN direct rules failed: $e", e)
+        // TODO(i18n): new key cn_direct_inject_failed (service)
+        // replaces this placeholder in the wrap; see leg C report.
+        result = InjectResult.Skipped(
+            context.getString(R.string.custom_rules_inject_failed),
+        )
+    } finally {
+        recordInjectStatus(context.cnDirectStatusFile(), result)
     }
 }
 

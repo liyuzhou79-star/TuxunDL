@@ -60,8 +60,9 @@ class ConfigurationModule(service: Service) : Module<ConfigurationModule.ConfigE
 
         while (true) {
             var badBroadcast = false
+            var overrideChanged = false
 
-            val changed: UUID? = select {
+            var changed: UUID? = select {
                 broadcasts.onReceive {
                     if (it.action == Intents.ACTION_PROFILE_CHANGED) {
                         // #32: parse inside runCatching — a missing or
@@ -77,8 +78,10 @@ class ConfigurationModule(service: Service) : Module<ConfigurationModule.ConfigE
                         }
 
                         parsed
-                    } else
+                    } else {
+                        overrideChanged = true
                         null
+                    }
                 }
                 reload.onReceive {
                     null
@@ -87,6 +90,31 @@ class ConfigurationModule(service: Service) : Module<ConfigurationModule.ConfigE
 
             if (badBroadcast)
                 continue
+
+            if (overrideChanged) {
+                // #41 debounce: toggling several override switches
+                // in a row used to queue one full reload (inject +
+                // Clash.load + re-apply selections) per broadcast.
+                // Coalesce everything that arrives inside a 400ms
+                // window into the single load below; a profile
+                // change inside the window is kept, not dropped,
+                // and a bad-UUID one is ignored like above (#32).
+                val deadline = System.currentTimeMillis() + OVERRIDE_DEBOUNCE_MS
+                while (true) {
+                    val remaining = deadline - System.currentTimeMillis()
+                    if (remaining <= 0) break
+
+                    val intent = withTimeoutOrNull(remaining) {
+                        broadcasts.receive()
+                    } ?: break
+
+                    if (intent.action == Intents.ACTION_PROFILE_CHANGED) {
+                        changed = runCatching {
+                            UUID.fromString(intent.getStringExtra(Intents.EXTRA_UUID))
+                        }.getOrNull() ?: changed
+                    }
+                }
+            }
 
             try {
                 val current = store.activeProfile
@@ -146,7 +174,7 @@ class ConfigurationModule(service: Service) : Module<ConfigurationModule.ConfigE
                     // subscription's own. Fail-soft by design — trouble
                     // here skips the group, it never blocks the load.
                     val cnAssetsReady = extractCnDirectAssets(service, profileDir)
-                    injectCnDirectRules(profileDir, cnAssetsReady)
+                    injectCnDirectRules(service, profileDir, cnAssetsReady)
 
                     // No timeout before: a lost Go callback hung the load
                     // forever. 30 seconds, then this counts as a load
@@ -215,5 +243,8 @@ class ConfigurationModule(service: Service) : Module<ConfigurationModule.ConfigE
 
     companion object {
         private const val LOAD_TIMEOUT_MS = 30_000L
+    
+        /** Override-changed coalescing window (#41). */
+        private const val OVERRIDE_DEBOUNCE_MS = 400L
     }
 }
