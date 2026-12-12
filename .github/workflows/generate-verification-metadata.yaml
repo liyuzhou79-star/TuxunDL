@@ -1,0 +1,78 @@
+name: Generate Verification Metadata
+
+# Regenerates the Gradle dependency-verification checksums for the
+# desktop build (desktop/gradle/verification-metadata.xml). Manual
+# dispatch only; never runs on push.
+#
+# Why this exists: compose.desktop.currentOs resolves different
+# native artifacts per OS (desktop-jvm-<os>-<arch>, skiko runtimes),
+# so no single machine can produce a checksum list that covers all
+# three desktop editions. Each matrix leg runs the exact task set
+# its build workflow runs, with --write-verification-metadata, and
+# uploads the generated file. The three files are then merged
+# (union of components/artifacts) and committed by hand.
+#
+# When to run: after bumping any desktop dependency or plugin
+# version. Until the merged file is committed, the desktop build
+# workflows fail strict verification on purpose — that red is the
+# tripwire that keeps unreviewed dependencies out of installers.
+# Review the merged diff before committing, especially unexpected
+# version changes: generation trusts HTTPS + the official
+# repositories, the human diff review is the second half.
+#
+# No setup-gradle step on purpose: without a cache every artifact
+# is downloaded fresh and hashed from the bytes actually served.
+
+on:
+  workflow_dispatch:
+
+jobs:
+  Generate:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            label: windows
+            tasks: compileKotlin createDistributable packageMsi packageExe
+          - os: ubuntu-latest
+            label: linux
+            tasks: compileKotlin createDistributable packageDeb packageAppImage previewHome
+          - os: macos-latest
+            label: mac
+            tasks: compileKotlin createDistributable packageDmg
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v6
+
+      - name: Setup Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: "temurin"
+          java-version: 17
+
+      # previewHome renders the home page off-screen; mirror the
+      # preview workflow so the task behaves identically here.
+      - name: Install CJK font
+        if: matrix.label == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fonts-noto-cjk
+
+      - name: Generate checksums
+        shell: bash
+        run: |
+          chmod +x gradlew || true
+          # Start from a clean slate so each leg is exactly the set
+          # this platform resolves today, nothing carried over.
+          rm -f desktop/gradle/verification-metadata.xml
+          ./gradlew -p desktop ${{ matrix.tasks }} --write-verification-metadata sha256 --no-daemon --stacktrace
+
+      - name: Upload generated metadata
+        uses: actions/upload-artifact@v7
+        if: ${{ success() }}
+        with:
+          name: verification-metadata-${{ matrix.label }}
+          path: desktop/gradle/verification-metadata.xml
+          if-no-files-found: error
