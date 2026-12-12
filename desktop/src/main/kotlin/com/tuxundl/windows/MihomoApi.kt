@@ -34,7 +34,8 @@ import java.time.Duration
  *
  * Failure vs. empty (#40): read calls keep their historical return
  * shapes (null / empty map / empty list) so existing callers do not
- * change, but every failure is recorded in [lastError] /
+ * change (#58: connections() is the exception, it returns null on
+ * failure), but every failure is recorded in [lastError] /
  * [lastErrorKind] and cleared by the next successful request. A
  * caller that shows "no data" can therefore tell "the core answered
  * with nothing" (lastError == null) apart from "the core did not
@@ -469,8 +470,16 @@ class MihomoApi(private val base: String = "http://127.0.0.1:9090") {
         }
     }
 
-    /** The core's currently open connections, newest first. */
-    suspend fun connections(): List<ConnectionInfo> =
+    /**
+     * The core's currently open connections, newest first.
+     *
+     * #58: null when the read failed (request failed, non-200, or
+     * the body did not parse; [lastError] says which), so the page
+     * can keep showing the previous list instead of flashing to a
+     * fake "0 connections". A successful read with none open is
+     * still an empty list. totals() is unchanged.
+     */
+    suspend fun connections(): List<ConnectionInfo>? =
         connectionsBody()?.let { body ->
             runCatching {
                 // #52: a missing/null "connections" field is the
@@ -514,7 +523,7 @@ class MihomoApi(private val base: String = "http://127.0.0.1:9090") {
                 )
                 null
             }
-        } ?: emptyList()
+        }
 
     /** Close requests are never retried (not read-only). */
     private suspend fun delete(path: String): Boolean =

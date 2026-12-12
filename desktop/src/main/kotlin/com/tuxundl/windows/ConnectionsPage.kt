@@ -74,6 +74,16 @@ fun ConnectionsPage(
         mutableStateOf<List<MihomoApi.ConnectionInfo>>(emptyList())
     }
     var loaded by remember { mutableStateOf(false) }
+    // #58: consecutive failed reads; while > 0 the list on screen
+    // is the last successful result, not a live "0 connections".
+    var readFailures by remember { mutableStateOf(0) }
+    // #59: outcome of the last close action, shown in-page; a
+    // failed close must say so instead of hiding behind refresh().
+    var actionNote by remember { mutableStateOf<String?>(null) }
+    var actionFailed by remember { mutableStateOf(false) }
+    // #60: two-step confirm for close-all, same as the logs page
+    // clear button (armed state disarms itself after 3 seconds).
+    var confirmCloseAll by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     // List order: "default" keeps the core's newest-first order;
     // the others sort the filtered list by traffic volume — total
@@ -101,11 +111,38 @@ fun ConnectionsPage(
 
     suspend fun refresh() {
         if (api != null && CoreBridge.running) {
-            connections = api.connections()
+            // #58: null means the read failed (api.lastError has
+            // the cause); keep the previous list on screen and
+            // count the failure instead of clearing to "0".
+            val result = api.connections()
+            if (result != null) {
+                connections = result
+                readFailures = 0
+            } else {
+                readFailures++
+            }
         } else {
             connections = emptyList()
+            readFailures = 0
+            confirmCloseAll = false
         }
         loaded = true
+    }
+
+    // #60: the armed "confirm close all" state disarms itself
+    // after 3 seconds, exactly like LogsPage's confirmClear.
+    LaunchedEffect(confirmCloseAll) {
+        if (confirmCloseAll) {
+            delay(3000)
+            confirmCloseAll = false
+        }
+    }
+
+    // #60: if the list empties while armed (auto-refresh, single
+    // closes), the button disappears; do not stay armed for a
+    // list that comes back inside the 3-second window.
+    LaunchedEffect(connections.isEmpty()) {
+        if (connections.isEmpty()) confirmCloseAll = false
     }
 
     LaunchedEffect(CoreBridge.running) {
@@ -130,17 +167,41 @@ fun ConnectionsPage(
                 modifier = Modifier.weight(1f),
             )
             if (connections.isNotEmpty()) {
+                // #60: first tap only arms the confirm state
+                // (LogsPage LogTab active styling: Indigo/white);
+                // a second tap within 3 seconds actually closes.
                 Text(
-                    text = "全部断开",
-                    color = Color.White,
+                    text = if (confirmCloseAll) {
+                        "确认全部断开？"
+                    } else {
+                        "全部断开"
+                    },
+                    color = if (confirmCloseAll) Color.White else TextDim,
                     fontSize = 14.sp,
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
-                        .background(Indigo)
+                        .background(
+                            if (confirmCloseAll) Indigo else PanelDark,
+                        )
                         .clickable {
-                            scope.launch {
-                                api?.closeAllConnections()
-                                refresh()
+                            if (confirmCloseAll) {
+                                confirmCloseAll = false
+                                scope.launch {
+                                    // #59: report the DELETE result
+                                    // itself; refresh() only pulls
+                                    // the real state afterwards.
+                                    val ok =
+                                        api?.closeAllConnections() == true
+                                    actionFailed = !ok
+                                    actionNote = if (ok) {
+                                        "已断开全部连接"
+                                    } else {
+                                        "断开失败，请重试"
+                                    }
+                                    refresh()
+                                }
+                            } else {
+                                confirmCloseAll = true
                             }
                         }
                         .padding(horizontal = 14.dp, vertical = 8.dp),
@@ -161,12 +222,41 @@ fun ConnectionsPage(
                         totals
                     }
                 }
+                loaded && readFailures > 0 -> "暂时读不到连接，每 3 秒自动重试"
                 loaded -> "当前 0 条连接，每 3 秒自动刷新"
                 else -> "正在读取…"
             },
             color = TextDim,
             fontSize = 13.sp,
         )
+        // #58: failure banner over the retained list; repeated
+        // failures point at the core itself.
+        if (readFailures > 0) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = if (readFailures >= 3) {
+                    "读取失败，显示的是上次结果 · 已连续失败 " +
+                        "$readFailures 次，请检查核心是否还在运行"
+                } else {
+                    "读取失败，显示的是上次结果"
+                },
+                color = Color(0xFFFF6B6B),
+                fontSize = 13.sp,
+            )
+        }
+        // #59: last close action's own outcome.
+        if (actionNote != null) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = actionNote!!,
+                color = if (actionFailed) {
+                    Color(0xFFFF6B6B)
+                } else {
+                    Color(0xFF4ADE80)
+                },
+                fontSize = 13.sp,
+            )
+        }
         Spacer(Modifier.height(12.dp))
 
         OutlinedTextField(
@@ -191,12 +281,19 @@ fun ConnectionsPage(
 
         if (loaded && connections.isEmpty()) {
             Text(
-                text = if (CoreBridge.running) {
-                    "现在没有打开的连接，浏览网页或打开 App 后这里会多起来。"
-                } else {
-                    "先在首页点大圆按钮连上，这里才会显示连接。"
+                text = when {
+                    // #58: no retained list and the read is
+                    // failing; same wording as Nodes/Rules #51.
+                    readFailures > 0 -> "核心无响应，请检查连接"
+                    CoreBridge.running ->
+                        "现在没有打开的连接，浏览网页或打开 App 后这里会多起来。"
+                    else -> "先在首页点大圆按钮连上，这里才会显示连接。"
                 },
-                color = TextDim,
+                color = if (readFailures > 0) {
+                    Color(0xFFFF6B6B)
+                } else {
+                    TextDim
+                },
                 fontSize = 14.sp,
             )
         }
@@ -248,7 +345,18 @@ fun ConnectionsPage(
                         modifier = Modifier
                             .clickable {
                                 scope.launch {
-                                    api?.closeConnection(conn.id)
+                                    // #59: consume the result; a
+                                    // failed close says so even
+                                    // though refresh() still runs.
+                                    val ok =
+                                        api?.closeConnection(conn.id) ==
+                                            true
+                                    actionFailed = !ok
+                                    actionNote = if (ok) {
+                                        "已断开"
+                                    } else {
+                                        "断开失败，请重试"
+                                    }
                                     refresh()
                                 }
                             }
