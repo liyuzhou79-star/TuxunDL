@@ -43,6 +43,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Locale
 import kotlin.system.exitProcess
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -86,6 +87,16 @@ private val WarnRed = Color(0xFFFF6B6B)
 
 private val NAV_ITEMS =
     listOf("首页", "节点", "连接", "订阅", "规则", "日志", "设置")
+
+// #94: one live-rate sample with the time it was taken, so the
+// chart's X axis can space points by real elapsed time instead of
+// pretending every poll landed exactly two seconds apart (a slow
+// or dropped poll used to be compressed into the same step).
+internal data class RateSample(
+    val atMillis: Long,
+    val down: Long,
+    val up: Long,
+)
 
 // #1: bumped by the watchdog thread when a second launch asks the
 // running instance to show its window.
@@ -430,6 +441,10 @@ fun main(args: Array<String>) {
         logCrash(t)
         showCrashDialog(t)
         removeTrayIcons()
+        // #91: history writes are throttled; force the last
+        // seconds out before exiting. runCatching so a failed
+        // flush can never keep this process alive.
+        runCatching { TrafficHistory.flush() }
         exitProcess(1)
     }
 }
@@ -639,7 +654,7 @@ private fun runMain(args: Array<String>) {
     var liveSessionText by remember { mutableStateOf("本次会话 0 B") }
     var liveDurationText by remember { mutableStateOf("") }
     var liveCurrentNode by remember { mutableStateOf<String?>(null) }
-    var liveSamples by remember { mutableStateOf<List<Pair<Long, Long>>>(emptyList()) }
+    var liveSamples by remember { mutableStateOf<List<RateSample>>(emptyList()) }
     var liveDayHistory by remember { mutableStateOf(TrafficHistory.last24Hours()) }
     var liveWeekHistory by remember { mutableStateOf(TrafficHistory.last7Days()) }
     // #4: set when the watchdog below decides the core died; the
@@ -765,7 +780,8 @@ private fun runMain(args: Array<String>) {
                 prevSampleAtMs = sampledAtMs
                 liveRateText = "↓ ${fmtBytes(downRate)}/s   ↑ ${fmtBytes(upRate)}/s"
                 liveSessionText = "本次会话 ${fmtBytes(down + up)}"
-                liveSamples = (liveSamples + (downRate to upRate)).takeLast(60)
+                liveSamples = (liveSamples +
+                    RateSample(sampledAtMs, downRate, upRate)).takeLast(60)
                 if (downDelta > 0 || upDelta > 0) {
                     TrafficHistory.add(downDelta, upDelta)
                     liveDayHistory = TrafficHistory.last24Hours()
@@ -1048,7 +1064,7 @@ internal fun App(
     liveSessionText: String = "本次会话 0 B",
     liveDurationText: String = "",
     liveCurrentNode: String? = null,
-    liveSamples: List<Pair<Long, Long>> = emptyList(),
+    liveSamples: List<RateSample> = emptyList(),
     liveDayHistory: List<HourTraffic> = TrafficHistory.last24Hours(),
     liveWeekHistory: List<HourTraffic> = TrafficHistory.last7Days(),
     coreDiedNote: String? = null,
@@ -1194,7 +1210,7 @@ private fun HomePage(
     liveSessionText: String = "本次会话 0 B",
     liveDurationText: String = "",
     liveCurrentNode: String? = null,
-    liveSamples: List<Pair<Long, Long>> = emptyList(),
+    liveSamples: List<RateSample> = emptyList(),
     liveDayHistory: List<HourTraffic> = TrafficHistory.last24Hours(),
     liveWeekHistory: List<HourTraffic> = TrafficHistory.last7Days(),
     coreDiedNote: String? = null,
@@ -1285,6 +1301,11 @@ private fun HomePage(
                         // check catches a leftover core.
                         CoreBridge.stop()
                         removeTrayIcons()
+                        // #91: force throttled history to disk
+                        // before the handoff exit; runCatching so
+                        // a failed flush cannot block releasing
+                        // the mutex for the elevated instance.
+                        runCatching { TrafficHistory.flush() }
                         exitProcess(0)
                     }
                     // #22: another path is already elevating.
@@ -1422,6 +1443,13 @@ private fun HomePage(
                                         // check catches a leftover.
                                         CoreBridge.stop()
                                         removeTrayIcons()
+                                        // #91: force throttled history
+                                        // to disk before the handoff
+                                        // exit; runCatching so a failed
+                                        // flush cannot block releasing
+                                        // the mutex for the elevated
+                                        // instance.
+                                        runCatching { TrafficHistory.flush() }
                                         exitProcess(0)
                                     }
                                     is Elevation.RelaunchResult.Waiting ->
@@ -1640,7 +1668,7 @@ private fun SubscriptionTrafficCard(
  */
 @Composable
 private fun TrafficChart(
-    samples: List<Pair<Long, Long>>,
+    samples: List<RateSample>,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -1666,21 +1694,41 @@ private fun TrafficChart(
                 .height(88.dp),
         ) {
             if (samples.size < 2) return@Canvas
-            val maxValue = samples.maxOf { maxOf(it.first, it.second) }
+            val maxValue = samples.maxOf { maxOf(it.down, it.up) }
                 .coerceAtLeast(1L)
                 .toFloat()
-            fun line(values: List<Long>, color: Color) {
+            // #94: X is proportional to elapsed time between the
+            // first and last sample, not to the sample index, so
+            // poll jitter and pauses keep their real width.
+            val firstAt = samples.first().atMillis
+            val spanMs = (samples.last().atMillis - firstAt)
+                .coerceAtLeast(1L)
+                .toFloat()
+            fun line(valueOf: (RateSample) -> Long, color: Color) {
                 val path = androidx.compose.ui.graphics.Path()
-                values.forEachIndexed { index, value ->
-                    val x = size.width * index / (values.size - 1)
-                    val y = size.height - size.height * (value / maxValue) * 0.92f
+                samples.forEachIndexed { index, sample ->
+                    val x = (size.width *
+                        (sample.atMillis - firstAt).toFloat() / spanMs)
+                        .coerceIn(0f, size.width)
+                    val y = size.height -
+                        size.height * (valueOf(sample) / maxValue) * 0.92f
                     if (index == 0) path.moveTo(x, y) else path.lineTo(x, y)
                 }
                 drawPath(path, color, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.5f))
             }
-            line(samples.map { it.first }, IndigoSoft)
-            line(samples.map { it.second }, Color(0xFF6E6E8C))
+            line({ it.down }, IndigoSoft)
+            line({ it.up }, Color(0xFF6E6E8C))
         }
+        // #93: the window's peak rates as a caption line, so the
+        // chart's scale is readable without guessing from the
+        // current-rate card. Plain Text, never drawn in Canvas.
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = "峰值 ↓ ${fmtBytes(samples.maxOfOrNull { it.down } ?: 0L)}/s" +
+                " · ↑ ${fmtBytes(samples.maxOfOrNull { it.up } ?: 0L)}/s",
+            color = TextDim,
+            fontSize = 11.sp,
+        )
     }
 }
 
@@ -1794,6 +1842,23 @@ private fun TrafficDayCard(
                     fontSize = 11.sp,
                 )
             }
+            // #93: name the busiest bucket and when it was, so
+            // the tallest bar is not anonymous. bucketLabel
+            // already switches HH:00 / M月d日 with the view.
+            shown.maxByOrNull { it.down + it.up }?.let { peak ->
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = if (showWeek) {
+                        "单日最高 ${fmtBytes(peak.down + peak.up)}" +
+                            "（${bucketLabel(peak.hour)}）"
+                    } else {
+                        "单小时最高 ${fmtBytes(peak.down + peak.up)}" +
+                            "（${bucketLabel(peak.hour)}）"
+                    },
+                    color = TextDim,
+                    fontSize = 11.sp,
+                )
+            }
         }
     }
 }
@@ -1870,9 +1935,14 @@ private fun HomeModeChip(label: String, active: Boolean, onClick: () -> Unit) {
 
 private fun fmtBytes(bytes: Long): String = when {
     bytes < 1024 -> "$bytes B"
-    bytes < 1024 * 1024 -> "%.1f KB".format(bytes / 1024.0)
-    bytes < 1024 * 1024 * 1024 -> "%.1f MB".format(bytes / 1024.0 / 1024.0)
-    else -> "%.2f GB".format(bytes / 1024.0 / 1024.0 / 1024.0)
+    // #108: Locale.ROOT pins the decimal point; a comma-decimal
+    // locale would otherwise render "1,5 MB" here.
+    bytes < 1024 * 1024 ->
+        String.format(Locale.ROOT, "%.1f KB", bytes / 1024.0)
+    bytes < 1024 * 1024 * 1024 ->
+        String.format(Locale.ROOT, "%.1f MB", bytes / 1024.0 / 1024.0)
+    else ->
+        String.format(Locale.ROOT, "%.2f GB", bytes / 1024.0 / 1024.0 / 1024.0)
 }
 
 @Composable
