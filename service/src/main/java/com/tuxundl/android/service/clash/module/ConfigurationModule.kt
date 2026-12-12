@@ -59,17 +59,34 @@ class ConfigurationModule(service: Service) : Module<ConfigurationModule.ConfigE
         reload.trySend(Unit)
 
         while (true) {
+            var badBroadcast = false
+
             val changed: UUID? = select {
                 broadcasts.onReceive {
-                    if (it.action == Intents.ACTION_PROFILE_CHANGED)
-                        UUID.fromString(it.getStringExtra(Intents.EXTRA_UUID))
-                    else
+                    if (it.action == Intents.ACTION_PROFILE_CHANGED) {
+                        // #32: parse inside runCatching — a missing or
+                        // malformed UUID must be ignored, not kill this
+                        // critical module (and with it the service).
+                        val parsed = runCatching {
+                            UUID.fromString(it.getStringExtra(Intents.EXTRA_UUID))
+                        }.getOrNull()
+
+                        if (parsed == null) {
+                            Log.w("Ignoring profile-changed broadcast with bad UUID")
+                            badBroadcast = true
+                        }
+
+                        parsed
+                    } else
                         null
                 }
                 reload.onReceive {
                     null
                 }
             }
+
+            if (badBroadcast)
+                continue
 
             try {
                 val current = store.activeProfile

@@ -21,6 +21,22 @@ class ClashService : BaseService() {
 
     private var reason: String? = null
 
+    // #34: latest startId / runtime-finished flag (see TunService).
+    @Volatile
+    private var lastStartId = 0
+
+    @Volatile
+    private var runtimeFinished = false
+
+    private fun stopSelfLatest() {
+        val startId = lastStartId
+
+        if (startId > 0)
+            stopSelf(startId)
+        else
+            stopSelf()
+    }
+
     // #1/#2: only the instance that won the run owns the shared state.
     // A rejected second instance must not clear the flag, send "stopped",
     // or delete the boot marker in onDestroy.
@@ -79,15 +95,28 @@ class ClashService : BaseService() {
 
                 if (quit) break
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            // #33: a plain cancellation (user stop / destroy) is not a
+            // failure and must not become the stop reason. Only a
+            // cancellation carrying a real cause — a critical module
+            // failure, which ClashRuntime reports as a
+            // CancellationException with that message — is reported.
+            val causeMessage = e.cause?.message
+                ?: e.message?.takeIf { it.startsWith("Critical module") }
+
+            if (causeMessage != null) {
+                Log.e("Create clash runtime: $causeMessage", e)
+                reason = causeMessage
+            }
         } catch (e: Exception) {
             Log.e("Create clash runtime: ${e.message}", e)
 
-            // A cancellation carrying a cause (e.g. a critical module
-            // failing) reports the cause, not the generic message.
             reason = e.cause?.message ?: e.message
         } finally {
+            runtimeFinished = true
+
             withContext(NonCancellable) {
-                stopSelf()
+                stopSelfLatest()
             }
         }
     }
@@ -108,6 +137,13 @@ class ClashService : BaseService() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        lastStartId = startId
+
+        if (ownsService && runtimeFinished) {
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+
         // #8: only "starting" here — "started" waits for the first
         // config load (see the runtime loop). This also covers the
         // START_STICKY restart, which arrives with a null intent.

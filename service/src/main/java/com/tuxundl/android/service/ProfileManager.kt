@@ -16,22 +16,37 @@ import com.tuxundl.android.service.util.generateProfileUUID
 import com.tuxundl.android.service.util.importedDir
 import com.tuxundl.android.service.util.pendingDir
 import com.tuxundl.android.service.util.sendProfileChanged
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.FileNotFoundException
 import java.util.*
 
 class ProfileManager(private val context: Context) : IProfileManager,
-    CoroutineScope by CoroutineScope(Dispatchers.IO) {
+    CoroutineScope by CoroutineScope(
+        Dispatchers.IO + SupervisorJob() +
+            CoroutineExceptionHandler { _, e ->
+                // #18: log instead of crashing the background process.
+                Log.e("ProfileManager uncaught error: ${e.message}", e)
+            }
+    ) {
     private val store = ServiceStore(context)
 
     init {
         launch {
-            Database.database //.init
+            try {
+                Database.database //.init
 
-            ProfileReceiver.rescheduleAll(context)
+                ProfileReceiver.rescheduleAll(context)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("ProfileManager init failed: ${e.message}", e)
+            }
         }
     }
 
