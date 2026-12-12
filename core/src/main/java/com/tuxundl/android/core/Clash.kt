@@ -54,6 +54,15 @@ object Clash {
         return Bridge.nativeQueryTrafficTotal()
     }
 
+    /**
+     * Raw cumulative counters, [upload, download] in bytes
+     * (1.7.26, audit #174). Accounting must difference these;
+     * the packed [queryTrafficTotal] Long is display only.
+     */
+    fun queryTrafficTotalRaw(): LongArray {
+        return Bridge.nativeQueryTrafficTotalRaw()
+    }
+
     fun notifyDnsChanged(dns: List<String>) {
         Bridge.nativeNotifyDnsChanged(dns.toSet().joinToString(separator = ","))
     }
