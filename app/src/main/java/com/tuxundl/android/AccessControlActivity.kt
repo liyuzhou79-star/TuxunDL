@@ -1,7 +1,6 @@
 package com.tuxundl.android
 
 import android.Manifest.permission.INTERNET
-import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
@@ -22,6 +21,7 @@ import com.tuxundl.android.ui.AccessControlScreen
 import com.tuxundl.android.ui.AccessControlUiState
 import com.tuxundl.android.ui.theme.TuxunDLTheme
 import com.tuxundl.android.ui.theme.customSeedColor
+import com.tuxundl.android.util.copySensitive
 import com.tuxundl.android.util.startClashService
 import com.tuxundl.android.util.stopClashService
 import kotlinx.coroutines.Dispatchers
@@ -155,14 +155,23 @@ class AccessControlActivity : BaseActivity<AccessControlDesign>() {
                         }
 
                         AccessControlDesign.Request.Export -> {
-                            val clipboard = getSystemService<ClipboardManager>()
-
-                            val data = ClipData.newPlainText(
+                            val scheduled = copySensitive(
+                                this@AccessControlActivity,
+                                selected.joinToString("\n"),
                                 "packages",
-                                selected.joinToString("\n")
                             )
 
-                            clipboard?.setPrimaryClip(data)
+                            launch {
+                                uiState.snackbarHostState.showSnackbar(
+                                    getString(
+                                        if (scheduled) {
+                                            R.string.privacy_clipboard_copied
+                                        } else {
+                                            DesignR.string.copied
+                                        },
+                                    ),
+                                )
+                            }
                         }
                     }
                 }

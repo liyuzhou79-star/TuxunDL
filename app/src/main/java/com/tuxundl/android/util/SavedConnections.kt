@@ -47,8 +47,17 @@ data class SavedConnection(
 class SavedConnectionStore(private val file: File) {
     private val items = mutableListOf<SavedConnection>()
 
+    /**
+     * File mtime as last seen by this instance (1.7.24). One-tap
+     * clear deletes the file from another screen while this store
+     * may still hold the list in memory; without noticing, the next
+     * add/remove would write the cleared entries straight back.
+     */
+    private var knownModified = -1L
+
     fun load(): List<SavedConnection> {
         items.clear()
+        knownModified = file.lastModified()
         if (!file.exists()) return emptyList()
 
         try {
@@ -80,14 +89,21 @@ class SavedConnectionStore(private val file: File) {
     fun snapshot(): List<SavedConnection> = items.toList()
 
     fun add(connection: SavedConnection) {
+        reloadIfExternallyChanged()
         items.add(0, connection)
         save()
     }
 
     fun remove(id: String) {
+        reloadIfExternallyChanged()
         if (items.removeAll { it.id == id }) {
             save()
         }
+    }
+
+    /** Pick up an external clear/rewrite before mutating (1.7.24). */
+    private fun reloadIfExternallyChanged() {
+        if (file.lastModified() != knownModified) load()
     }
 
     private fun save() {
@@ -112,6 +128,7 @@ class SavedConnectionStore(private val file: File) {
 
             file.parentFile?.mkdirs()
             file.writeText(array.toString())
+            knownModified = file.lastModified()
         } catch (e: Exception) {
             Log.w("Write saved connections failed: $e", e)
         }

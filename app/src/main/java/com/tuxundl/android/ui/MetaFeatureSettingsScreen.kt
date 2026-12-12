@@ -1,7 +1,5 @@
 package com.tuxundl.android.ui
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -33,10 +31,11 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
-import androidx.core.content.getSystemService
+import com.tuxundl.android.R
 import com.tuxundl.android.core.Clash
 import com.tuxundl.android.core.model.ConfigurationOverride
 import com.tuxundl.android.design.MetaFeatureSettingsDesign
+import com.tuxundl.android.util.copySensitive
 import kotlinx.coroutines.launch
 import com.tuxundl.android.design.R as DesignR
 
@@ -289,16 +288,17 @@ private fun AgeKeyHelperDialog(
     val secretValid = secretKey.isBlank() || Clash.veritySecretKeys(secretKey)
     val publicValid = publicKey.isBlank() || Clash.verityPublicKeys(publicKey)
     val copiedText = stringResource(DesignR.string.copied)
+    val sensitiveCopiedText = stringResource(R.string.privacy_clipboard_copied)
 
     fun copy(label: String, value: String) {
         if (value.isBlank()) return
 
-        val data = ClipData.newPlainText(label, value)
-        context.getSystemService<ClipboardManager>()?.setPrimaryClip(data)
+        // Age keys are exactly what clipboard auto-clear exists for.
+        val scheduled = copySensitive(context, value, label)
 
         scope.launch {
             snackbarHostState.showSnackbar(
-                message = copiedText,
+                message = if (scheduled) sensitiveCopiedText else copiedText,
                 duration = SnackbarDuration.Short,
             )
         }

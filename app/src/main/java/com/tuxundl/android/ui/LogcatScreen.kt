@@ -1,7 +1,5 @@
 package com.tuxundl.android.ui
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -36,11 +34,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.core.content.getSystemService
 import com.tuxundl.android.R
 import com.tuxundl.android.core.model.LogMessage
 import com.tuxundl.android.design.LogcatDesign
 import com.tuxundl.android.design.util.format
+import com.tuxundl.android.util.copySensitive
 import kotlinx.coroutines.launch
 import com.tuxundl.android.design.R as DesignR
 
@@ -108,6 +106,7 @@ fun LogcatScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val copiedText = stringResource(DesignR.string.copied)
+    val sensitiveCopiedText = stringResource(R.string.privacy_clipboard_copied)
 
     Scaffold(
         snackbarHost = { SnackbarHost(state.snackbarHostState) },
@@ -248,13 +247,19 @@ fun LogcatScreen(
                             .combinedClickable(
                                 onClick = {},
                                 onLongClick = {
-                                    val data = ClipData.newPlainText("log", message.message)
-                                    context.getSystemService<ClipboardManager>()
-                                        ?.setPrimaryClip(data)
+                                    val scheduled = copySensitive(
+                                        context,
+                                        message.message,
+                                        "log",
+                                    )
 
                                     scope.launch {
                                         state.snackbarHostState.showSnackbar(
-                                            message = copiedText,
+                                            message = if (scheduled) {
+                                                sensitiveCopiedText
+                                            } else {
+                                                copiedText
+                                            },
                                             duration = SnackbarDuration.Short,
                                         )
                                     }
