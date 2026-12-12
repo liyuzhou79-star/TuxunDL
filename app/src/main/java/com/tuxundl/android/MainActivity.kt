@@ -1280,15 +1280,42 @@ class MainActivity : BaseActivity<MainDesign>() {
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            // Ask for the notification permission once, ever. The
+            // request (and any denial) is recorded, so recreating
+            // this activity — rotation, theme/language recreate,
+            // coming back to the home page — never relaunches the
+            // system request for a user who already said no.
+            val permissionPrefs = getPreferences(MODE_PRIVATE)
             val requestPermissionLauncher =
                 registerForActivityResult(RequestPermission()
-                ) { isGranted: Boolean ->
+                ) { _: Boolean ->
+                    permissionPrefs.edit()
+                        .putBoolean(KEY_NOTIFICATION_PERMISSION_REQUESTED, true)
+                        .apply()
                 }
-            if (ContextCompat.checkSelfPermission(
-                    this,
+            val granted = ContextCompat.checkSelfPermission(
+                this,
+                android.Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            val alreadyRequested = permissionPrefs.getBoolean(
+                KEY_NOTIFICATION_PERMISSION_REQUESTED,
+                false,
+            )
+            // A visible rationale means the user denied an earlier
+            // (pre-recording) request: treat that as the one ask.
+            val deniedBefore = !granted &&
+                shouldShowRequestPermissionRationale(
                     android.Manifest.permission.POST_NOTIFICATIONS
-                ) != PackageManager.PERMISSION_GRANTED) {
+                )
+            if (!granted && !alreadyRequested && !deniedBefore) {
+                permissionPrefs.edit()
+                    .putBoolean(KEY_NOTIFICATION_PERMISSION_REQUESTED, true)
+                    .apply()
                 requestPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+            } else if (deniedBefore && !alreadyRequested) {
+                permissionPrefs.edit()
+                    .putBoolean(KEY_NOTIFICATION_PERMISSION_REQUESTED, true)
+                    .apply()
             }
         }
         setupShortcuts()
@@ -1346,6 +1373,10 @@ class MainActivity : BaseActivity<MainDesign>() {
         private const val TRAFFIC_ALERT_CHANNEL_ID = "subscription_alerts"
         private const val TRAFFIC_ALERT_NOTIFICATION_ID = 0x7A01
         private const val GIB_BYTES = 1024L * 1024L * 1024L
+
+        /** Activity-private flag: notification permission already asked. */
+        private const val KEY_NOTIFICATION_PERMISSION_REQUESTED =
+            "notification_permission_requested"
 
         /** All orderable home cards, in their default display order. */
         private val HOME_CARD_KEYS =

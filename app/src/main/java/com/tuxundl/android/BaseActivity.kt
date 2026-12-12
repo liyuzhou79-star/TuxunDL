@@ -178,9 +178,14 @@ abstract class BaseActivity<D : Design<*>> : AppCompatActivity(),
         appearanceSignature = currentAppearanceSignature()
         applyDayNight()
 
-        // Apply excludeFromRecents setting to all app tasks.
-        checkNotNull(getSystemService<ActivityManager>()).appTasks.forEach { task ->
-            task.setExcludeFromRecents(uiStore.hideFromRecents)
+        // Apply excludeFromRecents setting to all app tasks. The
+        // service lookup is best-effort: if ActivityManager is
+        // unavailable, skip the recents tweak instead of crashing
+        // every activity at startup.
+        runCatching {
+            getSystemService<ActivityManager>()?.appTasks?.forEach { task ->
+                task.setExcludeFromRecents(uiStore.hideFromRecents)
+            }
         }
 
         launch {

@@ -82,7 +82,7 @@ fun ProvidersScreen(
                     ) {
                         Icon(
                             painter = painterResource(DesignR.drawable.ic_baseline_sync),
-                            contentDescription = null,
+                            contentDescription = stringResource(DesignR.string.update_all),
                         )
                     }
                 },
@@ -151,7 +151,7 @@ fun ProvidersScreen(
                             ) {
                                 Icon(
                                     painter = painterResource(DesignR.drawable.ic_baseline_update),
-                                    contentDescription = null,
+                                    contentDescription = stringResource(DesignR.string.update),
                                 )
                             }
                         }

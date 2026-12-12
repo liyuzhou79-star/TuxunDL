@@ -91,7 +91,7 @@ fun SubTopBar(
             IconButton(onClick = onBack) {
                 Icon(
                     painter = painterResource(DesignR.drawable.ic_baseline_arrow_back),
-                    contentDescription = null,
+                    contentDescription = stringResource(R.string.a11y_back),
                 )
             }
         },
@@ -469,7 +469,7 @@ fun ListEditDialog(
                         IconButton(onClick = onDismiss) {
                             Icon(
                                 painter = painterResource(DesignR.drawable.ic_baseline_close),
-                                contentDescription = null,
+                                contentDescription = stringResource(DesignR.string.close),
                             )
                         }
                     },
@@ -498,7 +498,7 @@ fun ListEditDialog(
                             ) {
                                 Icon(
                                     painter = painterResource(DesignR.drawable.ic_baseline_delete),
-                                    contentDescription = null,
+                                    contentDescription = stringResource(DesignR.string.delete),
                                 )
                             }
                         }
@@ -579,7 +579,7 @@ fun MapEditDialog(
                         IconButton(onClick = onDismiss) {
                             Icon(
                                 painter = painterResource(DesignR.drawable.ic_baseline_close),
-                                contentDescription = null,
+                                contentDescription = stringResource(DesignR.string.close),
                             )
                         }
                     },
@@ -613,7 +613,7 @@ fun MapEditDialog(
                             ) {
                                 Icon(
                                     painter = painterResource(DesignR.drawable.ic_baseline_delete),
-                                    contentDescription = null,
+                                    contentDescription = stringResource(DesignR.string.delete),
                                 )
                             }
                         }

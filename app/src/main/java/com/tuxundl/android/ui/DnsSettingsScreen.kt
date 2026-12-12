@@ -154,7 +154,7 @@ fun DnsSettingsScreen(
                     }) {
                         Icon(
                             painter = painterResource(DesignR.drawable.ic_baseline_save),
-                            contentDescription = null,
+                            contentDescription = stringResource(DesignR.string.save),
                         )
                     }
                 },

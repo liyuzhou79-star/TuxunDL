@@ -136,32 +136,32 @@ fun LogcatScreen(
                         IconButton(onClick = { onRequest(LogcatDesign.Request.Share) }) {
                             Icon(
                                 painter = painterResource(DesignR.drawable.ic_baseline_share),
-                                contentDescription = null,
+                                contentDescription = stringResource(R.string.share_log),
                             )
                         }
                         IconButton(onClick = { onRequest(LogcatDesign.Request.Close) }) {
                             Icon(
                                 painter = painterResource(DesignR.drawable.ic_baseline_close),
-                                contentDescription = null,
+                                contentDescription = stringResource(DesignR.string.close),
                             )
                         }
                     } else {
                         IconButton(onClick = { showDeleteConfirm = true }) {
                             Icon(
                                 painter = painterResource(DesignR.drawable.ic_baseline_delete),
-                                contentDescription = null,
+                                contentDescription = stringResource(DesignR.string.delete),
                             )
                         }
                         IconButton(onClick = { onRequest(LogcatDesign.Request.Export) }) {
                             Icon(
                                 painter = painterResource(DesignR.drawable.ic_baseline_save),
-                                contentDescription = null,
+                                contentDescription = stringResource(DesignR.string.export),
                             )
                         }
                         IconButton(onClick = { onRequest(LogcatDesign.Request.Share) }) {
                             Icon(
                                 painter = painterResource(DesignR.drawable.ic_baseline_share),
-                                contentDescription = null,
+                                contentDescription = stringResource(R.string.share_log),
                             )
                         }
                     }
@@ -200,7 +200,7 @@ fun LogcatScreen(
                         }) {
                             Icon(
                                 painter = painterResource(DesignR.drawable.ic_baseline_close),
-                                contentDescription = null,
+                                contentDescription = stringResource(R.string.a11y_clear_search),
                             )
                         }
                     }

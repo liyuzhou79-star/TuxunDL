@@ -371,7 +371,7 @@ fun TrafficChartDialog(
                     IconButton(onClick = onClose) {
                         Icon(
                             painter = painterResource(DesignR.drawable.ic_baseline_close),
-                            contentDescription = null,
+                            contentDescription = stringResource(DesignR.string.close),
                         )
                     }
                 }
@@ -1062,7 +1062,7 @@ private fun PeakScaleBar(
             ) {
                 Icon(
                     painter = painterResource(DesignR.drawable.ic_baseline_replay),
-                    contentDescription = null,
+                    contentDescription = stringResource(R.string.a11y_reset_to_auto),
                     modifier = Modifier.size(16.dp),
                 )
             }

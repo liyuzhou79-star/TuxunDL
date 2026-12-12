@@ -816,4 +816,7 @@
     <string name="subscription_traffic_intro_point4_title">Bạn là người quyết định</string>
     <string name="subscription_traffic_intro_point4_body">Đổi ý rồi? Bật “Không ghi lịch sử lưu lượng” trong Quyền riêng tư thêm, hoặc xóa sạch bất cứ lúc nào bằng dọn dẹp một chạm.</string>
     <string name="subscription_traffic_intro_got_it">Đã hiểu</string>
+    <string name="a11y_back">Quay lại</string>
+    <string name="a11y_clear_search">Xóa tìm kiếm</string>
+    <string name="a11y_reset_to_auto">Đặt lại về tự động</string>
 </resources>

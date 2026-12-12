@@ -63,7 +63,7 @@ fun LogsScreen(
                     IconButton(onClick = { onRequest(LogsDesign.Request.DeleteAll) }) {
                         Icon(
                             painter = painterResource(DesignR.drawable.ic_baseline_delete),
-                            contentDescription = null,
+                            contentDescription = stringResource(DesignR.string.delete_all_logs),
                         )
                     }
                 },

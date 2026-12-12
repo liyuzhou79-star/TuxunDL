@@ -83,13 +83,16 @@ fun OverrideTextRow(
 ) {
     var current by remember { mutableStateOf(get()) }
     var editing by remember { mutableStateOf(false) }
+    // Snapshot for the row label: a delegated var cannot smart-cast,
+    // and reading it once keeps the branches consistent.
+    val snapshot = current
 
     ValueRow(
         title = title,
         value = when {
-            current == null -> placeholder
-            current!!.isEmpty() -> empty
-            else -> current
+            snapshot == null -> placeholder
+            snapshot.isEmpty() -> empty
+            else -> snapshot
         },
         enabled = enabled,
         onClick = { editing = true },
@@ -169,13 +172,16 @@ fun OverrideListRow(
 ) {
     var current by remember { mutableStateOf(get()) }
     var editing by remember { mutableStateOf(false) }
+    // Snapshot for the row label: a delegated var cannot smart-cast,
+    // and reading it once keeps the branches consistent.
+    val snapshot = current
 
     ValueRow(
         title = title,
         value = when {
-            current == null -> placeholder
-            current!!.isEmpty() -> stringResource(DesignR.string.empty)
-            else -> stringResource(DesignR.string.format_elements, current!!.size)
+            snapshot == null -> placeholder
+            snapshot.isEmpty() -> stringResource(DesignR.string.empty)
+            else -> stringResource(DesignR.string.format_elements, snapshot.size)
         },
         enabled = enabled,
         onClick = { editing = true },
@@ -205,13 +211,16 @@ fun OverrideMapRow(
 ) {
     var current by remember { mutableStateOf(get()) }
     var editing by remember { mutableStateOf(false) }
+    // Snapshot for the row label: a delegated var cannot smart-cast,
+    // and reading it once keeps the branches consistent.
+    val snapshot = current
 
     ValueRow(
         title = title,
         value = when {
-            current == null -> placeholder
-            current!!.isEmpty() -> stringResource(DesignR.string.empty)
-            else -> stringResource(DesignR.string.format_elements, current!!.size)
+            snapshot == null -> placeholder
+            snapshot.isEmpty() -> stringResource(DesignR.string.empty)
+            else -> stringResource(DesignR.string.format_elements, snapshot.size)
         },
         enabled = enabled,
         onClick = { editing = true },

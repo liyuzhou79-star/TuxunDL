@@ -115,7 +115,7 @@ fun TrafficAdvancedDialog(
                     IconButton(onClick = onClose) {
                         Icon(
                             painter = painterResource(DesignR.drawable.ic_baseline_close),
-                            contentDescription = null,
+                            contentDescription = stringResource(DesignR.string.close),
                         )
                     }
                 }

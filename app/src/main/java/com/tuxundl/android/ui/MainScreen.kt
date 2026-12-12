@@ -90,8 +90,10 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -614,7 +616,7 @@ private fun UpdateCard(
                 IconButton(onClick = { onRequest(MainDesign.Request.DismissUpdate) }) {
                     Icon(
                         painter = painterResource(DesignR.drawable.ic_baseline_close),
-                        contentDescription = null,
+                        contentDescription = stringResource(DesignR.string.close),
                     )
                 }
             }
@@ -1088,66 +1090,123 @@ private fun PowerCircle(
         }
     }
 
-    val infiniteTransition = rememberInfiniteTransition(label = "powerCircle")
-    val ringRotation by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 9000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "ringRotation",
-    )
-    val ringAlpha by infiniteTransition.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1500, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "ringAlpha",
-    )
-    // Connecting/stopping: a quicker rotation.
-    val fastRotation by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1400, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "fastRotation",
-    )
-    // Floating drift (connected only): a slow, barely-there bob.
-    val floatShift by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 5f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2800, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "floatShift",
-    )
-    // Stopped: the hollow ring breathes (alpha, slow 3.6 s cycle,
-    // small amplitude — a calm sine-like swell, not a blink).
-    val breathAlpha by infiniteTransition.animateFloat(
-        initialValue = 0.5f,
-        targetValue = 0.75f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 3600, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "breathAlpha",
-    )
-    // Connecting: the disc itself pulses gently.
-    val discPulse by infiniteTransition.animateFloat(
-        initialValue = 1f,
-        targetValue = 1.03f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 900, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "discPulse",
-    )
+    // Infinite ring/disc animations: only the ones the current
+    // phase actually draws are created, and none at all in the
+    // Reduced style — an animation whose value is never read must
+    // not keep the frame clock busy. Values stay in State so the
+    // reads below remain in the draw/layout phase, exactly as the
+    // old delegated reads did. The still fallbacks hold each
+    // animation's resting value; the phase/reduced branches below
+    // pick the same constants they always did, so nothing on
+    // screen changes.
+    val stillRingRotation = remember { mutableFloatStateOf(0f) }
+    val stillRingAlpha = remember { mutableFloatStateOf(0.9f) }
+    val stillFastRotation = remember { mutableFloatStateOf(0f) }
+    val stillFloatShift = remember { mutableFloatStateOf(0f) }
+    val stillBreathAlpha = remember { mutableFloatStateOf(0.6f) }
+    val stillDiscPulse = remember { mutableFloatStateOf(1f) }
+    val ringRotation: State<Float>
+    val ringAlpha: State<Float>
+    val fastRotation: State<Float>
+    val floatShift: State<Float>
+    val breathAlpha: State<Float>
+    val discPulse: State<Float>
+    if (reduced) {
+        ringRotation = stillRingRotation
+        ringAlpha = stillRingAlpha
+        fastRotation = stillFastRotation
+        floatShift = stillFloatShift
+        breathAlpha = stillBreathAlpha
+        discPulse = stillDiscPulse
+    } else {
+        val infiniteTransition = rememberInfiniteTransition(label = "powerCircle")
+        // Connected: the wavy ring slowly rotates and breathes.
+        ringRotation = if (phase == PowerPhase.Connected) {
+            infiniteTransition.animateFloat(
+                initialValue = 0f,
+                targetValue = 360f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 9000, easing = LinearEasing),
+                    repeatMode = RepeatMode.Restart,
+                ),
+                label = "ringRotation",
+            )
+        } else {
+            stillRingRotation
+        }
+        ringAlpha = if (phase == PowerPhase.Connected) {
+            infiniteTransition.animateFloat(
+                initialValue = 0.35f,
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 1500, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Reverse,
+                ),
+                label = "ringAlpha",
+            )
+        } else {
+            stillRingAlpha
+        }
+        // Connecting/stopping: a quicker rotation.
+        fastRotation = if (phase == PowerPhase.Connecting ||
+            phase == PowerPhase.Stopping
+        ) {
+            infiniteTransition.animateFloat(
+                initialValue = 0f,
+                targetValue = 360f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 1400, easing = LinearEasing),
+                    repeatMode = RepeatMode.Restart,
+                ),
+                label = "fastRotation",
+            )
+        } else {
+            stillFastRotation
+        }
+        // Floating drift (connected only): a slow, barely-there bob.
+        floatShift = if (phase == PowerPhase.Connected) {
+            infiniteTransition.animateFloat(
+                initialValue = 0f,
+                targetValue = 5f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 2800, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Reverse,
+                ),
+                label = "floatShift",
+            )
+        } else {
+            stillFloatShift
+        }
+        // Stopped: the hollow ring breathes (alpha, slow 3.6 s cycle,
+        // small amplitude — a calm sine-like swell, not a blink).
+        breathAlpha = if (phase == PowerPhase.Stopped) {
+            infiniteTransition.animateFloat(
+                initialValue = 0.5f,
+                targetValue = 0.75f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 3600, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Reverse,
+                ),
+                label = "breathAlpha",
+            )
+        } else {
+            stillBreathAlpha
+        }
+        // Connecting: the disc itself pulses gently.
+        discPulse = if (phase == PowerPhase.Connecting) {
+            infiniteTransition.animateFloat(
+                initialValue = 1f,
+                targetValue = 1.03f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 900, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Reverse,
+                ),
+                label = "discPulse",
+            )
+        } else {
+            stillDiscPulse
+        }
+    }
 
     val primary = MaterialTheme.colorScheme.primary
     val onPrimary = MaterialTheme.colorScheme.onPrimary
@@ -1247,7 +1306,7 @@ private fun PowerCircle(
                 // with a slow vertical drift; parked in every other
                 // phase (and always in the Reduced style).
                 translationY = if (connected && !reduced) {
-                    -floatShift.dp.toPx()
+                    -floatShift.value.dp.toPx()
                 } else {
                     0f
                 }
@@ -1264,23 +1323,23 @@ private fun PowerCircle(
             when (phase) {
                 PowerPhase.Stopped -> {
                     waveColor = grey
-                    waveAlpha = if (reduced) 0.45f else breathAlpha * 0.75f
+                    waveAlpha = if (reduced) 0.45f else breathAlpha.value * 0.75f
                     waveRotation = 0f
                 }
                 PowerPhase.Connecting -> {
                     waveColor = primary
                     waveAlpha = 0.9f
-                    waveRotation = if (reduced) 0f else fastRotation
+                    waveRotation = if (reduced) 0f else fastRotation.value
                 }
                 PowerPhase.Connected -> {
                     waveColor = primary
-                    waveAlpha = if (reduced) 0.9f else ringAlpha
-                    waveRotation = if (reduced) 0f else ringRotation
+                    waveAlpha = if (reduced) 0.9f else ringAlpha.value
+                    waveRotation = if (reduced) 0f else ringRotation.value
                 }
                 PowerPhase.Stopping -> {
                     waveColor = grey
                     waveAlpha = 0.75f
-                    waveRotation = if (reduced) 0f else fastRotation
+                    waveRotation = if (reduced) 0f else fastRotation.value
                 }
             }
 
@@ -1310,8 +1369,8 @@ private fun PowerCircle(
                 .size(circleSize)
                 .graphicsLayer {
                     if (phase == PowerPhase.Connecting && !reduced) {
-                        scaleX = discPulse
-                        scaleY = discPulse
+                        scaleX = discPulse.value
+                        scaleY = discPulse.value
                     }
                 }
                 .shadow(
@@ -2275,19 +2334,27 @@ private fun DraggableHomeItem(
 
     // Edit-mode wiggle; each item gets a slightly different period so
     // they do not move in lockstep. Reduced style: perfectly still.
-    val wiggleTransition = rememberInfiniteTransition(label = "homeWiggle")
-    val wiggle by wiggleTransition.animateFloat(
-        initialValue = -0.6f,
-        targetValue = 0.6f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(
-                durationMillis = 170 + (wiggleSeed % 3).coerceAtLeast(0) * 45,
-                easing = FastOutSlowInEasing,
+    // The infinite transition is only created in edit mode, so a
+    // resting home screen runs no per-brick animation work. The
+    // value stays in State so the read remains in the layout phase.
+    val stillWiggle = remember { mutableFloatStateOf(0f) }
+    val wiggle: State<Float> = if (editMode && style != AnimationStyle.Reduced) {
+        val wiggleTransition = rememberInfiniteTransition(label = "homeWiggle")
+        wiggleTransition.animateFloat(
+            initialValue = -0.6f,
+            targetValue = 0.6f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(
+                    durationMillis = 170 + (wiggleSeed % 3).coerceAtLeast(0) * 45,
+                    easing = FastOutSlowInEasing,
+                ),
+                repeatMode = RepeatMode.Reverse,
             ),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "wiggleValue",
-    )
+            label = "wiggleValue",
+        )
+    } else {
+        stillWiggle
+    }
 
     val frozenSelf = drag.frozenBounds[key]
     val translation = when {
@@ -2328,7 +2395,7 @@ private fun DraggableHomeItem(
                 rotationZ = if (editMode && !isDragging &&
                     style != AnimationStyle.Reduced
                 ) {
-                    wiggle
+                    wiggle.value
                 } else {
                     0f
                 }

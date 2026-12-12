@@ -816,4 +816,7 @@
     <string name="subscription_traffic_intro_point4_title">결정은 여러분 몫이에요</string>
     <string name="subscription_traffic_intro_point4_body">마음이 바뀌면 개인정보 더보기에서 “트래픽 기록 남기지 않기”를 켜면 됩니다. 한 번의 정리로 언제든 지울 수도 있어요.</string>
     <string name="subscription_traffic_intro_got_it">알겠어요</string>
+    <string name="a11y_back">뒤로</string>
+    <string name="a11y_clear_search">검색 지우기</string>
+    <string name="a11y_reset_to_auto">자동으로 재설정</string>
 </resources>

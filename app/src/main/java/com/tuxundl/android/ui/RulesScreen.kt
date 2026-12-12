@@ -304,13 +304,13 @@ private fun RuleRow(
                 IconButton(onClick = onMoveUp, enabled = !isFirst) {
                     Icon(
                         painter = painterResource(DesignR.drawable.ic_baseline_arrow_upward),
-                        contentDescription = null,
+                        contentDescription = stringResource(R.string.move_up),
                     )
                 }
                 IconButton(onClick = onMoveDown, enabled = !isLast) {
                     Icon(
                         painter = painterResource(DesignR.drawable.ic_baseline_arrow_downward),
-                        contentDescription = null,
+                        contentDescription = stringResource(R.string.move_down),
                     )
                 }
             }
@@ -318,7 +318,7 @@ private fun RuleRow(
             IconButton(onClick = onDelete) {
                 Icon(
                     painter = painterResource(DesignR.drawable.ic_baseline_delete),
-                    contentDescription = null,
+                    contentDescription = stringResource(DesignR.string.delete),
                     tint = MaterialTheme.colorScheme.error,
                 )
             }

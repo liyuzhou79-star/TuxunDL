@@ -74,7 +74,7 @@ fun OverrideSettingsScreen(
                     IconButton(onClick = { onRequest(OverrideSettingsDesign.Request.ResetOverride) }) {
                         Icon(
                             painter = painterResource(DesignR.drawable.ic_baseline_delete),
-                            contentDescription = null,
+                            contentDescription = stringResource(DesignR.string.reset_override_settings),
                         )
                     }
                 },

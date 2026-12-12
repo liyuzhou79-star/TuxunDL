@@ -57,17 +57,24 @@ fun Mascot(
     val style = animStyle()
     val motion = animated && style != AnimationStyle.Reduced
 
-    // Antenna sway: a slow -1..1 oscillation, frozen when motion is off.
-    val swayTransition = rememberInfiniteTransition(label = "mascotSway")
-    val sway by swayTransition.animateFloat(
-        initialValue = -1f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1500, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "mascotSwayValue",
-    )
+    // Antenna sway: a slow -1..1 oscillation, frozen when motion is
+    // off. The infinite transition is only created while motion is
+    // on, so a still mascot does no per-frame animation work.
+    val swayValue = if (motion) {
+        val swayTransition = rememberInfiniteTransition(label = "mascotSway")
+        val sway by swayTransition.animateFloat(
+            initialValue = -1f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1500, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "mascotSwayValue",
+        )
+        sway
+    } else {
+        0f
+    }
 
     // Blinking: eyes stay open, snap shut for a beat every few seconds.
     val blink = remember { Animatable(1f) }
@@ -83,7 +90,6 @@ fun Mascot(
         }
     }
 
-    val swayValue = if (motion) sway else 0f
     val squishClamped = squish.coerceIn(0f, 1f)
     val excitementClamped = excitement.coerceIn(0f, 1f)
     val happyEyes = squishClamped > 0.45f
