@@ -213,13 +213,22 @@ class DailyTrafficStore(private val file: File) {
     /** [up, down, connectedSeconds], accumulated forever. */
     private val lifetime = longArrayOf(0L, 0L, 0L)
 
-    private val dateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+    /**
+     * Fresh formatter per call (audit #201), like MonthlyTrafficStore:
+     * a field formatter pins the timezone from construction time, so a
+     * long-lived :background process kept booking days in the old zone
+     * after a system timezone change while month keys already used the
+     * new one. Per-call also respects SimpleDateFormat not being
+     * thread-safe (todayKey is read from both the sampler loop and UI).
+     */
+    private fun dateFormat(): SimpleDateFormat =
+        SimpleDateFormat("yyyy-MM-dd", Locale.US)
 
     /** Key for "today" in the device's local timezone. */
-    fun todayKey(): String = dateFormat.format(Calendar.getInstance().time)
+    fun todayKey(): String = dateFormat().format(Calendar.getInstance().time)
 
     /** Key for the local day containing [millis] (audit #177 splits). */
-    fun dateKeyAt(millis: Long): String = dateFormat.format(Date(millis))
+    fun dateKeyAt(millis: Long): String = dateFormat().format(Date(millis))
 
     fun load() {
         days.clear()
@@ -369,8 +378,9 @@ class DailyTrafficStore(private val file: File) {
      * returned (the file keeps 14 days, so last week may be partial).
      */
     fun weekDays(todayKey: String, weeksBack: Int): List<DailyTrafficDay> {
+        val format = dateFormat()
         val parsed = try {
-            dateFormat.parse(todayKey)
+            format.parse(todayKey)
         } catch (e: Exception) {
             null
         } ?: return emptyList()
@@ -380,9 +390,9 @@ class DailyTrafficStore(private val file: File) {
         // Calendar.SUNDAY == 1 .. SATURDAY == 7; Monday is offset 0.
         val offsetToMonday = (cal.get(Calendar.DAY_OF_WEEK) + 5) % 7
         cal.add(Calendar.DAY_OF_YEAR, -offsetToMonday - weeksBack * 7)
-        val start = dateFormat.format(cal.time)
+        val start = format.format(cal.time)
         cal.add(Calendar.DAY_OF_YEAR, 6)
-        var end = dateFormat.format(cal.time)
+        var end = format.format(cal.time)
         if (end > todayKey) end = todayKey
         return daysBetween(start, end)
     }
@@ -394,17 +404,18 @@ class DailyTrafficStore(private val file: File) {
      * window up to that fits.
      */
     fun recentDays(todayKey: String, count: Int): List<DailyTrafficDay> {
+        val format = dateFormat()
         val parsed = try {
-            dateFormat.parse(todayKey)
+            format.parse(todayKey)
         } catch (e: Exception) {
             null
         } ?: return emptyList()
 
         val cal = Calendar.getInstance()
         cal.time = parsed
-        val end = dateFormat.format(cal.time)
+        val end = format.format(cal.time)
         cal.add(Calendar.DAY_OF_YEAR, -(count - 1))
-        val start = dateFormat.format(cal.time)
+        val start = format.format(cal.time)
         return daysBetween(start, end)
     }
 

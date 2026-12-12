@@ -21,6 +21,29 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 
+/**
+ * [raw] when it is a well-formed https URL with a host and no
+ * userinfo, else null (audit #206). Download and page URLs come
+ * from release JSON (and, across restarts, from persisted state):
+ * only https may ever reach the downloader or an ACTION_VIEW,
+ * where a non-http scheme could hand the tap to an arbitrary app.
+ * Hosts are deliberately not allow-listed — GitHub asset downloads
+ * redirect to *.githubusercontent.com storage hosts, and an
+ * over-strict list would break self-update; the APK's size and
+ * signature checks remain the trust anchor for the bytes.
+ */
+internal fun httpsUrlOrNull(raw: String?): String? {
+    if (raw.isNullOrEmpty() || raw.any { it.isWhitespace() }) return null
+    val url = try {
+        URL(raw)
+    } catch (e: Exception) {
+        return null
+    }
+    if (!url.protocol.equals("https", ignoreCase = true)) return null
+    if (url.host.isNullOrEmpty() || url.userInfo != null) return null
+    return raw
+}
+
 /** A newer release found on GitHub. */
 data class UpdateInfo(
     /** Version without the leading "v", e.g. "0.6.0". */
@@ -294,6 +317,17 @@ object UpdateChecker {
                     return@withContext FetchOutcome.Error(UpdateFailure.Network)
                 }
 
+                // Audit #206: redirects are followed by the
+                // platform; never accept a body that arrived over
+                // a downgraded (non-https) final hop.
+                if (!connection.url.protocol.equals(
+                        "https",
+                        ignoreCase = true,
+                    )
+                ) {
+                    return@withContext FetchOutcome.Error(UpdateFailure.Network)
+                }
+
                 if (responseCode == HttpURLConnection.HTTP_NOT_MODIFIED &&
                     cachedBody != null
                 ) {
@@ -419,8 +453,7 @@ object UpdateChecker {
                 WINDOWS_TAG.matchEntire(tag)?.let { match ->
                     windows = WindowsInfo(
                         version = match.groupValues[1],
-                        pageUrl = json.optString("html_url")
-                            .takeIf { it.isNotEmpty() },
+                        pageUrl = httpsUrlOrNull(json.optString("html_url")),
                         publishedAt = json.optString("published_at"),
                     )
                 }
@@ -470,8 +503,7 @@ object UpdateChecker {
             downloadUrl = asset?.url,
             downloadSize = asset?.size ?: -1L,
             downloadName = asset?.name ?: "",
-            pageUrl = json.optString("html_url")
-                .takeIf { it.isNotEmpty() },
+            pageUrl = httpsUrlOrNull(json.optString("html_url")),
             notes = json.optString("body"),
             publishedAt = json.optString("published_at"),
         )
@@ -503,6 +535,12 @@ object UpdateChecker {
             val responseCode = try {
                 connection.responseCode
             } catch (e: Exception) {
+                return@withContext FetchOutcome.Error(UpdateFailure.Network)
+            }
+
+            // Audit #206: as in fetchList, a redirect chain that
+            // downgraded to non-https never yields a usable body.
+            if (!connection.url.protocol.equals("https", ignoreCase = true)) {
                 return@withContext FetchOutcome.Error(UpdateFailure.Network)
             }
 
@@ -579,7 +617,9 @@ object UpdateChecker {
             val name = asset.optString("name")
             val url = asset.optString("browser_download_url")
 
-            if (name.isNotEmpty() && url.isNotEmpty()) {
+            // Audit #206: a non-https asset URL is not a download
+            // candidate at all; callers fall back to the page.
+            if (name.isNotEmpty() && httpsUrlOrNull(url) != null) {
                 candidates += PickedAsset(
                     name = name,
                     url = url,
@@ -873,7 +913,9 @@ object UpdateCheckCenter {
             ?.let { version ->
                 WindowsInfo(
                     version = version,
-                    pageUrl = prefs.getString(KEY_WIN_PAGE_URL, null),
+                    pageUrl = httpsUrlOrNull(
+                        prefs.getString(KEY_WIN_PAGE_URL, null),
+                    ),
                     publishedAt = prefs.getString(
                         KEY_WIN_PUBLISHED_AT, "",
                     ) ?: "",
@@ -886,10 +928,14 @@ object UpdateCheckCenter {
             VERDICT_AVAILABLE -> UpdateCheckResult.UpdateAvailable(
                 info = UpdateInfo(
                     version = latest,
-                    downloadUrl = prefs.getString(KEY_DOWNLOAD_URL, null),
+                    downloadUrl = httpsUrlOrNull(
+                        prefs.getString(KEY_DOWNLOAD_URL, null),
+                    ),
                     downloadSize = prefs.getLong(KEY_DOWNLOAD_SIZE, -1L),
                     downloadName = prefs.getString(KEY_DOWNLOAD_NAME, "") ?: "",
-                    pageUrl = prefs.getString(KEY_PAGE_URL, null),
+                    pageUrl = httpsUrlOrNull(
+                        prefs.getString(KEY_PAGE_URL, null),
+                    ),
                     notes = prefs.getString(KEY_NOTES, "") ?: "",
                     publishedAt = publishedAt,
                 ),
@@ -928,10 +974,16 @@ object UpdateCheckCenter {
             is UpdateCheckResult.UpdateAvailable -> {
                 editor.putString(KEY_VERDICT, VERDICT_AVAILABLE)
                     .putString(KEY_LATEST_VERSION, result.info.version)
-                    .putString(KEY_DOWNLOAD_URL, result.info.downloadUrl)
+                    .putString(
+                        KEY_DOWNLOAD_URL,
+                        httpsUrlOrNull(result.info.downloadUrl),
+                    )
                     .putLong(KEY_DOWNLOAD_SIZE, result.info.downloadSize)
                     .putString(KEY_DOWNLOAD_NAME, result.info.downloadName)
-                    .putString(KEY_PAGE_URL, result.info.pageUrl)
+                    .putString(
+                        KEY_PAGE_URL,
+                        httpsUrlOrNull(result.info.pageUrl),
+                    )
                     .putString(KEY_NOTES, result.info.notes)
                     .putString(KEY_PUBLISHED_AT, result.info.publishedAt)
                 writeWindows(editor, result.windows)
@@ -960,7 +1012,7 @@ object UpdateCheckCenter {
         windows: WindowsInfo?,
     ) {
         editor.putString(KEY_WIN_VERSION, windows?.version)
-            .putString(KEY_WIN_PAGE_URL, windows?.pageUrl)
+            .putString(KEY_WIN_PAGE_URL, httpsUrlOrNull(windows?.pageUrl))
             .putString(KEY_WIN_PUBLISHED_AT, windows?.publishedAt)
     }
 }

@@ -65,10 +65,15 @@ fun summarizeQuality(samples: List<DelaySample>): QualitySummary {
         0
     }
 
+    // Audit #203: Stable / Unstable also cap the average delay.
+    // Jitter and fail rate alone called a steady multi-second node
+    // "Stable"; the caps line up with analyzeHealth's 300 ms poor
+    // boundary (Stable) and twice it (Unstable), past which the
+    // connection is simply Poor however steady it is.
     val rating = when {
         failRate <= 0f && jitter < 30 && avg < 200 -> QualityRating.Excellent
-        failRate <= 0.1f && jitter < 80 -> QualityRating.Stable
-        failRate <= 0.3f && jitter < 150 -> QualityRating.Unstable
+        failRate <= 0.1f && jitter < 80 && avg <= 300 -> QualityRating.Stable
+        failRate <= 0.3f && jitter < 150 && avg <= 600 -> QualityRating.Unstable
         else -> QualityRating.Poor
     }
 

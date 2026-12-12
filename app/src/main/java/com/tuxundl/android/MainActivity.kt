@@ -1112,8 +1112,11 @@ class MainActivity : BaseActivity<MainDesign>() {
     }
 
     override fun onStop() {
-        // Flush the daily totals before the process may be killed.
-        TrafficSampler.flush()
+        // Flush the daily totals before the process may be killed
+        // (audit #205: off the main thread — in the UI process the
+        // flush is a cross-process switch read plus a locked
+        // whole-file reload of the daily/monthly JSON).
+        launch(Dispatchers.IO) { TrafficSampler.flush() }
 
         super.onStop()
     }
