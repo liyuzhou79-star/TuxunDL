@@ -171,10 +171,26 @@ internal fun NodesPage(
     }
 
     fun toggleFavorite(node: String) {
-        favorites = if (node in favorites) {
+        val updated = if (node in favorites) {
             favorites - node
         } else {
             favorites + node
+        }
+        // #101: adding past the cap prunes absent-from-current-list
+        // names first instead of silently dropping the oldest
+        // visible favorite; the user is told it happened.
+        val currentNames = groups.flatMap { it.members }.toSet()
+        favorites = if (currentNames.isNotEmpty()) {
+            SettingsStore.pruneFavoriteNodes(updated, currentNames)
+        } else {
+            updated
+        }
+        if (favorites.size < updated.size) {
+            showNotice(
+                "收藏已超过 ${SettingsStore.MAX_FAVORITE_NODES} 个上限，" +
+                    "已自动清理最早／失效的收藏",
+                ok = true,
+            )
         }
         SettingsStore.setFavoriteNodes(favorites)
     }
@@ -218,6 +234,18 @@ internal fun NodesPage(
             val result = parsed.getOrNull()
             if (result != null) {
                 groups = result
+                // #101: a successfully loaded, non-empty node list is
+                // the one moment stale favorites can be told apart
+                // from current ones — but only over the cap, so
+                // switching subscriptions never clears another
+                // subscription's favorites. An empty result (core
+                // down / empty config) prunes nothing.
+                if (result.isNotEmpty()) {
+                    favorites = SettingsStore.pruneFavoriteNodes(
+                        favorites,
+                        result.flatMap { it.members }.toSet(),
+                    )
+                }
                 // #51: empty + core error means "core not
                 // answering"; empty alone is a genuinely empty
                 // config.

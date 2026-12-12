@@ -20,9 +20,11 @@ import java.time.Duration
  * releases (`v<version>`) and the other desktop editions' releases
  * are different products and never count here, mirroring the
  * platform filter the Android checker gained in 1.2.2. The three
- * desktop editions version independently (Windows 1.6.22, Linux
- * 1.1.2, Mac 1.0.2 at the time of writing), so the current version
- * is picked per OS as well.
+ * desktop editions version independently; the running edition's
+ * version comes from [BuildInfo.EDITION_VERSION], generated at
+ * build time from `editionVersion` in desktop/build.gradle.kts —
+ * that value is the single source of truth, and there is no
+ * hand-synced copy of it in this file (#102).
  *
  * Two data sources, tried in order:
  * 1. The GitHub REST API (api.github.com). Unauthenticated requests
@@ -49,16 +51,14 @@ object DesktopUpdateCheck {
         else -> "win-v"
     }
 
-    private const val WINDOWS_VERSION = "1.6.22"
-    private const val LINUX_VERSION = "1.1.2"
-    private const val MAC_VERSION = "1.0.2"
-
-    /** Version of the running edition (kept in sync with build.gradle.kts). */
-    val CURRENT_VERSION: String = when {
-        Platform.isLinux -> LINUX_VERSION
-        Platform.isMac -> MAC_VERSION
-        else -> WINDOWS_VERSION
-    }
+    /**
+     * Version of the running edition. #102: read straight from the
+     * generated [BuildInfo], whose only source is `editionVersion`
+     * in desktop/build.gradle.kts (each edition's build generates
+     * its own value) — bumping a version there is enough, nothing
+     * in this file needs a matching edit.
+     */
+    val CURRENT_VERSION: String = BuildInfo.EDITION_VERSION
 
     private const val RELEASES_URL =
         "https://api.github.com/repos/liyuzhou79-star/TuxunDL/releases?per_page=100"
@@ -142,7 +142,12 @@ object DesktopUpdateCheck {
             var bestUrl: String? = null
             for (release in releases) {
                 val obj = release.jsonObject
+                // #103: drafts and prereleases are not updates a
+                // user should be offered.
                 if (obj["draft"]?.jsonPrimitive?.content == "true") continue
+                if (obj["prerelease"]?.jsonPrimitive?.content == "true") {
+                    continue
+                }
                 val tag = obj["tag_name"]?.jsonPrimitive?.content ?: continue
                 val match = tagPattern.matchEntire(tag) ?: continue
                 val version = Triple(
@@ -170,10 +175,15 @@ object DesktopUpdateCheck {
     }
 
     /**
-     * Fallback source: the releases Atom feed. Carries no draft /
-     * prerelease flags, but entries are newest-first public releases
-     * and the tag in each entry link is enough to find the newest
-     * version of this edition.
+     * Fallback source: the releases Atom feed. Entries are
+     * newest-first public releases (drafts never appear) and the
+     * tag in each entry link is enough to find the newest version
+     * of this edition. Boundary (#103): the feed carries no
+     * prerelease marker, so unlike the API path this fallback
+     * cannot skip prereleases — if the newest release of this
+     * edition were a prerelease, the fallback could offer it. It
+     * only runs when the API path has already failed, which is
+     * the accepted trade-off for still answering at all.
      */
     private fun checkViaAtom(): SourceOutcome {
         val body = httpGet(ATOM_URL, "application/atom+xml")
