@@ -2,7 +2,6 @@
 
 import com.android.build.gradle.AppExtension
 import com.android.build.gradle.BaseExtension
-import java.net.URL
 import java.util.*
 
 buildscript {
@@ -361,14 +360,12 @@ task("clean", type = Delete::class) {
     delete(rootProject.buildDir)
 }
 
+// distributionSha256Sum is pinned by hand in
+// gradle/wrapper/gradle-wrapper.properties from the official
+// Gradle release checksums (audit #235). The old doLast that
+// fetched it over the network and appendText-ed it (no newline,
+// duplicated on every run) is removed; update the pinned sum
+// together with distributionUrl when upgrading Gradle.
 tasks.wrapper {
     distributionType = Wrapper.DistributionType.ALL
-
-    doLast {
-        val sha256 = URL("$distributionUrl.sha256").openStream()
-            .use { it.reader().readText().trim() }
-
-        file("gradle/wrapper/gradle-wrapper.properties")
-            .appendText("distributionSha256Sum=$sha256")
-    }
 }

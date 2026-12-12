@@ -56,6 +56,14 @@ dependencies {
     implementation(libs.androidx.coordinator)
     implementation(libs.androidx.recyclerview)
     implementation(libs.google.material)
+    // Phone-oriented deps stay on every flavor for now (audit
+    // #233/#234): QrDecode.kt (ML Kit) and BiometricUnlock.kt
+    // (biometric) live in src/main, so the tv flavor compiles
+    // against them too -- flavor-limiting these to alpha/meta/
+    // free breaks the tv compile until that code moves into a
+    // phone-only source set. Same reason the three barcode
+    // stacks (quickie-bundled, mlkit-barcode, zxing in :design)
+    // are not consolidated in this batch.
     implementation(libs.quickie.bundled)
     implementation(libs.mlkit.barcode.scanning)
     implementation(libs.zxing.core)
