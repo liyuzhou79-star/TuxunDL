@@ -1,5 +1,6 @@
 package com.tuxundl.android.ui
 
+import android.content.Context
 import android.content.Intent
 import android.provider.Settings
 import androidx.compose.animation.AnimatedVisibility
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
@@ -43,7 +45,10 @@ import com.tuxundl.android.design.store.UiStore
 import com.tuxundl.android.service.model.AccessControlMode
 import com.tuxundl.android.service.store.ServiceStore
 import com.tuxundl.android.util.DnsAntiLeak
+import java.io.File
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.tuxundl.android.design.R as DesignR
 
 /**
@@ -129,6 +134,18 @@ class MorePrivacyUiState {
 
     /** System lockdown recorded by TunService (ServiceStore). */
     var killSwitchSystemLockdown by mutableStateOf(false)
+
+    /** Encrypt exported backups (UiStore, 1.7.24). */
+    var backupEncrypt by mutableStateOf(false)
+
+    /** Log retention in days; 0 = automatic cleanup off. */
+    var logRetentionDays by mutableStateOf(30)
+
+    /** Clear copied content after 60 seconds (UiStore, 1.7.24). */
+    var clipboardClear by mutableStateOf(true)
+
+    /** Do not record traffic history (ServiceStore, 1.7.24). */
+    var noTrafficHistory by mutableStateOf(false)
 }
 
 /**
@@ -158,6 +175,9 @@ fun MorePrivacyScreen(
     var showRelockPicker by remember { mutableStateOf(false) }
     var showHideIconConfirm by remember { mutableStateOf(false) }
     var showRecoveryCodeEditor by remember { mutableStateOf(false) }
+    var showClearRecords by remember { mutableStateOf(false) }
+    var showLogRetention by remember { mutableStateOf(false) }
+    var showNoTrafficConfirm by remember { mutableStateOf(false) }
     val screenContext = LocalContext.current
     val screenScope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -167,6 +187,21 @@ fun MorePrivacyScreen(
     )
     val fetchMessage = stringResource(
         R.string.privacy_fetch_via_proxy_summary,
+    )
+    val clearDoneMessage = stringResource(R.string.privacy_clear_done)
+    val noTrafficOnMessage = stringResource(
+        R.string.privacy_no_traffic_history_empty,
+    )
+    val retentionOffMessage = stringResource(
+        R.string.privacy_log_retention_off,
+    )
+    val retention7Message = stringResource(
+        R.string.privacy_log_retention_days,
+        7,
+    )
+    val retention30Message = stringResource(
+        R.string.privacy_log_retention_days,
+        30,
     )
     // DNS anti-leak and fetch-via-proxy re-read their one storage
     // key on every resume (1.7.22), like the rest of this page, so
@@ -190,6 +225,18 @@ fun MorePrivacyScreen(
                 state.killSwitchSystemLockdown =
                     store.killSwitchSystemLockdown
                 state.enableVpn = UiStore(screenContext).enableVpn
+            }
+            // Trace-clearing group (1.7.24) re-reads its keys the
+            // same way: three UiStore keys plus the cross-process
+            // ServiceStore one the sampler reads.
+            runCatching {
+                val uiStore = UiStore(screenContext)
+                state.backupEncrypt = uiStore.privacyBackupEncrypt
+                state.logRetentionDays =
+                    uiStore.privacyLogRetentionDays
+                state.clipboardClear = uiStore.privacyClipboardClear
+                state.noTrafficHistory =
+                    ServiceStore(screenContext).privacyNoTrafficHistory
             }
         }
     }
@@ -459,6 +506,101 @@ fun MorePrivacyScreen(
                 onCheckedChange = onHideFromRecentsChange,
             )
 
+            SettingsSectionTitle(
+                text = stringResource(R.string.privacy_group_trace),
+            )
+            SettingsSwitchCard(
+                icon = DesignR.drawable.ic_baseline_key,
+                title = stringResource(R.string.privacy_backup_encrypt),
+                summary = stringResource(
+                    R.string.privacy_backup_encrypt_summary,
+                ),
+                checked = state.backupEncrypt,
+                onCheckedChange = { enable ->
+                    val written = runCatching {
+                        UiStore(screenContext).privacyBackupEncrypt =
+                            enable
+                    }.isSuccess
+                    if (written) {
+                        state.backupEncrypt = enable
+                    }
+                },
+            )
+            SettingsEntryCard(
+                icon = DesignR.drawable.ic_baseline_clear_all,
+                title = stringResource(R.string.privacy_clear_records),
+                summary = stringResource(
+                    R.string.privacy_clear_records_summary,
+                ),
+                onClick = { showClearRecords = true },
+            )
+            SettingsEntryCard(
+                icon = DesignR.drawable.ic_baseline_schedule,
+                title = stringResource(R.string.privacy_log_retention),
+                trailing = {
+                    Text(
+                        text = if (state.logRetentionDays == 0) {
+                            stringResource(
+                                R.string.privacy_log_retention_off,
+                            )
+                        } else {
+                            stringResource(
+                                R.string.privacy_log_retention_days,
+                                state.logRetentionDays,
+                            )
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme
+                            .onSurfaceVariant,
+                    )
+                },
+                onClick = { showLogRetention = true },
+            )
+            SettingsSwitchCard(
+                icon = DesignR.drawable.ic_baseline_content_copy,
+                title = stringResource(R.string.privacy_clipboard_clear),
+                summary = stringResource(
+                    R.string.privacy_clipboard_clear_summary,
+                ),
+                checked = state.clipboardClear,
+                onCheckedChange = { enable ->
+                    val written = runCatching {
+                        UiStore(screenContext).privacyClipboardClear =
+                            enable
+                    }.isSuccess
+                    if (written) {
+                        state.clipboardClear = enable
+                    }
+                },
+            )
+            SettingsSwitchCard(
+                icon = DesignR.drawable.ic_baseline_hide,
+                title = stringResource(
+                    R.string.privacy_no_traffic_history,
+                ),
+                summary = stringResource(
+                    R.string.privacy_no_traffic_history_summary,
+                ),
+                checked = state.noTrafficHistory,
+                onCheckedChange = { enable ->
+                    if (enable) {
+                        // Turning it on deletes the recorded
+                        // history, so it asks first; turning it
+                        // off just writes the key and recording
+                        // restarts from zero.
+                        showNoTrafficConfirm = true
+                    } else {
+                        val written = runCatching {
+                            ServiceStore(screenContext)
+                                .privacyNoTrafficHistory = false
+                        }.isSuccess
+                        if (written) {
+                            state.noTrafficHistory = false
+                        }
+                    }
+                },
+            )
+
             Spacer(modifier = Modifier.height(12.dp))
         }
     }
@@ -500,6 +642,119 @@ fun MorePrivacyScreen(
                 onHideIconRecoveryCodeChange(code)
             },
             onDismiss = { showRecoveryCodeEditor = false },
+        )
+    }
+
+    if (showClearRecords) {
+        ClearRecordsDialog(
+            noTrafficHistory = state.noTrafficHistory,
+            onConfirm = { logs, crash, traffic, saved ->
+                showClearRecords = false
+                screenScope.launch {
+                    val cleared = runCatching {
+                        clearSelectedRecords(
+                            context = screenContext,
+                            logs = logs,
+                            crash = crash,
+                            traffic = traffic,
+                            saved = saved,
+                        )
+                    }.getOrDefault(0)
+                    if (cleared > 0) {
+                        snackbarHostState.currentSnackbarData
+                            ?.dismiss()
+                        snackbarHostState.showSnackbar(clearDoneMessage)
+                    }
+                }
+            },
+            onDismiss = { showClearRecords = false },
+        )
+    }
+
+    if (showLogRetention) {
+        LogRetentionDialog(
+            currentDays = state.logRetentionDays,
+            onSelect = { days ->
+                showLogRetention = false
+                val written = runCatching {
+                    UiStore(screenContext).privacyLogRetentionDays =
+                        days
+                }.isSuccess
+                if (written) {
+                    state.logRetentionDays = days
+                    screenScope.launch {
+                        snackbarHostState.currentSnackbarData
+                            ?.dismiss()
+                        snackbarHostState.showSnackbar(
+                            when (days) {
+                                0 -> retentionOffMessage
+                                7 -> retention7Message
+                                else -> retention30Message
+                            },
+                        )
+                    }
+                }
+            },
+            onDismiss = { showLogRetention = false },
+        )
+    }
+
+    if (showNoTrafficConfirm) {
+        AlertDialog(
+            onDismissRequest = { showNoTrafficConfirm = false },
+            title = {
+                Text(
+                    text = stringResource(
+                        R.string.privacy_no_traffic_history,
+                    ),
+                )
+            },
+            text = {
+                Text(
+                    text = stringResource(
+                        R.string.privacy_no_traffic_history_confirm,
+                    ),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showNoTrafficConfirm = false
+                        // Write the key first so the sampler stops
+                        // writing the four history files on its
+                        // next tick, then delete them; the live
+                        // file (current session) is left alone.
+                        val written = runCatching {
+                            ServiceStore(screenContext)
+                                .privacyNoTrafficHistory = true
+                        }.isSuccess
+                        if (written) {
+                            state.noTrafficHistory = true
+                            screenScope.launch {
+                                withContext(Dispatchers.IO) {
+                                    deleteTrafficHistoryFiles(
+                                        screenContext,
+                                    )
+                                }
+                                snackbarHostState
+                                    .currentSnackbarData?.dismiss()
+                                snackbarHostState.showSnackbar(
+                                    noTrafficOnMessage,
+                                )
+                            }
+                        }
+                    },
+                ) {
+                    Text(text = stringResource(DesignR.string.ok))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showNoTrafficConfirm = false },
+                ) {
+                    Text(text = stringResource(DesignR.string.cancel))
+                }
+            },
         )
     }
 }
@@ -556,4 +811,251 @@ private fun RelockPickerDialog(
             }
         },
     )
+}
+
+/**
+ * One-key clear (1.7.24): category checkboxes — logs, crash
+ * records and traffic statistics start checked, saved connections
+ * (data the user collected on purpose) start unchecked. While
+ * "do not record traffic history" is on there is no traffic
+ * history to clear, so that row is disabled and says so.
+ */
+@Composable
+private fun ClearRecordsDialog(
+    noTrafficHistory: Boolean,
+    onConfirm: (
+        logs: Boolean,
+        crash: Boolean,
+        traffic: Boolean,
+        saved: Boolean,
+    ) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var logs by remember { mutableStateOf(true) }
+    var crash by remember { mutableStateOf(true) }
+    var traffic by remember { mutableStateOf(true) }
+    var saved by remember { mutableStateOf(false) }
+    val effectiveTraffic = traffic && !noTrafficHistory
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(text = stringResource(R.string.privacy_clear_records))
+        },
+        text = {
+            Column {
+                ClearCheckRow(
+                    label = stringResource(R.string.privacy_clear_logs),
+                    checked = logs,
+                    enabled = true,
+                    onCheckedChange = { logs = it },
+                )
+                ClearCheckRow(
+                    label = stringResource(R.string.privacy_clear_crash),
+                    checked = crash,
+                    enabled = true,
+                    onCheckedChange = { crash = it },
+                )
+                ClearCheckRow(
+                    label = stringResource(
+                        R.string.privacy_clear_traffic,
+                    ),
+                    checked = effectiveTraffic,
+                    enabled = !noTrafficHistory,
+                    note = if (noTrafficHistory) {
+                        stringResource(
+                            R.string.privacy_no_traffic_history_empty,
+                        )
+                    } else {
+                        null
+                    },
+                    onCheckedChange = { traffic = it },
+                )
+                ClearCheckRow(
+                    label = stringResource(R.string.privacy_clear_saved),
+                    checked = saved,
+                    enabled = true,
+                    onCheckedChange = { saved = it },
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = logs || crash || effectiveTraffic || saved,
+                onClick = {
+                    onConfirm(logs, crash, effectiveTraffic, saved)
+                },
+            ) {
+                Text(
+                    text = stringResource(
+                        R.string.privacy_clear_records,
+                    ),
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(text = stringResource(DesignR.string.cancel))
+            }
+        },
+    )
+}
+
+@Composable
+private fun ClearCheckRow(
+    label: String,
+    checked: Boolean,
+    enabled: Boolean,
+    note: String? = null,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = enabled) {
+                onCheckedChange(!checked)
+            }
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Checkbox(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            enabled = enabled,
+        )
+        Column(modifier = Modifier.padding(start = 8.dp)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyLarge,
+                color = if (enabled) {
+                    MaterialTheme.colorScheme.onSurface
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+            )
+            if (note != null) {
+                Text(
+                    text = note,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Log retention picker (1.7.24): off / keep 7 days / keep 30 days,
+ * writing UiStore.privacyLogRetentionDays (0 = off).
+ */
+@Composable
+private fun LogRetentionDialog(
+    currentDays: Int,
+    onSelect: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(text = stringResource(R.string.privacy_log_retention))
+        },
+        text = {
+            Column {
+                listOf(0, 7, 30).forEach { days ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSelect(days) }
+                            .padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(
+                            selected = currentDays == days,
+                            onClick = { onSelect(days) },
+                        )
+                        Text(
+                            text = if (days == 0) {
+                                stringResource(
+                                    R.string.privacy_log_retention_off,
+                                )
+                            } else {
+                                stringResource(
+                                    R.string.privacy_log_retention_days,
+                                    days,
+                                )
+                            },
+                            style = MaterialTheme.typography.bodyLarge,
+                            modifier = Modifier.padding(start = 8.dp),
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(text = stringResource(DesignR.string.cancel))
+            }
+        },
+    )
+}
+
+/** The four traffic history files (never traffic-live.json). */
+private val TRAFFIC_HISTORY_FILES = listOf(
+    "traffic-history.json",
+    "traffic-daily.json",
+    "traffic-monthly.json",
+    "traffic-delay.json",
+)
+
+/** Delete the four traffic history files and their temp files. */
+private fun deleteTrafficHistoryFiles(context: Context) {
+    TRAFFIC_HISTORY_FILES.forEach { name ->
+        runCatching { File(context.filesDir, name).delete() }
+        runCatching { File(context.filesDir, "$name.tmp").delete() }
+    }
+}
+
+/**
+ * Clear the selected record categories; returns how many
+ * categories were cleared.
+ *
+ * Placeholder call site for the data-layer clear helper (1.7.24):
+ * the assumed interface is category booleans in, cleared-category
+ * count out. This local body deletes the known files directly so
+ * the row works standalone; swap it for the shared helper (which
+ * also reopens the log writer) when that lands.
+ */
+private suspend fun clearSelectedRecords(
+    context: Context,
+    logs: Boolean,
+    crash: Boolean,
+    traffic: Boolean,
+    saved: Boolean,
+): Int = withContext(Dispatchers.IO) {
+    var cleared = 0
+    if (logs) {
+        runCatching {
+            File(context.cacheDir, "logs").listFiles()
+                ?.forEach { it.deleteRecursively() }
+        }
+        cleared++
+    }
+    if (crash) {
+        runCatching {
+            File(context.filesDir, "crash-logs").listFiles()
+                ?.forEach { it.deleteRecursively() }
+        }
+        cleared++
+    }
+    if (traffic) {
+        deleteTrafficHistoryFiles(context)
+        cleared++
+    }
+    if (saved) {
+        runCatching {
+            File(context.filesDir, "saved-connections.json").delete()
+        }
+        cleared++
+    }
+    cleared
 }

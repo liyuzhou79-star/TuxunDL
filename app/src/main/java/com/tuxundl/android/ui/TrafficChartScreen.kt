@@ -9,6 +9,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import android.content.Intent
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -54,6 +55,7 @@ import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -75,8 +77,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.tuxundl.android.MorePrivacyActivity
 import com.tuxundl.android.R
 import com.tuxundl.android.design.store.UiStore
+import com.tuxundl.android.service.store.ServiceStore
 import com.tuxundl.android.design.util.toBytesString
 import com.tuxundl.android.util.ConnectionState
 import com.tuxundl.android.util.HealthKind
@@ -166,6 +170,15 @@ fun TrafficChartDialog(
 ) {
     val context = LocalContext.current
     val uiStore = remember { UiStore(context) }
+    // Do not record traffic history (1.7.24): read once when the
+    // chart opens; the history windows then show the dashed
+    // empty state below while the 2-minute realtime window keeps
+    // working from the live file.
+    val noTrafficHistory = remember {
+        runCatching {
+            ServiceStore(context).privacyNoTrafficHistory
+        }.getOrDefault(false)
+    }
     val style = animStyle()
 
     val windowIndex = state.trafficWindowIndex
@@ -501,7 +514,23 @@ fun TrafficChartDialog(
                         )
                     }
 
-                    if (points.isEmpty()) {
+                    if (noTrafficHistory && windowIndex > 0) {
+                        NoTrafficHistoryEmptyState(
+                            onGoClose = {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(
+                                            context,
+                                            MorePrivacyActivity::class.java,
+                                        ),
+                                    )
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(320.dp),
+                        )
+                    } else if (points.isEmpty()) {
                         ChartEmptyState(
                             text = stringResource(R.string.traffic_chart_empty),
                             modifier = Modifier
@@ -729,6 +758,81 @@ private fun ChartEmptyState(text: String, modifier: Modifier = Modifier) {
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+    }
+}
+
+/**
+ * History-window empty state while "do not record traffic
+ * history" is on (1.7.24): the 1.7.19 no-data dashed rounded box
+ * (faint surfaceVariant wash, dashed outlineVariant border, three
+ * guide lines), with the reason and a shortcut to More Privacy
+ * to turn it off. The 2-minute realtime window never shows this.
+ */
+@Composable
+private fun NoTrafficHistoryEmptyState(
+    onGoClose: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val outlineColor = MaterialTheme.colorScheme.outlineVariant
+    val fillColor = MaterialTheme.colorScheme.surfaceVariant
+    Box(
+        modifier = modifier.drawBehind {
+            val corner = androidx.compose.ui.geometry.CornerRadius(
+                12.dp.toPx(),
+            )
+            drawRoundRect(
+                color = fillColor.copy(alpha = 0.25f),
+                cornerRadius = corner,
+            )
+            drawRoundRect(
+                color = outlineColor,
+                cornerRadius = corner,
+                style = Stroke(
+                    width = 1.5.dp.toPx(),
+                    pathEffect =
+                        androidx.compose.ui.graphics.PathEffect
+                            .dashPathEffect(
+                                floatArrayOf(
+                                    8.dp.toPx(),
+                                    6.dp.toPx(),
+                                ),
+                                0f,
+                            ),
+                ),
+            )
+            val lineColor = outlineColor.copy(alpha = 0.5f)
+            for (quarter in 1..3) {
+                val y = size.height * quarter / 4f
+                drawLine(
+                    color = lineColor,
+                    start = Offset(16.dp.toPx(), y),
+                    end = Offset(size.width - 16.dp.toPx(), y),
+                    strokeWidth = 1.dp.toPx(),
+                )
+            }
+        },
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.padding(horizontal = 24.dp),
+        ) {
+            Text(
+                text = stringResource(
+                    R.string.privacy_no_traffic_history_empty,
+                ),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Button(onClick = onGoClose) {
+                Text(
+                    text = stringResource(
+                        R.string.privacy_no_traffic_history_go_close,
+                    ),
+                )
+            }
+        }
     }
 }
 

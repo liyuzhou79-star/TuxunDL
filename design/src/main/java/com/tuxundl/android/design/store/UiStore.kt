@@ -177,6 +177,38 @@ class UiStore(context: Context) {
         defaultValue = false,
     )
 
+    /**
+     * Encrypt manually exported backups with a password (1.7.24,
+     * More Privacy). Automatic backups in the app-private folder
+     * are never encrypted; the password itself is never stored.
+     * UI-process only, so it lives here rather than ServiceStore.
+     */
+    var privacyBackupEncrypt: Boolean by store.boolean(
+        key = "privacy_backup_encrypt",
+        defaultValue = false,
+    )
+
+    /**
+     * Days of logs (and crash records) to keep before the startup
+     * cleanup deletes older ones (1.7.24, More Privacy); 0 = off.
+     * UI-process only, so it lives here rather than ServiceStore.
+     */
+    var privacyLogRetentionDays: Int by store.int(
+        key = "privacy_log_retention_days",
+        defaultValue = 30,
+    )
+
+    /**
+     * Clear sensitive content copied in this app from the
+     * clipboard after 60 seconds (1.7.24, More Privacy). On by
+     * default. UI-process only, so it lives here rather than
+     * ServiceStore.
+     */
+    var privacyClipboardClear: Boolean by store.boolean(
+        key = "privacy_clipboard_clear",
+        defaultValue = true,
+    )
+
     var proxyExcludeNotSelectable by store.boolean(
         key = "proxy_exclude_not_selectable",
         defaultValue = false,
