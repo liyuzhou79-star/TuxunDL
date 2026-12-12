@@ -26,6 +26,7 @@ import com.tuxundl.android.service.util.cancelServiceJobs
 import com.tuxundl.android.service.util.parseCIDR
 import com.tuxundl.android.service.util.scrubUrl
 import com.tuxundl.android.service.util.sendBroadcastSelf
+import com.tuxundl.android.service.util.sendWidgetRefresh
 import com.tuxundl.android.service.util.sendClashStarted
 import com.tuxundl.android.service.util.sendClashStarting
 import com.tuxundl.android.service.util.sendClashStopped
@@ -161,6 +162,9 @@ class TunService : VpnService() {
 
     private fun broadcastKillSwitchChanged() {
         sendBroadcastSelf(Intent(Intents.ACTION_KILL_SWITCH_CHANGED))
+        // #187: entering/leaving the blackhole changes what the
+        // home-screen widget must show, even with no UI alive.
+        sendWidgetRefresh()
     }
 
     /** Clear persisted blackhole state and tell the UI, if it changed. */

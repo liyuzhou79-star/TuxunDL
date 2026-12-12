@@ -17,6 +17,16 @@ class ScheduleReceiver : BroadcastReceiver() {
         when (intent.action) {
             ProxyScheduler.ACTION_EVENT -> {
                 val kind = intent.getStringExtra(ProxyScheduler.EXTRA_KIND) ?: return
+
+                // #190: re-arm the next alarm synchronously, before
+                // any long work. The event work may wait up to 20 s
+                // on the clash bind — past the ~10 s goAsync budget
+                // — and if the process is killed there, the alarm
+                // chain must already be armed for the next event.
+                // handleEventAsync additionally caps how long the
+                // goAsync hold itself is kept.
+                runCatching { ProxyScheduler.reschedule(context) }
+
                 val pending = goAsync()
 
                 ProxyScheduler.handleEventAsync(context, kind) { pending.finish() }
@@ -26,6 +36,9 @@ class ScheduleReceiver : BroadcastReceiver() {
             Intent.ACTION_MY_PACKAGE_REPLACED,
             Intent.ACTION_TIME_CHANGED,
             Intent.ACTION_TIMEZONE_CHANGED -> {
+                // #190: same re-arm-first discipline as above.
+                runCatching { ProxyScheduler.reschedule(context) }
+
                 val pending = goAsync()
 
                 ProxyScheduler.handleRealignAsync(context) { pending.finish() }

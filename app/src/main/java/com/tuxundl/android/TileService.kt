@@ -12,7 +12,11 @@ import androidx.annotation.RequiresApi
 import com.tuxundl.android.common.compat.registerReceiverCompat
 import com.tuxundl.android.common.constants.Intents
 import com.tuxundl.android.common.constants.Permissions
+import android.widget.Toast
+import com.tuxundl.android.design.store.UiStore
 import com.tuxundl.android.remote.StatusClient
+import com.tuxundl.android.util.AppLock
+import com.tuxundl.android.util.AppLockManager
 import com.tuxundl.android.service.store.ServiceStore
 import com.tuxundl.android.util.startClashService
 import com.tuxundl.android.util.stopClashService
@@ -24,6 +28,31 @@ class TileService : TileService() {
     private var clashRunning = false
 
     override fun onClick() {
+        // #186: the QS tile is reachable from the lock screen, so a
+        // tap there must not switch the VPN. Device locked: hand
+        // the tap to unlockAndRun and only act after unlock.
+        if (isLocked) {
+            unlockAndRun { toggle() }
+            return
+        }
+
+        toggle()
+    }
+
+    private fun toggle() {
+        // #186: app lock engaged — refuse, mirroring
+        // ExternalControlActivity (#14). The tile is an outside
+        // entry point; a locked app must not have its VPN switched
+        // from the shade.
+        if (AppLock.isConfigured(UiStore(this)) && AppLockManager.locked) {
+            Toast.makeText(
+                this,
+                com.tuxundl.android.R.string.external_control_locked,
+                Toast.LENGTH_LONG,
+            ).show()
+            return
+        }
+
         val tile = qsTile ?: return
 
         when (tile.state) {

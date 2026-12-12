@@ -1,5 +1,7 @@
 package com.tuxundl.android.service.util
 
+import android.appwidget.AppWidgetManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import com.tuxundl.android.common.constants.Intents
@@ -25,6 +27,7 @@ fun Context.sendProfileLoaded(uuid: UUID) {
         .putExtra(Intents.EXTRA_UUID, uuid.toString())
 
     sendBroadcastSelf(intent)
+    sendWidgetRefresh()
 }
 
 fun Context.sendProfileLoadFailed(reason: String) {
@@ -59,6 +62,7 @@ fun Context.sendOverrideChanged() {
 
 fun Context.sendServiceRecreated() {
     sendBroadcastSelf(Intent(Intents.ACTION_SERVICE_RECREATED))
+    sendWidgetRefresh()
 }
 
 fun Context.sendClashStarting() {
@@ -67,6 +71,7 @@ fun Context.sendClashStarting() {
 
 fun Context.sendClashStarted() {
     sendBroadcastSelf(Intent(Intents.ACTION_CLASH_STARTED))
+    sendWidgetRefresh()
 }
 
 fun Context.sendClashStopped(reason: String?) {
@@ -76,10 +81,42 @@ fun Context.sendClashStopped(reason: String?) {
             reason
         )
     )
+    sendWidgetRefresh()
 }
 
 fun Context.sendPrivacyNotificationChanged() {
     sendBroadcastSelf(
         Intent(Intents.ACTION_PRIVACY_NOTIFICATION_CHANGED)
     )
+}
+
+/** Widget provider class in the app module (not visible from here). */
+private const val WIDGET_PROVIDER_CLASS =
+    "com.tuxundl.android.TuxunWidgetProvider"
+
+/**
+ * #187: push a refresh to every placed home-screen widget from the
+ * service side. Start/stop/blackhole transitions used to reach the
+ * widget only when MainActivity or the sampler happened to be alive,
+ * so a tile/shortcut/external toggle — or the core dying into the
+ * blackhole — left the widget showing the old state indefinitely
+ * (its toggle still acted on the real state, so what the user saw
+ * and what a tap did were opposites). An explicit same-app
+ * broadcast needs no new permission and reaches the non-exported
+ * provider.
+ */
+fun Context.sendWidgetRefresh() {
+    runCatching {
+        val component = ComponentName(packageName, WIDGET_PROVIDER_CLASS)
+        val ids = AppWidgetManager.getInstance(this)
+            .getAppWidgetIds(component)
+
+        if (ids.isEmpty()) return
+
+        sendBroadcast(
+            Intent(AppWidgetManager.ACTION_APPWIDGET_UPDATE)
+                .setComponent(component)
+                .putExtra(AppWidgetManager.EXTRA_APPWIDGET_IDS, ids)
+        )
+    }
 }

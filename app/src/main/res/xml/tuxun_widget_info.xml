@@ -1,10 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- #187: updatePeriodMillis is the 30-minute system floor,
+     a backstop only; the service also pushes an update on
+     start/stop/blackhole so the widget never sits stale. -->
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
     android:minWidth="110dp"
     android:minHeight="40dp"
     android:targetCellWidth="2"
     android:targetCellHeight="1"
-    android:updatePeriodMillis="0"
+    android:updatePeriodMillis="1800000"
     android:initialLayout="@layout/widget_tuxun"
     android:previewLayout="@layout/widget_tuxun"
     android:description="@string/widget_description"

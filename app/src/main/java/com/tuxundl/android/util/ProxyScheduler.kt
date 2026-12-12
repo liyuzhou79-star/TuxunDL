@@ -26,8 +26,10 @@ import com.tuxundl.android.remote.StatusClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.Calendar
 import com.tuxundl.android.service.R as ServiceR
 
@@ -77,6 +79,32 @@ object ProxyScheduler {
     private const val NOTIFICATION_ID = 1541
     private const val CHANNEL_ID = "proxy_schedule"
     private const val CLASH_TIMEOUT_MS = 20_000L
+
+    /**
+     * #190: how long a broadcast's goAsync pending result may be
+     * held. The system budget is ~10 s; the clash bind alone may
+     * wait [CLASH_TIMEOUT_MS]. The work itself continues on [scope]
+     * past this budget — only the receiver's hold is released.
+     */
+    private const val GO_ASYNC_BUDGET_MS = 8_000L
+
+    /**
+     * #188: catch-up window for due-but-unexecuted events. An
+     * inexact alarm deferred by Doze (or a same-minute sibling the
+     * single armed alarm could not also fire) is replayed if its
+     * occurrence is at most this old; older occurrences belong to a
+     * previous day-cycle and are left to their next alarm.
+     */
+    private const val CATCH_UP_MS = 12L * 60 * 60 * 1000
+
+    /** #188: an alarm may land a breath before its minute; treat
+     * occurrences up to this far ahead as due. */
+    private const val DUE_GRACE_MS = 90_000L
+
+    /** Last-executed occurrence per kind (#188), own prefs file so
+     * no UiStore schema change is needed. */
+    private const val STATE_PREFS = "proxy_schedule_state"
+    private const val KEY_BASELINE = "baseline_seeded"
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -177,31 +205,41 @@ object ProxyScheduler {
         if (!store.nightEnabled &&
             (store.scheduleNightActive || store.scheduleNightPersistApplied)
         ) {
-            scope.launch { restoreNight(appContext, store) }
+            scope.launch {
+                // #189: restoreNight can throw (RemoteException from
+                // the clash bind); an uncaught throw here crashed
+                // the UI process on a settings toggle.
+                try {
+                    restoreNight(appContext, store)
+                } catch (e: Exception) {
+                    Log.w("Night restore after settings change failed: $e", e)
+                }
+            }
         }
     }
 
-    /** Run one fired event, then re-arm for the following one. */
+    /**
+     * Run one fired event, then re-arm for the following one.
+     *
+     * #188: only one alarm is armed across all four events, so a
+     * same-minute sibling — or any event an inexact alarm slept
+     * through in Doze — used to be pushed to tomorrow by the
+     * re-arm. Instead, every enabled event whose latest occurrence
+     * is due and not yet executed runs here, in occurrence order,
+     * before the rules are reconciled and the alarm re-armed.
+     */
     suspend fun execute(context: Context, kind: String) {
         val appContext = context.applicationContext
         val store = UiStore(appContext)
 
         try {
-            when (kind) {
-                KIND_SCHEDULE_ON ->
-                    if (store.scheduleEnabled) startProxy(appContext)
+            val attempted = runDueEvents(appContext, store, forceKind = kind)
 
-                KIND_SCHEDULE_OFF ->
-                    if (store.scheduleEnabled && isRunning(appContext)) {
-                        appContext.stopClashService()
-                    }
-
-                KIND_NIGHT_START ->
-                    if (store.nightEnabled) nightStart(appContext, store)
-
-                KIND_NIGHT_END ->
-                    if (store.nightEnabled) nightEnd(appContext, store)
-            }
+            // Reconcile every rule's should-be state before
+            // re-arming (#188), skipping a night transition that
+            // was just attempted above so a failed bind is not
+            // retried back-to-back inside the same event.
+            reconcileRules(appContext, store, skipKinds = attempted)
         } catch (e: Exception) {
             Log.w("Scheduled event $kind failed: $e", e)
         } finally {
@@ -210,12 +248,13 @@ object ProxyScheduler {
     }
 
     /**
-     * Re-align after boot / clock change / app open: re-arm, and
-     * reconcile the night Global state with the actual window (an
-     * alarm may have been missed while the device was off). The
-     * night Stop action is deliberately not reconciled — stopping a
-     * tunnel the user may have just started by hand would fight
-     * them; its alarms still fire on schedule.
+     * Re-align after boot / clock change / app open: re-arm, replay
+     * due-but-unexecuted events (#188), and reconcile the night
+     * Global state with the actual window (an alarm may have been
+     * missed while the device was off). The night Stop action is
+     * deliberately not reconciled into a stop — stopping a tunnel
+     * the user may have just started by hand would fight them; its
+     * alarms still fire on schedule.
      */
     suspend fun reconcileNight(context: Context) {
         val appContext = context.applicationContext
@@ -223,40 +262,221 @@ object ProxyScheduler {
 
         reschedule(appContext)
 
-        if (!store.nightEnabled || store.nightAction != NIGHT_ACTION_GLOBAL) return
+        val attempted = runDueEvents(appContext, store, forceKind = null)
+        reconcileRules(appContext, store, skipKinds = attempted)
+
+        reschedule(appContext)
+    }
+
+    /**
+     * The night-window half of reconciliation: inside the window
+     * with Global action the night state must be applied, outside
+     * it any scheduler-applied state (including a Persist Global
+     * left behind by a failed restore, #189) must be undone.
+     */
+    private suspend fun reconcileRules(
+        context: Context,
+        store: UiStore,
+        skipKinds: Set<String>,
+    ) {
+        if (!store.nightEnabled || store.nightAction != NIGHT_ACTION_GLOBAL) {
+            // Rule off or Stop action: still undo a leftover
+            // scheduler-applied Persist Global (#189) — it must not
+            // outlive the rule that wrote it.
+            if (store.scheduleNightPersistApplied &&
+                KIND_NIGHT_END !in skipKinds
+            ) {
+                restoreNight(context, store)
+            }
+            return
+        }
 
         val now = Calendar.getInstance()
         val minutes = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE)
         val inside = inWindow(minutes, store.nightStartMinutes, store.nightEndMinutes)
 
-        if (inside && !store.scheduleNightActive) {
-            nightStart(appContext, store)
-        } else if (!inside && store.scheduleNightActive) {
-            restoreNight(appContext, store)
+        if (inside && !store.scheduleNightActive &&
+            KIND_NIGHT_START !in skipKinds
+        ) {
+            nightStart(context, store)
+        } else if (!inside &&
+            (store.scheduleNightActive || store.scheduleNightPersistApplied) &&
+            KIND_NIGHT_END !in skipKinds
+        ) {
+            restoreNight(context, store)
         }
     }
 
-    /** Fire-and-forget entry for [ScheduleReceiver]'s alarm events. */
+    /**
+     * Run every due, not-yet-executed event in occurrence order
+     * (#188) and return the kinds attempted. [forceKind] (the kind
+     * whose alarm actually fired) always runs, even if its
+     * occurrence is older than the catch-up window.
+     */
+    private suspend fun runDueEvents(
+        context: Context,
+        store: UiStore,
+        forceKind: String?,
+    ): Set<String> {
+        val now = System.currentTimeMillis()
+        val prefs = context.getSharedPreferences(STATE_PREFS, Context.MODE_PRIVATE)
+
+        // First run after install/upgrade: seed the baseline to
+        // each kind's latest occurrence so events from before this
+        // bookkeeping existed are not replayed en masse.
+        if (!prefs.getBoolean(KEY_BASELINE, false)) {
+            val editor = prefs.edit().putBoolean(KEY_BASELINE, true)
+            for ((kind, minutes) in eventMinutes(store)) {
+                editor.putLong(lastRunKey(kind), latestOccurrence(now, minutes))
+            }
+            editor.apply()
+            if (forceKind == null) return emptySet()
+        }
+
+        val due = mutableListOf<Event>()
+        for ((kind, minutes) in eventMinutes(store)) {
+            val occurrence = latestOccurrence(now + DUE_GRACE_MS, minutes)
+            val lastRun = prefs.getLong(lastRunKey(kind), 0L)
+
+            if (kind == forceKind ||
+                (occurrence > lastRun && now - occurrence <= CATCH_UP_MS)
+            ) {
+                due += Event(kind, occurrence)
+            }
+        }
+
+        // Occurrence order; ties resolve ends/restores first, then
+        // starts, night last (the night window overrides the day
+        // rule when both land on the same minute).
+        val tieOrder = listOf(
+            KIND_NIGHT_END, KIND_SCHEDULE_OFF,
+            KIND_SCHEDULE_ON, KIND_NIGHT_START,
+        )
+        due.sortWith(
+            compareBy<Event> { it.atMillis }
+                .thenBy { tieOrder.indexOf(it.kind) },
+        )
+
+        val attempted = mutableSetOf<String>()
+        for (event in due) {
+            attempted += event.kind
+            try {
+                runEvent(context, store, event.kind)
+            } catch (e: Exception) {
+                Log.w("Scheduled event ${event.kind} failed: $e", e)
+            }
+            // Mark attempted even on failure: a failed night
+            // transition keeps its flags for reconcile to retry
+            // (#189), and re-running a failed start/stop on every
+            // later event would fight the user.
+            prefs.edit()
+                .putLong(lastRunKey(event.kind), event.atMillis)
+                .apply()
+        }
+
+        return attempted
+    }
+
+    private fun lastRunKey(kind: String) = "last_run_$kind"
+
+    /** Enabled events and their minute-of-day, for due scanning. */
+    private fun eventMinutes(store: UiStore): List<Pair<String, Int>> {
+        val events = mutableListOf<Pair<String, Int>>()
+
+        if (store.scheduleEnabled) {
+            events += KIND_SCHEDULE_ON to store.scheduleOnMinutes
+            events += KIND_SCHEDULE_OFF to store.scheduleOffMinutes
+        }
+        if (store.nightEnabled) {
+            events += KIND_NIGHT_START to store.nightStartMinutes
+            events += KIND_NIGHT_END to store.nightEndMinutes
+        }
+
+        return events
+    }
+
+    /** Latest wall-clock occurrence of [minutesOfDay] at or before [now]. */
+    private fun latestOccurrence(now: Long, minutesOfDay: Int): Long {
+        val cal = Calendar.getInstance()
+        cal.timeInMillis = now
+        cal.set(Calendar.HOUR_OF_DAY, minutesOfDay / 60)
+        cal.set(Calendar.MINUTE, minutesOfDay % 60)
+        cal.set(Calendar.SECOND, 0)
+        cal.set(Calendar.MILLISECOND, 0)
+
+        if (cal.timeInMillis > now) cal.add(Calendar.DAY_OF_YEAR, -1)
+
+        return cal.timeInMillis
+    }
+
+    private suspend fun runEvent(context: Context, store: UiStore, kind: String) {
+        when (kind) {
+            KIND_SCHEDULE_ON ->
+                if (store.scheduleEnabled) startProxy(context)
+
+            KIND_SCHEDULE_OFF ->
+                if (store.scheduleEnabled && isRunning(context)) {
+                    context.stopClashService()
+                }
+
+            KIND_NIGHT_START ->
+                if (store.nightEnabled) nightStart(context, store)
+
+            KIND_NIGHT_END ->
+                if (store.nightEnabled) nightEnd(context, store)
+        }
+    }
+
+    /**
+     * Fire-and-forget entry for [ScheduleReceiver]'s alarm events.
+     * #190: [onDone] (the receiver's goAsync finish) fires when the
+     * work completes or after [GO_ASYNC_BUDGET_MS], whichever is
+     * first — the clash bind may wait 20 s, past the ~10 s
+     * broadcast budget, and holding goAsync that long risks an ANR
+     * kill mid-event. The receiver re-arms the alarm synchronously
+     * before calling this, so the chain survives either way; the
+     * work itself continues on [scope] past the budget.
+     */
     fun handleEventAsync(context: Context, kind: String, onDone: () -> Unit) {
+        val finished = AtomicBoolean(false)
+        fun finishOnce() {
+            if (finished.compareAndSet(false, true)) onDone()
+        }
+
         scope.launch {
             try {
                 execute(context, kind)
+            } catch (e: Exception) {
+                Log.w("Scheduled event $kind failed: $e", e)
             } finally {
-                onDone()
+                finishOnce()
             }
+        }
+        scope.launch {
+            delay(GO_ASYNC_BUDGET_MS)
+            finishOnce()
         }
     }
 
     /** Fire-and-forget entry for boot / clock-change realignment. */
     fun handleRealignAsync(context: Context, onDone: () -> Unit) {
+        val finished = AtomicBoolean(false)
+        fun finishOnce() {
+            if (finished.compareAndSet(false, true)) onDone()
+        }
+
         scope.launch {
             try {
                 reconcileNight(context)
             } catch (e: Exception) {
                 Log.w("Schedule realign failed: $e", e)
             } finally {
-                onDone()
+                finishOnce()
             }
+        }
+        scope.launch {
+            delay(GO_ASYNC_BUDGET_MS)
+            finishOnce()
         }
     }
 
@@ -352,40 +572,52 @@ object ProxyScheduler {
         }
 
         // Record the current session mode before touching anything,
-        // so the night end can put it back.
-        val applied = withClashBound(context) {
-            val session = queryOverride(Clash.OverrideSlot.Session)
+        // so the night end can put it back. A bind/patch failure
+        // leaves scheduleNightActive unset so reconcile retries
+        // instead of believing the night state was applied (#189).
+        val applied = try {
+            withClashBound(context) {
+                val session = queryOverride(Clash.OverrideSlot.Session)
 
-            if (!store.scheduleNightActive) {
-                store.schedulePrevSessionMode = session.mode?.name ?: ""
+                if (!store.scheduleNightActive) {
+                    store.schedulePrevSessionMode = session.mode?.name ?: ""
+                }
+                if (session.mode != TunnelState.Mode.Global) {
+                    session.mode = TunnelState.Mode.Global
+                    patchOverride(Clash.OverrideSlot.Session, session)
+                }
+
+                val persist = queryOverride(Clash.OverrideSlot.Persist)
+
+                if (persist.mode != TunnelState.Mode.Global) {
+                    persist.mode = TunnelState.Mode.Global
+                    patchOverride(Clash.OverrideSlot.Persist, persist)
+                    store.scheduleNightPersistApplied = true
+                }
+
+                true
             }
-            if (session.mode != TunnelState.Mode.Global) {
-                session.mode = TunnelState.Mode.Global
-                patchOverride(Clash.OverrideSlot.Session, session)
-            }
-
-            val persist = queryOverride(Clash.OverrideSlot.Persist)
-
-            if (persist.mode != TunnelState.Mode.Global) {
-                persist.mode = TunnelState.Mode.Global
-                patchOverride(Clash.OverrideSlot.Persist, persist)
-                store.scheduleNightPersistApplied = true
-            }
-
-            true
+        } catch (e: Exception) {
+            Log.w("Night start failed: $e", e)
+            null
         }
 
         if (applied == true) store.scheduleNightActive = true
     }
 
     private suspend fun nightEnd(context: Context, store: UiStore) {
-        if (store.nightAction == NIGHT_ACTION_STOP) {
+        if (store.nightAction == NIGHT_ACTION_STOP &&
+            !store.scheduleNightPersistApplied
+        ) {
             // The night end intentionally does not restart the
             // proxy; morning starts belong to the timed on/off rule.
             store.scheduleNightActive = false
             return
         }
 
+        // Also reached when the action was switched Global -> Stop
+        // mid-window: a scheduler-applied Persist Global must still
+        // be undone (#189).
         restoreNight(context, store)
     }
 
@@ -396,7 +628,9 @@ object ProxyScheduler {
      * night — restore the session mode recorded at window start.
      */
     private suspend fun restoreNight(context: Context, store: UiStore) {
-        if (store.nightAction == NIGHT_ACTION_STOP) {
+        if (store.nightAction == NIGHT_ACTION_STOP &&
+            !store.scheduleNightPersistApplied
+        ) {
             store.scheduleNightActive = false
             store.scheduleNightPersistApplied = false
             store.schedulePrevSessionMode = ""
@@ -405,36 +639,53 @@ object ProxyScheduler {
 
         val prevMode = store.schedulePrevSessionMode
 
-        withClashBound(context) {
-            if (store.scheduleNightPersistApplied) {
-                val persist = queryOverride(Clash.OverrideSlot.Persist)
+        // #189: the flags are cleared only after the undo is
+        // confirmed. A bind timeout (null) or a patch failure used
+        // to clear them anyway, stranding the Persist Global
+        // forever because reconcile keys off scheduleNightActive.
+        // Keeping them lets the next reconcile/settings change
+        // retry the restore.
+        val restored = try {
+            withClashBound(context) {
+                if (store.scheduleNightPersistApplied) {
+                    val persist = queryOverride(Clash.OverrideSlot.Persist)
 
-                if (persist.mode == TunnelState.Mode.Global) {
-                    persist.mode = null
-                    patchOverride(Clash.OverrideSlot.Persist, persist)
+                    if (persist.mode == TunnelState.Mode.Global) {
+                        persist.mode = null
+                        patchOverride(Clash.OverrideSlot.Persist, persist)
+                    }
                 }
-            }
 
-            val session = queryOverride(Clash.OverrideSlot.Session)
+                val session = queryOverride(Clash.OverrideSlot.Session)
 
-            if (session.mode == TunnelState.Mode.Global) {
-                session.mode = when (prevMode) {
-                    TunnelState.Mode.Global.name -> TunnelState.Mode.Global
-                    TunnelState.Mode.Direct.name -> TunnelState.Mode.Direct
-                    TunnelState.Mode.Rule.name -> TunnelState.Mode.Rule
-                    // No recorded session mode: clearing the field
-                    // returns the tunnel to the profile's own mode.
-                    else -> null
+                if (session.mode == TunnelState.Mode.Global) {
+                    session.mode = when (prevMode) {
+                        TunnelState.Mode.Global.name -> TunnelState.Mode.Global
+                        TunnelState.Mode.Direct.name -> TunnelState.Mode.Direct
+                        TunnelState.Mode.Rule.name -> TunnelState.Mode.Rule
+                        // No recorded session mode: clearing the field
+                        // returns the tunnel to the profile's own mode.
+                        else -> null
+                    }
+                    patchOverride(Clash.OverrideSlot.Session, session)
                 }
-                patchOverride(Clash.OverrideSlot.Session, session)
-            }
 
-            true
+                true
+            }
+        } catch (e: Exception) {
+            Log.w("Night restore failed: $e", e)
+            null
         }
 
-        store.scheduleNightActive = false
-        store.scheduleNightPersistApplied = false
-        store.schedulePrevSessionMode = ""
+        if (restored == true) {
+            store.scheduleNightActive = false
+            store.scheduleNightPersistApplied = false
+            store.schedulePrevSessionMode = ""
+        } else {
+            Log.w(
+                "Night restore not confirmed; keeping flags for retry",
+            )
+        }
     }
 
     /**
