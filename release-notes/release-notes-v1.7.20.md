@@ -9,7 +9,7 @@
 | 平台 | 版本 | 说明 |
 |---|---|---|
 | Android | 1.7.20 | 本次更新 |
-| Windows | 1.6.16 | 本次未更新，挂的是最新版 |
+| Windows | 1.6.18 | 本次未更新，挂的是最新版 |
 | Linux | 1.1.2 | 本次未更新，挂的是最新版 |
 | Mac | 1.0.2 | 本次未更新，挂的是最新版 |
 
@@ -34,8 +34,8 @@
 
 | 文件名 | 是什么 |
 |---|---|
-| `TuxunDL-1.6.16.exe` | Windows 安装包（安装向导版） |
-| `TuxunDL-1.6.16.msi` | Windows 安装包（MSI 版） |
+| `TuxunDL-1.6.18.exe` | Windows 安装包（安装向导版） |
+| `TuxunDL-1.6.18.msi` | Windows 安装包（MSI 版） |
 | `com.tuxundl.linux_1.1.2-1_amd64.deb` | Linux 安装包（Debian / Ubuntu 系） |
 | `TuxunDL-1.1.2.AppImage` | Linux 免安装版（下载就能跑） |
 | `TuxunDL-1.0.2.dmg` | Mac 安装包（arm64） |
