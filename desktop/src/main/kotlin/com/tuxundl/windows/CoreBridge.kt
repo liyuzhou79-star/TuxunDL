@@ -6,6 +6,12 @@ import androidx.compose.runtime.setValue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
+import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
 
 /**
  * Owns the mihomo core process, the same core the Android edition
@@ -182,6 +188,19 @@ object CoreBridge {
     private var process: Process? = null
 
     /**
+     * #26: one permit serialising the whole start/stop critical
+     * section, so auto-connect and the power button can never both
+     * pass the running check and launch two cores (the second would
+     * overwrite [process] and orphan the first). A semaphore rather
+     * than a monitor or coroutine Mutex: start() suspends in
+     * waitReady() and may resume on another IO thread, and stop()
+     * is a plain blocking call from the tray, the window and the
+     * shutdown hook. Internal cleanup goes through stopLocked(),
+     * never the public stop(), so nothing re-enters the permit.
+     */
+    private val lifecycleLock = Semaphore(1, true)
+
+    /**
      * Controller port the current (or last) core was started with.
      * The controller port has no settings entry — start() always
      * passes 9090 unless a caller overrides it — so this is only
@@ -239,9 +258,11 @@ object CoreBridge {
     }
 
     /**
-     * Write the effective config and start the core. Returns false with
-     * no side effects beyond the log when the executable is missing or
-     * the API never comes up.
+     * Write the effective config and start the core. Returns false
+     * when the profile is unusable, the executable cannot be
+     * verified, a port is taken, the API never comes up, or (on
+     * Windows) the system proxy cannot be taken over; the reason
+     * the user can act on lands in [lastStartError].
      */
     suspend fun start(
         profileYaml: String,
@@ -249,23 +270,82 @@ object CoreBridge {
         mixedPort: Int = 7890,
         controllerPort: Int = 9090,
     ): Boolean = withContext(Dispatchers.IO) {
-        if (running) return@withContext true
+        // #26: the permit covers the full start, waitReady included;
+        // a concurrent stop() waits here instead of racing us.
+        lifecycleLock.acquireUninterruptibly()
+        try {
+            startLocked(profileYaml, tunMode, mixedPort, controllerPort)
+        } finally {
+            lifecycleLock.release()
+        }
+    }
+
+    /** [start] with the lifecycle permit already held. */
+    private suspend fun startLocked(
+        profileYaml: String,
+        tunMode: Boolean,
+        mixedPort: Int,
+        controllerPort: Int,
+    ): Boolean {
+        if (running) return true
         lastStartError = null
         activeControllerPort = controllerPort
 
-        val exe = coreExecutable()
-        if (!exe.exists()) {
-            // First run of the packaged app: unpack the core that
-            // ships inside the app resources (see the fetchCore task
-            // in build.gradle.kts).
-            extractBundled(exe.name, exe)
-            if (Platform.isWindows) {
-                extractBundled("wintun.dll", File(exe.parentFile, "wintun.dll"))
+        // #28: a core retained from an earlier failed start (it
+        // refused to die) must be cleaned up before a new one is
+        // launched, never silently overwritten and leaked.
+        val leftover = process
+        if (leftover != null) {
+            if (leftover.isAlive || pkexecKillPattern != null) {
+                if (!stopLocked()) {
+                    val message = "连接失败：上次启动留下的核心还没停掉，" +
+                        "端口可能还被它占着。先点一次断开把它停掉，再重新连接"
+                    log(message)
+                    lastStartError = message
+                    return false
+                }
+            } else {
+                process = null
+                api = null
             }
         }
-        if (!exe.exists()) {
-            log("core executable not found at ${exe.absolutePath}")
-            return@withContext false
+
+        // #31: refuse an empty or node-less profile up front instead
+        // of generating a five-line config and reporting "connected"
+        // with no proxies and no rules behind it.
+        val problem = profileProblem(profileYaml)
+        if (problem != null) {
+            log(problem)
+            lastStartError = problem
+            return false
+        }
+
+        // #32: mihomo and wintun are verified separately on every
+        // start, so a truncated core or a deleted wintun.dll heals
+        // itself instead of poisoning every later launch.
+        val exe = coreExecutable()
+        if (!ensureBundled(exe.name, exe)) {
+            val message = "连接失败：内置核心文件缺失、损坏或正被占用，" +
+                "自动修复没成功。关掉可能占用它的程序后重试，" +
+                "还不行就重新安装一遍"
+            log("$message (${exe.absolutePath})")
+            lastStartError = message
+            return false
+        }
+        if (Platform.isWindows) {
+            val wintun = File(exe.parentFile, "wintun.dll")
+            val wintunOk = ensureBundled("wintun.dll", wintun)
+            if (!wintunOk && tunMode) {
+                val message = "连接失败：TUN 模式需要的 wintun.dll " +
+                    "缺失、损坏或正被占用，自动修复没成功。" +
+                    "关掉可能占用它的程序后重试，还不行就重新安装一遍"
+                log("$message (${wintun.absolutePath})")
+                lastStartError = message
+                return false
+            }
+            // System-proxy mode does not need the driver; a failed
+            // repair there is logged by ensureBundled and must not
+            // block a connection that never touches TUN.
         }
 
         // Port pre-flight: if the mixed or controller port is already
@@ -286,7 +366,7 @@ object CoreBridge {
             }
             log(message)
             lastStartError = message
-            return@withContext false
+            return false
         }
 
         // Mac 1.0.0 has no TUN support: the root launch was never
@@ -296,18 +376,32 @@ object CoreBridge {
             val message = "Mac 版 1.0.0 暂不支持 TUN 模式，请用系统代理模式连接"
             log(message)
             lastStartError = message
-            return@withContext false
+            return false
         }
 
+        // #31: config.yaml is replaced atomically; a failed write
+        // leaves the previous config intact and is reported, never
+        // thrown up through the power button.
         workDir.mkdirs()
         val configFile = File(workDir, "config.yaml")
-        configFile.writeText(
-            ConfigFactory.build(
+        val configWritten = runCatching {
+            val text = ConfigFactory.build(
                 profileYaml, mixedPort, controllerPort, tunMode,
                 SettingsStore.logLevel(),
                 SettingsStore.coreMode(),
-            ),
-        )
+            )
+            writeTextAtomic(configFile, text)
+        }.getOrElse {
+            log("failed to write config: ${it.message}")
+            false
+        }
+        if (!configWritten) {
+            val message = "连接失败：配置文件写不进去，旧配置没有被覆盖。" +
+                "检查数据目录是否可写、磁盘是否已满，然后再试"
+            log(message)
+            lastStartError = message
+            return false
+        }
 
         // Linux TUN: the core itself needs root (it creates the tun
         // device), so it is launched through pkexec while the app
@@ -322,12 +416,12 @@ object CoreBridge {
         pkexecKillPattern = null
         if (tunMode && Platform.isLinux && !Elevation.isRoot()) {
             if (!Elevation.pkexecAvailable()) {
-                log(
-                    "TUN mode on Linux starts the core as root through " +
-                        "pkexec, but pkexec was not found. Install polkit " +
-                        "(pkexec) or use system-proxy mode instead.",
-                )
-                return@withContext false
+                val message = "连接失败：Linux 的 TUN 模式要用 pkexec " +
+                    "以管理员身份启动核心，但这台机器上没找到 pkexec。" +
+                    "安装 polkit（pkexec），或者改用系统代理模式"
+                log(message)
+                lastStartError = message
+                return false
             }
             val tunHome = File(workDir, "tun-home")
             tunHome.mkdirs()
@@ -339,75 +433,319 @@ object CoreBridge {
         }
 
         // #13: core.log 启动时若超 5 MB 先轮转再追加，避免它无限长大。
-        rotateLogIfOversized(File(workDir, "core.log"))
+        val coreLog = File(workDir, "core.log")
+        rotateLogIfOversized(coreLog)
+        // #29: remember where this run's log output begins, so a
+        // bind failure can be read back without mistaking an older
+        // run's identical error for this one's.
+        val coreLogOffset = if (coreLog.exists()) coreLog.length() else 0L
 
         val started = runCatching {
             ProcessBuilder(command)
                 .directory(workDir)
                 .redirectErrorStream(true)
-                .redirectOutput(ProcessBuilder.Redirect.appendTo(File(workDir, "core.log")))
+                .redirectOutput(ProcessBuilder.Redirect.appendTo(coreLog))
                 .start()
         }.getOrElse {
             log("failed to launch core: ${it.message}")
             pkexecKillPattern = null
-            return@withContext false
+            return false
         }
         process = started
 
         val client = MihomoApi("http://127.0.0.1:$controllerPort")
         if (!client.waitReady()) {
+            // #28/#29: kill with the same timed escalation as stop(),
+            // and only drop the reference once death is confirmed.
+            // A core that refuses to die stays referenced (and the
+            // next start cleans it up first) instead of becoming an
+            // unreferenced zombie holding the ports.
             log("core did not answer its API in time, killing it")
-            started.destroy()
-            killPkexecCore()
-            process = null
-            return@withContext false
+            val bindError = bindErrorFromCoreLog(
+                coreLog, coreLogOffset, mixedPort, controllerPort,
+            )
+            val processStopped = terminateProcess(started)
+            val pkexecStopped = killPkexecCore()
+            if (processStopped && pkexecStopped) {
+                process = null
+                api = null
+                running = false
+                if (bindError != null) {
+                    log(bindError)
+                    lastStartError = bindError
+                }
+            } else {
+                api = null
+                running = false
+                val message = bindError ?: (
+                    "连接失败：核心没能正常启动，而且还没停掉，" +
+                        "端口可能还被它占着。先点一次断开把它停掉，再重新连接"
+                    )
+                log(message)
+                lastStartError = message
+            }
+            return false
         }
 
         api = client
         running = true
 
         // In TUN mode the core routes everything itself; only the
-        // system-proxy mode touches the user's proxy settings. A
-        // failed switch is logged honestly — on Linux it usually
-        // means the desktop is not GNOME, where the user has to set
-        // the proxy by hand (the log line says so).
+        // system-proxy mode touches the user's proxy settings.
         if (!tunMode && !SystemProxy.enable(mixedPort)) {
+            if (Platform.isWindows) {
+                // #30: on Windows the registry proxy is the whole
+                // point of this mode. If it cannot be taken over,
+                // roll this start back instead of reporting
+                // "connected" while traffic goes direct.
+                val rolledBack = stopLocked()
+                val message = if (rolledBack) {
+                    "连接失败：系统代理没能接管（注册表写入失败），" +
+                        "核心已经停下，没有假装连上。检查安全软件是否" +
+                        "拦了注册表写入，然后再试"
+                } else {
+                    "连接失败：系统代理没能接管（注册表写入失败），" +
+                        "核心还没停掉。先点一次断开把它停掉，再重新连接"
+                }
+                log(message)
+                lastStartError = message
+                return false
+            }
+            // Linux/macOS keep the honest manual-proxy path: no
+            // GNOME desktop or no usable network service is not a
+            // core failure, and the log line says what to set.
             log(
-                when {
-                    Platform.isLinux -> {
-                        "the system proxy was NOT set automatically: on " +
-                            "Linux that needs a GNOME desktop. Set your " +
-                            "system proxy to 127.0.0.1:$mixedPort manually " +
-                            "to use this connection."
-                    }
-                    Platform.isMac -> {
-                        "the system proxy was NOT set automatically: on " +
-                            "macOS that needs an admin account and a " +
-                            "network service networksetup can see. Set " +
-                            "your system proxy to 127.0.0.1:$mixedPort " +
-                            "manually to use this connection."
-                    }
-                    else -> "the system proxy could not be set (registry write failed)"
+                if (Platform.isLinux) {
+                    "the system proxy was NOT set automatically: on " +
+                        "Linux that needs a GNOME desktop. Set your " +
+                        "system proxy to 127.0.0.1:$mixedPort manually " +
+                        "to use this connection."
+                } else {
+                    "the system proxy was NOT set automatically: on " +
+                        "macOS that needs an admin account and a " +
+                        "network service networksetup can see. Set " +
+                        "your system proxy to 127.0.0.1:$mixedPort " +
+                        "manually to use this connection."
                 },
             )
         }
 
         log("core started, version ${client.version()}")
-        true
+        return true
     }
 
-    /** Stop the core and always restore the user's proxy state. */
-    fun stop() {
-        SystemProxy.disable()
-        process?.let {
-            it.destroy()
-            runCatching { it.waitFor() }
+    /**
+     * Stop the core and restore the user's proxy state. True only
+     * when the core is confirmed dead and the proxy restore did not
+     * fail; false keeps the process reference (and [running], when
+     * it was set) so the caller can say so and the user can retry.
+     * Blocks while a start is in flight (#26) and while the core
+     * is being given its timed chance to exit (#27).
+     */
+    fun stop(): Boolean {
+        lifecycleLock.acquireUninterruptibly()
+        try {
+            return stopLocked()
+        } finally {
+            lifecycleLock.release()
         }
-        killPkexecCore()
-        process = null
-        api = null
-        running = false
     }
+
+    /** [stop] with the lifecycle permit already held. */
+    private fun stopLocked(): Boolean {
+        val proxyRestored = runCatching {
+            val ok = SystemProxy.disable()
+            // On Linux without GNOME / macOS without a usable
+            // network service, disable() reports false because
+            // there was never anything of ours to restore — the
+            // manual-proxy path. That is not a restore failure and
+            // must not make every disconnect look like the core
+            // refused to stop.
+            ok || (!Platform.isWindows && !SystemProxy.isSupported())
+        }.getOrElse {
+            log("stop: restoring the system proxy threw: ${it.message}")
+            false
+        }
+        if (!proxyRestored) {
+            log("stop: system proxy restore failed, see the log above")
+        }
+        val proc = process
+        val processStopped = proc == null || terminateProcess(proc)
+        val pkexecStopped = killPkexecCore()
+        val coreStopped = processStopped && pkexecStopped
+        if (coreStopped) {
+            process = null
+            api = null
+            running = false
+        } else {
+            // #27: never pretend a core that is still alive has
+            // disconnected. The reference (and the pkexec pattern)
+            // stays, so a retry stop() can finish the job.
+            log("stop: core is still alive, keeping its reference for a retry")
+        }
+        return coreStopped && proxyRestored
+    }
+
+    /**
+     * #27/#28: destroy, wait a bounded time, force-kill, wait again.
+     * True only when the process is confirmed dead; the old code
+     * waited forever in stop() and did not wait at all after a
+     * failed start.
+     */
+    private fun terminateProcess(proc: Process): Boolean {
+        if (!proc.isAlive) return true
+        runCatching { proc.destroy() }
+        val exited = runCatching {
+            proc.waitFor(5, TimeUnit.SECONDS)
+        }.getOrDefault(false)
+        if (exited || !proc.isAlive) return true
+        log("core did not exit within 5s, forcing it down")
+        runCatching { proc.destroyForcibly() }
+        runCatching { proc.waitFor(5, TimeUnit.SECONDS) }
+        return !proc.isAlive
+    }
+
+    /**
+     * #31: why this profile cannot be connected with, or null when
+     * it carries usable nodes. A profile must be non-blank and hold
+     * a top-level proxies list or proxy-providers map with actual
+     * content; anything else would start a core with no nodes.
+     */
+    private fun profileProblem(profileYaml: String): String? {
+        if (profileYaml.isBlank()) {
+            return "连接失败：订阅内容是空的，没有可用的代理节点。" +
+                "先更新一次订阅，再重新连接"
+        }
+        val usable = hasUsableTopLevel(profileYaml, "proxies") ||
+            hasUsableTopLevel(profileYaml, "proxy-providers")
+        return if (usable) {
+            null
+        } else {
+            "连接失败：订阅内容里没有可用的代理节点" +
+                "（缺 proxies / proxy-providers，或里面是空的）。" +
+                "先更新一次订阅，再重新连接"
+        }
+    }
+
+    /**
+     * True when the column-0 [key] holds content: a non-empty flow
+     * value on the same line, list items under it (proxies), or
+     * child keys under it (proxy-providers).
+     */
+    private fun hasUsableTopLevel(yaml: String, key: String): Boolean {
+        val lines = yaml.lines()
+        for (index in lines.indices) {
+            val line = lines[index]
+            if (!line.startsWith("$key:")) continue
+            val inline = line.substringAfter(':').trim()
+            if (inline.isNotEmpty()) {
+                val emptyFlow = inline == "[]" || inline == "[ ]" ||
+                    inline == "{}" || inline == "{ }" ||
+                    inline == "null" || inline == "~"
+                if (!emptyFlow) return true
+                continue
+            }
+            for (next in index + 1 until lines.size) {
+                val child = lines[next]
+                if (child.isBlank() || child.trimStart().startsWith("#")) {
+                    continue
+                }
+                val trimmed = child.trimStart()
+                // YAML allows a sequence at the same indent as its
+                // key, so a column-0 "- " still belongs to proxies.
+                if (key == "proxies" &&
+                    (trimmed == "-" || trimmed.startsWith("- "))
+                ) {
+                    return true
+                }
+                val indented = child.startsWith(" ") || child.startsWith("\t")
+                if (!indented) break
+                if (key == "proxy-providers" && trimmed.contains(':')) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    /**
+     * #31: write [text] to [file] via a temp file in the same
+     * folder and an atomic rename, so a crash mid-write can never
+     * leave a half-written file behind. False (old file intact)
+     * when the write or the rename fails.
+     */
+    private fun writeTextAtomic(file: File, text: String): Boolean {
+        val tmp = File(file.parentFile, "${file.name}.tmp")
+        val result = runCatching {
+            tmp.writeText(text)
+            try {
+                Files.move(
+                    tmp.toPath(), file.toPath(),
+                    StandardCopyOption.ATOMIC_MOVE,
+                    StandardCopyOption.REPLACE_EXISTING,
+                )
+            } catch (e: AtomicMoveNotSupportedException) {
+                Files.move(
+                    tmp.toPath(), file.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                )
+            }
+        }
+        if (result.isFailure) {
+            log(
+                "atomic write of ${file.name} failed: " +
+                    "${result.exceptionOrNull()?.message}",
+            )
+            runCatching { tmp.delete() }
+        }
+        return result.isSuccess
+    }
+
+    /**
+     * #29: when this run's core.log output shows a bind failure
+     * (the port was free at pre-flight and grabbed before the core
+     * bound it), name the port and the fix instead of leaving the
+     * UI with a generic timeout. Only the bytes written since
+     * [offset] are read, capped at the last 64 KB.
+     */
+    private fun bindErrorFromCoreLog(
+        coreLog: File,
+        offset: Long,
+        mixedPort: Int,
+        controllerPort: Int,
+    ): String? = runCatching {
+        if (!coreLog.exists()) return@runCatching null
+        val length = coreLog.length()
+        if (length <= offset) return@runCatching null
+        val from = maxOf(offset, length - 64L * 1024)
+        val text = java.io.RandomAccessFile(coreLog, "r").use { raf ->
+            raf.seek(from)
+            val bytes = ByteArray((length - from).toInt())
+            raf.readFully(bytes)
+            String(bytes, Charsets.UTF_8)
+        }
+        val bindLine = text.lineSequence().firstOrNull { line ->
+            val lower = line.lowercase()
+            "address already in use" in lower ||
+                "only one usage of each socket address" in lower ||
+                ("bind" in lower && "already" in lower)
+        } ?: return@runCatching null
+        val port = Regex(":(\\d{2,5})\\b").findAll(bindLine)
+            .mapNotNull { it.groupValues[1].toIntOrNull() }
+            .firstOrNull { it in 1..65535 }
+        when (port) {
+            mixedPort -> "连接失败：混合端口 $mixedPort 在启动瞬间被别的程序" +
+                "抢先占用了。到设置页把混合端口改成别的数字，" +
+                "或者关掉占用它的程序再试"
+            controllerPort -> "连接失败：控制端口 $controllerPort 在启动瞬间" +
+                "被别的程序抢先占用了。关掉占用它的程序再试"
+            null -> "连接失败：端口在启动瞬间被别的程序抢先占用了" +
+                "（混合端口 $mixedPort / 控制端口 $controllerPort）。" +
+                "关掉占用端口的程序，或者到设置页换一个混合端口再试"
+            else -> "连接失败：端口 $port 在启动瞬间被别的程序抢先占用了。" +
+                "关掉占用它的程序再试"
+        }
+    }.getOrNull()
 
     /**
      * #4（核心侧）：核心是不是真活着。只看 process?.isAlive 不够——
@@ -567,42 +905,150 @@ object CoreBridge {
     }.getOrNull()
 
     /**
-     * Best-effort cleanup for a core started through pkexec (Linux
-     * TUN): destroying the pkexec wrapper does not guarantee the
+     * Cleanup for a core started through pkexec (Linux TUN):
+     * destroying the pkexec wrapper does not guarantee the
      * root-owned core died with it, so when the controller still
      * answers afterwards, ask pkexec to kill exactly this instance
-     * (matched by its unique home folder). If even that fails, the
-     * leftover core holds the ports and the next start fails loudly
-     * instead of silently — see the release notes' honesty section.
+     * (matched by its unique home folder). True when no pkexec core
+     * is left answering; on failure the kill pattern is kept so a
+     * retry stop() can try again instead of forgetting it.
      */
-    private fun killPkexecCore() {
-        val pattern = pkexecKillPattern ?: return
-        pkexecKillPattern = null
-        val alive = runCatching {
+    private fun killPkexecCore(): Boolean {
+        val pattern = pkexecKillPattern ?: return true
+        fun controllerAnswers(): Boolean = runCatching {
             java.net.Socket().use { socket ->
                 socket.connect(java.net.InetSocketAddress("127.0.0.1", 9090), 300)
                 true
             }
         }.getOrDefault(false)
-        if (!alive) return
-        runCatching {
+        if (!controllerAnswers()) {
+            pkexecKillPattern = null
+            return true
+        }
+        val killExit = runCatching {
             ProcessBuilder("pkexec", "pkill", "-f", pattern)
                 .redirectErrorStream(true)
                 .start()
                 .waitFor()
+        }.getOrNull()
+        // Give the root core a moment to actually release the port.
+        repeat(20) {
+            if (!controllerAnswers()) {
+                pkexecKillPattern = null
+                return true
+            }
+            Thread.sleep(100)
         }
+        log(
+            "pkexec core still answering after pkill " +
+                "(exit $killExit); keeping the kill pattern for a retry",
+        )
+        return false
     }
 
-    /** Copy a bundled core file out of the app resources, once. */
-    private fun extractBundled(fileName: String, target: File) {
-        if (target.exists()) return
-        val stream = CoreBridge::class.java
-            .getResourceAsStream("/core/$fileName") ?: return
-        target.parentFile?.mkdirs()
-        stream.use { input ->
-            target.outputStream().use { output -> input.copyTo(output) }
+    /**
+     * #32: make sure the bundled [fileName] is present at [target]
+     * and byte-identical to the copy inside the app. The resource
+     * is hashed and compared with the existing file on every call;
+     * a missing or different file (truncated unpack, deleted
+     * wintun.dll, older core after an upgrade) is rewritten via a
+     * temp file and an atomic rename. False when the repair fails
+     * — the old file is left in place, never replaced by a
+     * half-written one and never reported as fine.
+     *
+     * With no bundled resource (a development run), an existing
+     * non-empty target is accepted as-is.
+     */
+    private fun ensureBundled(fileName: String, target: File): Boolean {
+        val resourceHash = runCatching {
+            CoreBridge::class.java.getResourceAsStream("/core/$fileName")
+                ?.use { sha256Hex(it) }
+        }.getOrNull()
+        if (resourceHash == null) {
+            val usable = target.isFile && target.length() > 0
+            if (!usable) {
+                log("bundled $fileName not found and no usable copy at ${target.absolutePath}")
+            }
+            return usable
         }
-        target.setExecutable(true)
+        val existingHash = if (target.isFile && target.length() > 0) {
+            runCatching { target.inputStream().use { sha256Hex(it) } }
+                .getOrNull()
+        } else {
+            null
+        }
+        if (existingHash == resourceHash) {
+            return markExecutable(fileName, target)
+        }
+        log(
+            "bundled $fileName at ${target.absolutePath} is " +
+                if (existingHash == null) {
+                    "missing or unreadable, unpacking it"
+                } else {
+                    "different from the bundled copy, replacing it"
+                },
+        )
+        val parent = target.parentFile
+        val tmp = File(parent, "${target.name}.tmp")
+        val written = runCatching {
+            parent?.mkdirs()
+            val stream = CoreBridge::class.java
+                .getResourceAsStream("/core/$fileName")
+                ?: error("bundled $fileName vanished")
+            stream.use { input ->
+                tmp.outputStream().use { output -> input.copyTo(output) }
+            }
+            val tmpHash = tmp.inputStream().use { sha256Hex(it) }
+            check(tmpHash == resourceHash) { "unpacked $fileName hash mismatch" }
+            try {
+                Files.move(
+                    tmp.toPath(), target.toPath(),
+                    StandardCopyOption.ATOMIC_MOVE,
+                    StandardCopyOption.REPLACE_EXISTING,
+                )
+            } catch (e: AtomicMoveNotSupportedException) {
+                Files.move(
+                    tmp.toPath(), target.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                )
+            }
+        }
+        if (written.isFailure) {
+            log(
+                "unpacking $fileName to ${target.absolutePath} failed: " +
+                    "${written.exceptionOrNull()?.message}; " +
+                    "the previous file was left in place",
+            )
+            runCatching { tmp.delete() }
+            return false
+        }
+        return markExecutable(fileName, target)
+    }
+
+    /**
+     * The core needs its executable bit on Linux/macOS; a failed
+     * chmod there means the launch would fail, so it is reported.
+     * On Windows (and for wintun.dll) the bit means nothing.
+     */
+    private fun markExecutable(fileName: String, target: File): Boolean {
+        val ok = runCatching { target.setExecutable(true) }
+            .getOrDefault(false)
+        if (!ok && !Platform.isWindows && !fileName.endsWith(".dll")) {
+            log("could not mark ${target.absolutePath} executable")
+            return false
+        }
+        return true
+    }
+
+    private fun sha256Hex(stream: java.io.InputStream): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buffer = ByteArray(64 * 1024)
+        while (true) {
+            val read = stream.read(buffer)
+            if (read < 0) break
+            digest.update(buffer, 0, read)
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
     private fun log(message: String) {
