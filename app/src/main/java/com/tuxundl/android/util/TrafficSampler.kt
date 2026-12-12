@@ -10,6 +10,7 @@ import com.tuxundl.android.TuxunWidgetProvider
 import com.tuxundl.android.common.compat.currentProcessName
 import com.tuxundl.android.common.log.Log
 import com.tuxundl.android.common.util.intent
+import com.tuxundl.android.core.Clash
 import com.tuxundl.android.design.store.UiStore
 import com.tuxundl.android.remote.StatusClient
 import com.tuxundl.android.service.RemoteService
@@ -17,8 +18,6 @@ import com.tuxundl.android.service.store.ServiceStore
 import com.tuxundl.android.service.remote.IClashManager
 import com.tuxundl.android.service.remote.IRemoteService
 import com.tuxundl.android.service.remote.unwrap
-import com.tuxundl.android.ui.trafficDownloadBytes
-import com.tuxundl.android.ui.trafficUploadBytes
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -42,7 +41,11 @@ data class TrafficRatePoint(
  */
 data class TrafficSnapshot(
     val running: Boolean = false,
-    /** Packed cumulative counters, as queryTrafficTotal() returns them. */
+    /**
+     * Packed cumulative counters for display (float32 halves, see
+     * bridge_helper.c). Accounting never reads this back; it
+     * differences the raw int64 counters (1.7.26, audit #174).
+     */
     val packedTotal: Long = 0L,
     /** Latest per-second rates (bytes/s) — the power circle's numbers. */
     val upRate: Long = 0L,
@@ -128,6 +131,16 @@ object TrafficSampler {
      * visible. Any excess is a single aggregated point instead.
      */
     private const val MAX_FILL_SECONDS = 7_200L
+
+    /**
+     * Plausibility cap for one counter span (1.7.26, audit #174):
+     * 2 GiB/s is far above any link this app forwards over, so a
+     * delta past it is a bogus reading, not traffic.
+     */
+    private const val MAX_COUNTER_RATE_BYTES_PER_SECOND = 2L * 1024 * 1024 * 1024
+
+    /** Counter drops up to this are noise, not a reset (#174). */
+    private const val SMALL_DROP_BYTES = 16L * 1024 * 1024
 
     /** Process-name suffix of the tunnel's (:background) process. */
     private const val BACKGROUND_PROCESS_SUFFIX = ":background"
@@ -562,14 +575,23 @@ object TrafficSampler {
             return
         }
 
-        val total = try {
-            manager.queryTrafficTotal()
+        // Raw cumulative counters straight from the core
+        // (1.7.26, audit #174). The writer runs in the tunnel's own
+        // :background process, so this reads the same core the
+        // Binder manager fronts; IClashManager only exposes the
+        // packed display Long, whose old scaling decoded backwards
+        // past 1042 MiB and made the sampler re-book ~1.08 GB as a
+        // counter reset. The manager binding above is still what
+        // proves the service is up (and feeds the delay probe).
+        val rawTotal = try {
+            Clash.queryTrafficTotalRaw()
         } catch (e: Exception) {
-            // Dead binder mid-restart: drop the manager; the state is
+            // Core mid-restart: drop the manager; the state is
             // re-checked on the next tick before anything is recorded.
             clashManager = null
             return
         }
+        if (rawTotal.size < 2) return
 
         // Delay probe (1.7.8, item 1): every 15 seconds while the
         // tunnel runs, in its own coroutine — a slow healthCheck
@@ -588,7 +610,7 @@ object TrafficSampler {
             }
         }
 
-        onTotal(total)
+        onTotal(rawTotal[0], rawTotal[1])
 
         // The totals call can keep succeeding against a stale manager
         // for a while after a stop; verify the tunnel itself too.
@@ -711,9 +733,34 @@ object TrafficSampler {
      * Bytes between two reads of a cumulative core counter. A drop
      * means the counter restarted (core restart / reconnect): count
      * everything the new counter has seen so far.
+     *
+     * Second line of defence (1.7.26, audit #174), behind the raw
+     * int64 counters: a small drop is treated as quantisation /
+     * decode noise and books nothing, instead of re-booking the
+     * whole counter the way the old packed format's backwards step
+     * at 1042 MiB did; and no single span books more than a
+     * physically plausible rate over its elapsed time, so a bogus
+     * jump or reset reading cannot inflate the totals either.
      */
-    private fun counterDelta(previous: Long, current: Long): Long =
-        if (current >= previous) current - previous else current
+    private fun counterDelta(previous: Long, current: Long, elapsedMs: Long): Long {
+        val cap = (elapsedMs / 1000L + 1L) * MAX_COUNTER_RATE_BYTES_PER_SECOND
+
+        return when {
+            current >= previous -> minOf(current - previous, cap)
+            isCounterReset(previous, current) -> minOf(current, cap)
+            else -> 0L
+        }
+    }
+
+    /** A drop too large to be quantisation noise: a real reset. */
+    private fun isCounterReset(previous: Long, current: Long): Boolean =
+        current < previous &&
+            previous - current > maxOf(SMALL_DROP_BYTES, previous / 64L)
+
+    /** Pack raw counters into the display Long (float32 halves). */
+    private fun packTotal(up: Long, down: Long): Long =
+        (up.toFloat().toBits().toLong() shl 32) or
+            (down.toFloat().toBits().toLong() and 0xFFFFFFFFL)
 
     /** [index]-th of [parts] near-equal shares of [total]; shares sum to [total]. */
     private fun share(total: Long, parts: Long, index: Long): Long {
@@ -727,11 +774,9 @@ object TrafficSampler {
         return base * count + minOf(count, total % parts)
     }
 
-    private fun onTotal(total: Long) {
-        val up = trafficUploadBytes(total)
-        val down = trafficDownloadBytes(total)
+    private fun onTotal(up: Long, down: Long) {
         val now = SystemClock.elapsedRealtime()
-        lastPackedTotal = total
+        lastPackedTotal = packTotal(up, down)
 
         if (prevAt == 0L || now <= prevAt) {
             // First read of the session: baseline only, no rates yet.
@@ -743,9 +788,9 @@ object TrafficSampler {
         }
 
         val elapsedMs = now - prevAt
-        val deltaUp = counterDelta(prevUp, up)
-        val deltaDown = counterDelta(prevDown, down)
-        val counterReset = up < prevUp || down < prevDown
+        val deltaUp = counterDelta(prevUp, up, elapsedMs)
+        val deltaDown = counterDelta(prevDown, down, elapsedMs)
+        val counterReset = isCounterReset(prevUp, up) || isCounterReset(prevDown, down)
         val wallNow = System.currentTimeMillis()
 
         val upRate: Long
@@ -988,7 +1033,9 @@ object TrafficSampler {
         }
 
         val json = JSONObject()
-            .put("v", 1)
+            // v2 (1.7.26): packedTotal halves are float32 bits now;
+            // a v1 file's packedTotal must not be decoded as such.
+            .put("v", 2)
             .put("updatedAtWall", System.currentTimeMillis())
             .put("historyStamp", lastHistoryWriteWall)
             .put("running", snap.running)
@@ -1190,7 +1237,7 @@ object TrafficSampler {
         sessionUp = live.optLong("sessionUp")
         sessionDown = live.optLong("sessionDown")
         stallCount = live.optInt("stallCount")
-        lastPackedTotal = live.optLong("packedTotal")
+        lastPackedTotal = if (live.optInt("v") >= 2) live.optLong("packedTotal") else 0L
 
         restoredSession = true
     }
@@ -1368,7 +1415,7 @@ object TrafficSampler {
 
         snapshot = TrafficSnapshot(
             running = live.optBoolean("running"),
-            packedTotal = live.optLong("packedTotal"),
+            packedTotal = if (live.optInt("v") >= 2) live.optLong("packedTotal") else 0L,
             upRate = live.optLong("upRate"),
             downRate = live.optLong("downRate"),
             samples = mirroredSamples,

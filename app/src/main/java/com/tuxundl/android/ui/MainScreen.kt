@@ -183,7 +183,11 @@ class MainUiState {
     var profileName by mutableStateOf<String?>(null)
     var hasProviders by mutableStateOf(false)
 
-    /** Packed traffic value from IClashManager.queryTrafficTotal(). */
+    /**
+     * Packed cumulative traffic for display (float32 halves,
+     * mirrored from TrafficSampler's snapshot). Accounting uses
+     * the raw int64 counters, never this value (1.7.26, #174).
+     */
     var traffic by mutableStateOf(0L)
 
     /**
@@ -3967,32 +3971,6 @@ private fun NavBrick(
         }
     }
 }
-
-/**
- * Decode one half of the packed traffic value into raw bytes.
- *
- * Mirrors the private scaleTraffic() in core Traffic.kt: the packed value
- * stores bytes * 100, scaled by a power-of-1024 type tag in the top 2 bits.
- */
-private fun decodeTrafficHalf(half: Long): Long {
-    val type = (half ushr 30) and 0x3
-    val data = half and 0x3FFFFFFF
-
-    val scaled = when (type) {
-        0L -> data
-        1L -> data * 1024
-        2L -> data * 1024 * 1024
-        else -> data * 1024 * 1024 * 1024
-    }
-
-    return scaled / 100
-}
-
-internal fun trafficUploadBytes(traffic: Long): Long =
-    decodeTrafficHalf(traffic ushr 32)
-
-internal fun trafficDownloadBytes(traffic: Long): Long =
-    decodeTrafficHalf(traffic and 0xFFFFFFFF)
 
 private fun formatSpeed(bytesPerSecond: Long): String {
     return when {

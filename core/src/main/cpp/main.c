@@ -78,6 +78,31 @@ Java_com_tuxundl_android_core_bridge_Bridge_nativeQueryTrafficTotal(JNIEnv *env,
     return (jlong) (down_scale_traffic(upload) << 32u | down_scale_traffic(download));
 }
 
+/*
+ * Raw cumulative counters (1.7.26, audit #174): upload and
+ * download as two int64 values, no packing. Traffic accounting
+ * differences these directly; the packed Long above is kept for
+ * display only, where its float32 step is harmless.
+ */
+JNIEXPORT jlongArray JNICALL
+Java_com_tuxundl_android_core_bridge_Bridge_nativeQueryTrafficTotalRaw(JNIEnv *env, jobject thiz) {
+    TRACE_METHOD();
+
+    uint64_t upload = 0l, download = 0l;
+
+    queryTotal(&upload, &download);
+
+    jlongArray result = (*env)->NewLongArray(env, 2);
+
+    if (result != NULL) {
+        jlong values[2] = {(jlong) upload, (jlong) download};
+
+        (*env)->SetLongArrayRegion(env, result, 0, 2, values);
+    }
+
+    return result;
+}
+
 JNIEXPORT void JNICALL
 Java_com_tuxundl_android_core_bridge_Bridge_nativeNotifyDnsChanged(JNIEnv *env, jobject thiz,
                                                                       jstring dns_list) {

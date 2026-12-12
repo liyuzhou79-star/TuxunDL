@@ -1,6 +1,7 @@
 import java.net.URL
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
 
 plugins {
     kotlin("android")
@@ -93,24 +94,113 @@ tasks.getByName("clean", type = Delete::class) {
 
 val geoFilesDownloadDir = "src/main/assets"
 
-task("downloadGeoFiles") {
+/*
+ * Geo data (1.7.26, audit #175): pinned, verified downloads.
+ *
+ * MetaCubeX/meta-rules-dat publishes only a rolling "latest"
+ * release whose assets are replaced in place, so there is no
+ * immutable release tag to pin. The same files live on its
+ * "release" branch; pin that branch's commit instead, and verify
+ * every file against the SHA-256 recorded here. A mismatch fails
+ * the build rather than shipping unverified data in a signed APK.
+ * To update the geo data, bump the commit and all four hashes
+ * together (hashes of the files as downloaded from that commit).
+ */
+val geoDataCommit = "9c863de0decbc42a03b2e75fcb69b7cedb24487b"
 
-    val geoFilesUrls = mapOf(
-        "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.metadb" to "geoip.metadb",
-        "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat" to "geosite.dat",
-        // "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/country.mmdb" to "country.mmdb",
-        "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/GeoLite2-ASN.mmdb" to "ASN.mmdb",
-        "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/BundleMRS.7z" to "BundleMRS.7z",
+// Output file name -> (upstream file name, pinned SHA-256).
+val geoFiles = linkedMapOf(
+    "geoip.metadb" to (
+        "geoip.metadb" to
+            "479021c6933ab6e00f11a1dd0812e7272b3d63abac356f009cac0df5bc09ccc5"
+        ),
+    "geosite.dat" to (
+        "geosite.dat" to
+            "b4a0b15a3f66de28a7f8f6c7bc58e2009c2497b324e6ab853483613b286ce2b8"
+        ),
+    "ASN.mmdb" to (
+        "GeoLite2-ASN.mmdb" to
+            "e8cede591d160c88646a255db7f25da9088bbc9fcf8a3301425e375da07f462b"
+        ),
+    "BundleMRS.7z" to (
+        "BundleMRS.7z" to
+            "ebe43484a4b6fbc8f8d77553ef31a5e8c1aab34a306373d5465225c3eac281ff"
+        ),
+)
+
+fun sha256Hex(file: java.io.File): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+
+    file.inputStream().use { input ->
+        val buffer = ByteArray(64 * 1024)
+
+        while (true) {
+            val read = input.read(buffer)
+
+            if (read < 0) break
+            digest.update(buffer, 0, read)
+        }
+    }
+
+    return digest.digest().joinToString("") { "%02x".format(it) }
+}
+
+task("downloadGeoFiles") {
+    inputs.property("geoDataCommit", geoDataCommit)
+    inputs.property(
+        "geoFileHashes",
+        geoFiles.entries.joinToString(",") { "${it.key}=${it.value.second}" },
     )
+    outputs.files(geoFiles.keys.map { file("$geoFilesDownloadDir/$it") })
 
     doLast {
-        geoFilesUrls.forEach { (downloadUrl, outputFileName) ->
-            val url = URL(downloadUrl)
+        geoFiles.forEach { (outputFileName, upstream) ->
+            val (upstreamFileName, expectedSha256) = upstream
             val outputPath = file("$geoFilesDownloadDir/$outputFileName")
+
+            if (outputPath.isFile && sha256Hex(outputPath) == expectedSha256) {
+                println("$outputFileName already present, SHA-256 verified")
+                return@forEach
+            }
+
             outputPath.parentFile.mkdirs()
-            url.openStream().use { input ->
-                Files.copy(input, outputPath.toPath(), StandardCopyOption.REPLACE_EXISTING)
-                println("$outputFileName downloaded to $outputPath")
+
+            val downloadUrl =
+                "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/" +
+                    "$geoDataCommit/$upstreamFileName"
+            val tempPath = file("$geoFilesDownloadDir/$outputFileName.tmp")
+
+            try {
+                val connection = URL(downloadUrl).openConnection()
+
+                connection.connectTimeout = 30_000
+                connection.readTimeout = 120_000
+                connection.getInputStream().use { input ->
+                    Files.copy(
+                        input,
+                        tempPath.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING,
+                    )
+                }
+
+                val actualSha256 = sha256Hex(tempPath)
+
+                if (actualSha256 != expectedSha256) {
+                    throw GradleException(
+                        "$outputFileName SHA-256 mismatch: expected " +
+                            "$expectedSha256, got $actualSha256 " +
+                            "(pinned meta-rules-dat commit $geoDataCommit)",
+                    )
+                }
+
+                Files.move(
+                    tempPath.toPath(),
+                    outputPath.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                )
+                println("$outputFileName downloaded to $outputPath, SHA-256 verified")
+            } finally {
+                tempPath.delete()
             }
         }
     }
@@ -127,5 +217,7 @@ afterEvaluate {
 }
 
 tasks.getByName("clean", type = Delete::class) {
-    delete(file(geoFilesDownloadDir))
+    // Only the downloaded geo files; src/main/assets may hold
+    // committed assets that clean must not wipe (audit #175).
+    delete(geoFiles.keys.map { file("$geoFilesDownloadDir/$it") })
 }
