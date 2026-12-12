@@ -36,4 +36,9 @@
     <string name="custom_rules_streaming_skip">このサブスクリプションはストリーミング形式のルール構文を使用しているため、カスタムコンテンツを挿入できません</string>
     <string name="custom_rules_inject_failed">カスタムルールの挿入に失敗しました。設定ファイルを読み取れないか書き込めません</string>
     <string name="url_hidden">（リンク非表示）</string>
+    <string name="custom_dns_invalid_address">カスタム DNS の注入に失敗しました: %1$s の %2$d 行目は有効な DNS アドレスではありません</string>
+    <string name="custom_rules_invalid_rule">カスタムルールの注入に失敗しました: ルール %1$d が無効です</string>
+    <string name="cn_direct_streaming_skip">このサブスクリプションはストリーミング形式の rules のため、中国国内の直接接続を挿入できません</string>
+    <string name="cn_direct_assets_missing">中国国内の直接接続が有効になっていません: 内蔵ルールセットを準備できませんでした</string>
+    <string name="cn_direct_inject_failed">中国国内の直接接続の注入に失敗しました: 設定ファイルを読み書きできません</string>
 </resources>

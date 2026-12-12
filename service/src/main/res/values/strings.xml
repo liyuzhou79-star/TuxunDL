@@ -39,4 +39,9 @@
     <string name="custom_rules_streaming_skip">This subscription uses streaming rules syntax, custom content cannot be inserted</string>
     <string name="custom_rules_inject_failed">Custom rules injection failed: the config file could not be read or written</string>
     <string name="url_hidden">(Link hidden)</string>
+    <string name="custom_dns_invalid_address">Custom DNS injection failed: %1$s line %2$d is not a valid DNS address</string>
+    <string name="custom_rules_invalid_rule">Custom rules injection failed: rule %1$d is invalid</string>
+    <string name="cn_direct_streaming_skip">This subscription uses streaming rules syntax, China direct routing cannot be inserted</string>
+    <string name="cn_direct_assets_missing">China direct routing is not in effect: the bundled rule sets could not be prepared</string>
+    <string name="cn_direct_inject_failed">China direct routing injection failed: the config file could not be read or written</string>
 </resources>

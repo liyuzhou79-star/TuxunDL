@@ -259,11 +259,11 @@ private fun injectRulesInner(context: Context, profileDir: File, uuid: UUID): In
         // will reject without saying which rule it was.
         firstInvalidCustomRule(allRules)?.let { (index, reason) ->
             Log.w("Custom rule #$index invalid: $reason")
-            // TODO(i18n): new key custom_rules_invalid_rule
-            // (service, %1$d index) replaces this placeholder in
-            // the wrap; see leg C report.
             return InjectResult.Failed(
-                context.getString(R.string.custom_rules_inject_failed),
+                context.getString(
+                    R.string.custom_rules_invalid_rule,
+                    index,
+                ),
             )
         }
 

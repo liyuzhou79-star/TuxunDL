@@ -315,9 +315,7 @@ fun SettingsScreen(
                 // #43: a skipped CN direct block is visible right
                 // here, not only inside the rules page.
                 summary = state.cnDirectNotEffectiveReason?.let { reason ->
-                    // TODO(i18n): cn_direct_not_effective (app,
-                    // %1$s reason); see RulesScreen.
-                    "China direct routing is not in effect: $reason"
+                    stringResource(R.string.cn_direct_not_effective, reason)
                 },
                 onClick = { onRequest(SettingsDesign.Request.StartRules) },
             )

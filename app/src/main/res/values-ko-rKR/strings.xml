@@ -502,4 +502,8 @@
     <string name="install_config_confirm">추가</string>
     <string name="install_config_cancel">취소</string>
     <string name="app_lock_cooldown">잘못 입력한 횟수가 너무 많습니다. %1$d초 후에 다시 시도하세요</string>
+    <string name="custom_dns_invalid_line">%1$s %2$d번째 줄은 유효한 DNS 주소가 아닙니다: %3$s</string>
+    <string name="cn_direct_not_effective">중국 국내 직접 연결이 적용되지 않았습니다: %1$s</string>
+    <string name="rule_invalid_input">잘못된 규칙: %1$s</string>
+    <string name="rule_invalid_input_index">%1$d번째 규칙이 잘못되었습니다: %2$s</string>
 </resources>

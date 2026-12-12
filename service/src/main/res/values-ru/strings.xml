@@ -38,4 +38,9 @@
     <string name="custom_rules_streaming_skip">В этой подписке используется потоковый синтаксис правил, вставить пользовательское содержимое нельзя</string>
     <string name="custom_rules_inject_failed">Не удалось внедрить пользовательские правила: файл конфигурации не читается или не записывается</string>
     <string name="url_hidden">(Ссылка скрыта)</string>
+    <string name="custom_dns_invalid_address">Не удалось применить пользовательский DNS: строка %2$d в поле «%1$s» не является допустимым DNS-адресом</string>
+    <string name="custom_rules_invalid_rule">Не удалось применить пользовательские правила: правило %1$d недопустимо</string>
+    <string name="cn_direct_streaming_skip">Эта подписка использует потоковый синтаксис rules, прямое подключение для Китая вставить нельзя</string>
+    <string name="cn_direct_assets_missing">Прямое подключение для Китая не действует: не удалось подготовить встроенные наборы правил</string>
+    <string name="cn_direct_inject_failed">Не удалось применить прямое подключение для Китая: файл конфигурации нельзя прочитать или записать</string>
 </resources>

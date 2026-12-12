@@ -504,4 +504,8 @@
     <string name="install_config_confirm">Add</string>
     <string name="install_config_cancel">Cancel</string>
     <string name="app_lock_cooldown">Too many wrong attempts — try again in %1$d s</string>
+    <string name="custom_dns_invalid_line">%1$s line %2$d is not a valid DNS address: %3$s</string>
+    <string name="cn_direct_not_effective">China direct routing is not in effect: %1$s</string>
+    <string name="rule_invalid_input">Invalid rule: %1$s</string>
+    <string name="rule_invalid_input_index">Rule %1$d is invalid: %2$s</string>
 </resources>
