@@ -212,12 +212,22 @@ private fun parseMarkdownBlocks(markdown: String): List<MarkdownBlock> {
     return blocks
 }
 
+/** Deepest inline nesting [markdownInline] will recurse into (#153). */
+private const val MAX_INLINE_DEPTH = 16
+
 /**
  * Inline spans: `**bold**`, `*italic*`, `~~strike~~`, backtick code
  * and `[text](url)` links (rendered as their text). Unbalanced
  * markers are left as literal characters.
  */
-private fun markdownInline(text: String): AnnotatedString {
+private fun markdownInline(
+    text: String,
+    depth: Int = 0,
+): AnnotatedString {
+    // #153: cap inline nesting; past the cap the rest is literal
+    // text, so pathological notes cannot overflow the stack.
+    if (depth >= MAX_INLINE_DEPTH) return AnnotatedString(text)
+
     return buildAnnotatedString {
         var i = 0
 
@@ -232,7 +242,7 @@ private fun markdownInline(text: String): AnnotatedString {
                     val end = peekPair("**")
                     if (end > i + 2) {
                         withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
-                            append(markdownInline(text.substring(i + 2, end)))
+                            append(markdownInline(text.substring(i + 2, end), depth + 1))
                         }
                         i = end + 2
                     } else {
@@ -247,7 +257,7 @@ private fun markdownInline(text: String): AnnotatedString {
                         withStyle(
                             SpanStyle(textDecoration = TextDecoration.LineThrough),
                         ) {
-                            append(markdownInline(text.substring(i + 2, end)))
+                            append(markdownInline(text.substring(i + 2, end), depth + 1))
                         }
                         i = end + 2
                     } else {
@@ -273,7 +283,7 @@ private fun markdownInline(text: String): AnnotatedString {
                     val end = text.indexOf('*', i + 1)
                     if (end > i + 1) {
                         withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
-                            append(markdownInline(text.substring(i + 1, end)))
+                            append(markdownInline(text.substring(i + 1, end), depth + 1))
                         }
                         i = end + 1
                     } else {

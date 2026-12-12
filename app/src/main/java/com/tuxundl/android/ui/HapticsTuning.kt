@@ -43,9 +43,17 @@ fun HapticsTuning(
     showSwitch: Boolean = true,
 ) {
     val context = LocalContext.current
-    var enabled by remember { mutableStateOf(store.hapticsEnabled) }
-    var strength by remember { mutableStateOf(store.hapticsStrength) }
-    var custom by remember {
+    // #151: key each snapshot on the stored value, so a change made
+    // through the other entry point (onboarding vs settings) is
+    // picked up on the next recomposition instead of showing the
+    // stale first-read value for the life of this composition.
+    var enabled by remember(store.hapticsEnabled) {
+        mutableStateOf(store.hapticsEnabled)
+    }
+    var strength by remember(store.hapticsStrength) {
+        mutableStateOf(store.hapticsStrength)
+    }
+    var custom by remember(store.hapticsCustomAmplitude) {
         mutableStateOf(store.hapticsCustomAmplitude.toFloat())
     }
 

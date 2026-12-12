@@ -2,13 +2,16 @@ package com.tuxundl.android.ui
 
 import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -100,12 +103,26 @@ fun UpdateFullScreen(
     }
 
     fun openInBrowser() {
-        if (targetUrl != null) {
+        if (targetUrl == null) {
+            onClose()
+            return
+        }
+
+        // #148: no browser on the device must not crash the page;
+        // stay here so the in-app route and "later" still work.
+        runCatching {
             context.startActivity(
                 Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)),
             )
+        }.onSuccess {
+            onClose()
+        }.onFailure {
+            Toast.makeText(
+                context,
+                R.string.no_browser_available,
+                Toast.LENGTH_LONG,
+            ).show()
         }
-        onClose()
     }
 
     Dialog(
@@ -116,271 +133,286 @@ fun UpdateFullScreen(
             modifier = Modifier.fillMaxSize(),
             color = MaterialTheme.colorScheme.background,
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .tuxunPageEnter()
-                    // Keep the page clear of the system bars (1.5.3):
-                    // the app draws edge-to-edge, and the bottom
-                    // buttons ("update now" / "later") used to sit
-                    // right on top of the gesture bar, which ate
-                    // their taps — the page looked impossible to exit.
-                    .safeDrawingPadding()
-                    .padding(horizontal = 24.dp, vertical = 16.dp),
-            ) {
-                Row(modifier = Modifier.fillMaxWidth()) {
-                    Spacer(modifier = Modifier.weight(1f))
-                    IconButton(onClick = onClose) {
+            // #145: the whole page scrolls, so small / landscape
+            // screens can still reach the bottom buttons. The
+            // min-height column with SpaceBetween keeps the exact
+            // pinned-to-bottom layout on screens tall enough not
+            // to scroll: header group on top, actions at the foot.
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .tuxunPageEnter()
+                        .verticalScroll(rememberScrollState())
+                        .heightIn(min = maxHeight)
+                        // Keep the page clear of the system bars (1.5.3):
+                        // the app draws edge-to-edge, and the bottom
+                        // buttons ("update now" / "later") used to sit
+                        // right on top of the gesture bar, which ate
+                        // their taps — the page looked impossible to exit.
+                        .safeDrawingPadding()
+                        .padding(horizontal = 24.dp, vertical = 16.dp),
+                    verticalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(modifier = Modifier.fillMaxWidth()) {
+                            Spacer(modifier = Modifier.weight(1f))
+                            IconButton(onClick = onClose) {
+                                Icon(
+                                    painter = painterResource(DesignR.drawable.ic_baseline_close),
+                                    contentDescription = stringResource(DesignR.string.close),
+                                )
+                            }
+                        }
+
                         Icon(
-                            painter = painterResource(DesignR.drawable.ic_baseline_close),
-                            contentDescription = stringResource(DesignR.string.close),
+                            painter = painterResource(DesignR.drawable.ic_baseline_update),
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(56.dp),
                         )
-                    }
-                }
-
-                Icon(
-                    painter = painterResource(DesignR.drawable.ic_baseline_update),
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(56.dp),
-                )
-                Spacer(modifier = Modifier.height(20.dp))
-                Text(
-                    text = stringResource(R.string.update_page_title),
-                    style = MaterialTheme.typography.headlineSmall,
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = "v${info.version}",
-                    style = MaterialTheme.typography.displaySmall,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                if (currentVersion.isNotBlank()) {
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = stringResource(
-                            R.string.update_current_version,
-                            currentVersion,
-                        ),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                if (info.publishedAt.isNotBlank()) {
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = stringResource(
-                            R.string.update_published_date,
-                            info.publishedAt.take(10),
-                        ),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-
-                if (info.notes.isNotBlank()) {
-                    Spacer(modifier = Modifier.height(24.dp))
-                    Text(
-                        text = stringResource(R.string.update_notes),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    TuxunCard(modifier = Modifier.fillMaxWidth()) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(220.dp)
-                                .verticalScroll(rememberScrollState())
-                                .padding(16.dp),
-                        ) {
-                            // Rendered markdown (1.6.1): the raw
-                            // body used to print its #, ** and -
-                            // characters straight at the user.
-                            MarkdownText(
-                                text = info.notes.trim(),
-                                modifier = Modifier.fillMaxWidth(),
+                        Spacer(modifier = Modifier.height(20.dp))
+                        Text(
+                            text = stringResource(R.string.update_page_title),
+                            style = MaterialTheme.typography.headlineSmall,
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "v${info.version}",
+                            style = MaterialTheme.typography.displaySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        if (currentVersion.isNotBlank()) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = stringResource(
+                                    R.string.update_current_version,
+                                    currentVersion,
+                                ),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
+                        if (info.publishedAt.isNotBlank()) {
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = stringResource(
+                                    R.string.update_published_date,
+                                    info.publishedAt.take(10),
+                                ),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+
+                        if (info.notes.isNotBlank()) {
+                            Spacer(modifier = Modifier.height(24.dp))
+                            Text(
+                                text = stringResource(R.string.update_notes),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            TuxunCard(modifier = Modifier.fillMaxWidth()) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(220.dp)
+                                        .verticalScroll(rememberScrollState())
+                                        .padding(16.dp),
+                                ) {
+                                    // Rendered markdown (1.6.1): the raw
+                                    // body used to print its #, ** and -
+                                    // characters straight at the user.
+                                    MarkdownText(
+                                        text = info.notes.trim(),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+                            }
+                        }
+
                     }
-                }
 
-                Spacer(modifier = Modifier.weight(1f))
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Spacer(modifier = Modifier.height(24.dp))
 
-                // One-time permission guidance (1.6.1): shown after
-                // the user taps Update while the "install unknown
-                // apps" grant is missing.
-                if (permissionHintVisible &&
-                    (selfState is SelfUpdate.State.Idle ||
-                        selfState is SelfUpdate.State.Failed)
-                ) {
-                    Text(
-                        text = stringResource(
-                            R.string.update_install_permission_hint,
-                        ),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    TextButton(
-                        onClick = {
-                            runCatching {
-                                context.startActivity(
-                                    SelfUpdate.unknownSourcesSettingsIntent(
-                                        context,
+                        // One-time permission guidance (1.6.1): shown after
+                        // the user taps Update while the "install unknown
+                        // apps" grant is missing.
+                        if (permissionHintVisible &&
+                            (selfState is SelfUpdate.State.Idle ||
+                                selfState is SelfUpdate.State.Failed)
+                        ) {
+                            Text(
+                                text = stringResource(
+                                    R.string.update_install_permission_hint,
+                                ),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            TextButton(
+                                onClick = {
+                                    runCatching {
+                                        context.startActivity(
+                                            SelfUpdate.unknownSourcesSettingsIntent(
+                                                context,
+                                            ),
+                                        )
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    text = stringResource(
+                                        R.string.update_install_permission_open,
                                     ),
                                 )
                             }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            text = stringResource(
-                                R.string.update_install_permission_open,
-                            ),
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(4.dp))
-                }
+                            Spacer(modifier = Modifier.height(4.dp))
+                        }
 
-                if (selfState is SelfUpdate.State.Failed) {
-                    Text(
-                        text = stringResource(
-                            when (selfState.reason) {
-                                SelfUpdate.FailReason.NETWORK ->
-                                    R.string.update_download_failed_network
+                        if (selfState is SelfUpdate.State.Failed) {
+                            Text(
+                                text = stringResource(
+                                    when (selfState.reason) {
+                                        SelfUpdate.FailReason.NETWORK ->
+                                            R.string.update_download_failed_network
 
-                                SelfUpdate.FailReason.SIZE_MISMATCH ->
-                                    R.string.update_download_failed_size
+                                        SelfUpdate.FailReason.SIZE_MISMATCH ->
+                                            R.string.update_download_failed_size
 
-                                SelfUpdate.FailReason.SIGNATURE_MISMATCH ->
-                                    R.string.update_download_failed_signature
+                                        SelfUpdate.FailReason.SIGNATURE_MISMATCH ->
+                                            R.string.update_download_failed_signature
 
-                                SelfUpdate.FailReason.OTHER ->
-                                    R.string.update_download_failed_other
-                            },
-                        ),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                }
+                                        SelfUpdate.FailReason.OTHER ->
+                                            R.string.update_download_failed_other
+                                    },
+                                ),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                        }
 
-                if (selfState is SelfUpdate.State.Downloading) {
-                    val total = selfState.totalBytes
-                    if (total > 0) {
-                        LinearProgressIndicator(
-                            progress = {
-                                (selfState.downloadedBytes.toFloat() / total)
-                                    .coerceIn(0f, 1f)
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    } else {
-                        LinearProgressIndicator(
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(4.dp))
-                }
+                        if (selfState is SelfUpdate.State.Downloading) {
+                            val total = selfState.totalBytes
+                            if (total > 0) {
+                                LinearProgressIndicator(
+                                    progress = {
+                                        (selfState.downloadedBytes.toFloat() / total)
+                                            .coerceIn(0f, 1f)
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            } else {
+                                LinearProgressIndicator(
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(4.dp))
+                        }
 
-                if (selfState is SelfUpdate.State.Verifying) {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                    Spacer(modifier = Modifier.height(4.dp))
-                }
+                        if (selfState is SelfUpdate.State.Verifying) {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            Spacer(modifier = Modifier.height(4.dp))
+                        }
 
-                Button(
-                    onClick = {
-                        when (val s = selfState) {
-                            is SelfUpdate.State.Ready ->
-                                SelfUpdate.install(context, s.file)
+                        Button(
+                            onClick = {
+                                when (val s = selfState) {
+                                    is SelfUpdate.State.Ready ->
+                                        SelfUpdate.install(context, s.file)
 
-                            is SelfUpdate.State.Downloading,
-                            is SelfUpdate.State.Verifying -> Unit
+                                    is SelfUpdate.State.Downloading,
+                                    is SelfUpdate.State.Verifying -> Unit
 
-                            else -> when {
-                                info.downloadUrl == null -> openInBrowser()
+                                    else -> when {
+                                        info.downloadUrl == null -> openInBrowser()
 
-                                !SelfUpdate.canInstall(context) -> {
-                                    permissionHintVisible = true
-                                    runCatching {
-                                        context.startActivity(
-                                            SelfUpdate
-                                                .unknownSourcesSettingsIntent(
-                                                    context,
-                                                ),
-                                        )
+                                        !SelfUpdate.canInstall(context) -> {
+                                            permissionHintVisible = true
+                                            runCatching {
+                                                context.startActivity(
+                                                    SelfUpdate
+                                                        .unknownSourcesSettingsIntent(
+                                                            context,
+                                                        ),
+                                                )
+                                            }
+                                        }
+
+                                        else -> SelfUpdate.start(context, info)
                                     }
                                 }
+                            },
+                            enabled = when (selfState) {
+                                is SelfUpdate.State.Downloading,
+                                is SelfUpdate.State.Verifying -> false
 
-                                else -> SelfUpdate.start(context, info)
+                                else -> targetUrl != null
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = when (val s = selfState) {
+                                    is SelfUpdate.State.Downloading ->
+                                        if (s.totalBytes > 0) {
+                                            stringResource(
+                                                R.string.update_downloading_percent,
+                                                (s.downloadedBytes * 100 / s.totalBytes)
+                                                    .toInt(),
+                                            )
+                                        } else {
+                                            stringResource(
+                                                R.string.update_downloading_plain,
+                                            )
+                                        }
+
+                                    is SelfUpdate.State.Verifying ->
+                                        stringResource(R.string.update_download_verifying)
+
+                                    is SelfUpdate.State.Ready ->
+                                        stringResource(R.string.update_install_now)
+
+                                    is SelfUpdate.State.Failed ->
+                                        stringResource(R.string.update_download_retry)
+
+                                    else -> stringResource(R.string.update_now)
+                                },
+                            )
+                        }
+
+                        if (selfState is SelfUpdate.State.Downloading) {
+                            TextButton(
+                                onClick = { SelfUpdate.cancel() },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(text = stringResource(DesignR.string.cancel))
                             }
                         }
-                    },
-                    enabled = when (selfState) {
-                        is SelfUpdate.State.Downloading,
-                        is SelfUpdate.State.Verifying -> false
 
-                        else -> targetUrl != null
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        text = when (val s = selfState) {
-                            is SelfUpdate.State.Downloading ->
-                                if (s.totalBytes > 0) {
-                                    stringResource(
-                                        R.string.update_downloading_percent,
-                                        (s.downloadedBytes * 100 / s.totalBytes)
-                                            .toInt(),
-                                    )
-                                } else {
-                                    stringResource(
-                                        R.string.update_downloading_plain,
-                                    )
-                                }
+                        if (selfState is SelfUpdate.State.Failed &&
+                            targetUrl != null
+                        ) {
+                            TextButton(
+                                onClick = { openInBrowser() },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.update_use_browser),
+                                )
+                            }
+                        }
 
-                            is SelfUpdate.State.Verifying ->
-                                stringResource(R.string.update_download_verifying)
-
-                            is SelfUpdate.State.Ready ->
-                                stringResource(R.string.update_install_now)
-
-                            is SelfUpdate.State.Failed ->
-                                stringResource(R.string.update_download_retry)
-
-                            else -> stringResource(R.string.update_now)
-                        },
-                    )
-                }
-
-                if (selfState is SelfUpdate.State.Downloading) {
-                    TextButton(
-                        onClick = { SelfUpdate.cancel() },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(text = stringResource(DesignR.string.cancel))
+                        Spacer(modifier = Modifier.height(8.dp))
+                        TextButton(
+                            onClick = onClose,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(text = stringResource(R.string.update_later))
+                        }
                     }
-                }
-
-                if (selfState is SelfUpdate.State.Failed &&
-                    targetUrl != null
-                ) {
-                    TextButton(
-                        onClick = { openInBrowser() },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.update_use_browser),
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(8.dp))
-                TextButton(
-                    onClick = onClose,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(text = stringResource(R.string.update_later))
                 }
             }
         }

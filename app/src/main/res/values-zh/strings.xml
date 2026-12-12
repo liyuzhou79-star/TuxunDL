@@ -823,4 +823,5 @@
     <string name="a11y_back">返回</string>
     <string name="a11y_clear_search">清除搜索</string>
     <string name="a11y_reset_to_auto">恢复自动</string>
+    <string name="no_browser_available">这台设备上没有可用的浏览器</string>
 </resources>

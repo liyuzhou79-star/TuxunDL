@@ -44,8 +44,9 @@ class LogsActivity : BaseActivity<LogsDesign>() {
                 uiRequests.onReceive {
                     when (it) {
                         LogsDesign.Request.StartLogcat -> {
+                            // #150: keep the list page on the stack
+                            // so back from the live log returns here.
                             startActivity(LogcatActivity::class.intent)
-                            finish()
                         }
                         LogsDesign.Request.DeleteAll -> {
                             uiState.showDeleteAllConfirm = true

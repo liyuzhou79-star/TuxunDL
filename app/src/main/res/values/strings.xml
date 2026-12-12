@@ -824,4 +824,5 @@
     <string name="a11y_back">Back</string>
     <string name="a11y_clear_search">Clear search</string>
     <string name="a11y_reset_to_auto">Reset to auto</string>
+    <string name="no_browser_available">No browser app found on this device</string>
 </resources>

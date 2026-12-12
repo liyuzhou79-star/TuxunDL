@@ -159,14 +159,11 @@ class FilesActivity : BaseActivity<FilesDesign>() {
         // must never kill the event loop.
         runCatching {
             val documentId = stack.lastOrNull() ?: root
-            val files = if (stack.empty()) {
-                val list = client.list(documentId)
-                val config = list.firstOrNull { it.id.endsWith("config.yaml") }
-
-                if (config == null || config.size > 0) list else listOf(config)
-            } else {
-                client.list(documentId)
-            }
+            // #155: always show the full listing. A 0-byte
+            // config.yaml used to hide every other file, leaving
+            // them impossible to view, export or delete exactly
+            // when the configuration was already broken.
+            val files = client.list(documentId)
 
             uiState.files = files
             uiState.currentInBaseDir = stack.empty()

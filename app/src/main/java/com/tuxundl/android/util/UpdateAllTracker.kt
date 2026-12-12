@@ -23,8 +23,13 @@ class UpdateAllTracker(
     private var succeeded = 0
     private val failedNames = mutableListOf<String>()
 
-    /** Failed batch members whose display name is still being looked up. */
-    private var nameLookups = 0
+    /**
+     * Failed batch members whose display name is still being looked
+     * up. A set, not a counter (#154): a duplicate failure callback
+     * for the same profile must not drive the count negative or
+     * finish the batch early.
+     */
+    private val awaitingNames = mutableSetOf<UUID>()
 
     /** True while a batch is running. */
     val isActive: Boolean
@@ -43,12 +48,13 @@ class UpdateAllTracker(
         pending = targets.toMutableSet()
         succeeded = 0
         failedNames.clear()
-        nameLookups = 0
+        awaitingNames.clear()
     }
 
     /** Give up on the current batch (firing the updates failed midway). */
     fun abandon() {
         pending = null
+        awaitingNames.clear()
     }
 
     /** Feed a successful update; true when [uuid] was a batch member. */
@@ -68,20 +74,24 @@ class UpdateAllTracker(
     fun onFailed(uuid: UUID): Boolean {
         if (pending?.remove(uuid) != true) return false
 
-        nameLookups++
+        awaitingNames += uuid
         return true
     }
 
     /** Pair with [onFailed]: record the looked-up name (uuid when unknown). */
     fun onFailureNameResolved(uuid: UUID, name: String?) {
+        // #154: only the first report for a failed member counts;
+        // repeats (or a late report after abandon/finish) are
+        // ignored instead of corrupting the summary.
+        if (!awaitingNames.remove(uuid)) return
+
         failedNames += name ?: uuid.toString()
-        nameLookups--
         finishIfDone()
     }
 
     private fun finishIfDone() {
         val current = pending ?: return
-        if (current.isNotEmpty() || nameLookups > 0) return
+        if (current.isNotEmpty() || awaitingNames.isNotEmpty()) return
 
         pending = null
         val done = succeeded

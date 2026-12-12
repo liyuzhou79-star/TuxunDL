@@ -3,6 +3,7 @@ package com.tuxundl.android
 import android.content.Intent
 import android.content.res.Configuration
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.compose.setContent
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -34,8 +35,20 @@ class HelpActivity : BaseActivity<HelpDesign>() {
             TuxunDLTheme(darkTheme = darkTheme, palette = uiStore.themePalette, customSeed = customSeedColor(uiStore), animStyle = uiStore.animationStyle) {
                 Surface(color = MaterialTheme.colorScheme.background) {
                     HelpScreen(
-                        openLink = {
-                            startActivity(Intent(Intent.ACTION_VIEW).setData(it))
+                        openLink = { uri ->
+                            // #148: no browser on the device must
+                            // not crash the help page.
+                            runCatching {
+                                startActivity(
+                                    Intent(Intent.ACTION_VIEW).setData(uri),
+                                )
+                            }.onFailure {
+                                Toast.makeText(
+                                    this@HelpActivity,
+                                    R.string.no_browser_available,
+                                    Toast.LENGTH_LONG,
+                                ).show()
+                            }
                         },
                         onBack = { finish() },
                     )

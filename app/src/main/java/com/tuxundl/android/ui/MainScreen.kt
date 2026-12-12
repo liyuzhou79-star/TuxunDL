@@ -1021,12 +1021,17 @@ private fun PowerCircle(
 
     // Live rates come from TrafficSampler (mirrored into the state
     // by MainActivity): the same recorded points that feed the
-    // charts. This loop only formats them and drives the heartbeat —
-    // it never derives rates from the packed totals itself, so the
-    // numbers under the circle cannot drift away from the charts
-    // (until 1.5.2 a second, UI-side derivation did exactly that and
-    // sat on 0 B/s whenever the activity ticker stalled).
-    LaunchedEffect(running) {
+    // charts. This effect only formats them and drives the
+    // heartbeat — it never derives rates from the packed totals
+    // itself, so the numbers under the circle cannot drift away
+    // from the charts (until 1.5.2 a second, UI-side derivation
+    // did exactly that and sat on 0 B/s whenever the activity
+    // ticker stalled). #142: the sampler state drives the refresh
+    // directly instead of a resident 1-second polling loop, so an
+    // idle or steady rate costs no wake-ups at all.
+    val upRate = state.upRate
+    val downRate = state.downRate
+    LaunchedEffect(running, upRate, downRate) {
         if (!running) {
             upSpeed = "0 B/s"
             downSpeed = "0 B/s"
@@ -1034,40 +1039,36 @@ private fun PowerCircle(
             return@LaunchedEffect
         }
 
-        while (true) {
-            val upRate = state.upRate
-            val downRate = state.downRate
-            val now = SystemClock.elapsedRealtime()
-            upSpeed = formatSpeed(upRate)
-            downSpeed = formatSpeed(downRate)
+        val now = SystemClock.elapsedRealtime()
+        val formattedUp = formatSpeed(upRate)
+        if (formattedUp != upSpeed) upSpeed = formattedUp
+        val formattedDown = formatSpeed(downRate)
+        if (formattedDown != downSpeed) downSpeed = formattedDown
 
-            // Heartbeat: the total rate suddenly doubling its
-            // recent average swells the halo once (3 s cooldown).
-            val totalRate = upRate + downRate
-            recentTotals.add(totalRate)
-            if (recentTotals.size > 11) recentTotals.removeAt(0)
-            if (!reduced && recentTotals.size >= 6) {
-                val previousAvg = recentTotals.dropLast(1).average()
-                if (previousAvg > 10240.0 &&
-                    totalRate > 2.0 * previousAvg &&
-                    now - lastHeartbeatAt > 3000L
-                ) {
-                    lastHeartbeatAt = now
-                    heartbeatScope.launch {
-                        ringWidth.snapTo(6f)
-                        ringWidth.animateTo(
-                            targetValue = 11f,
-                            animationSpec = tween(durationMillis = 120),
-                        )
-                        ringWidth.animateTo(
-                            targetValue = 6f,
-                            animationSpec = spring(dampingRatio = 0.5f, stiffness = 300f),
-                        )
-                    }
+        // Heartbeat: the total rate suddenly doubling its
+        // recent average swells the halo once (3 s cooldown).
+        val totalRate = upRate + downRate
+        recentTotals.add(totalRate)
+        if (recentTotals.size > 11) recentTotals.removeAt(0)
+        if (!reduced && recentTotals.size >= 6) {
+            val previousAvg = recentTotals.dropLast(1).average()
+            if (previousAvg > 10240.0 &&
+                totalRate > 2.0 * previousAvg &&
+                now - lastHeartbeatAt > 3000L
+            ) {
+                lastHeartbeatAt = now
+                heartbeatScope.launch {
+                    ringWidth.snapTo(6f)
+                    ringWidth.animateTo(
+                        targetValue = 11f,
+                        animationSpec = tween(durationMillis = 120),
+                    )
+                    ringWidth.animateTo(
+                        targetValue = 6f,
+                        animationSpec = spring(dampingRatio = 0.5f, stiffness = 300f),
+                    )
                 }
             }
-
-            delay(1000)
         }
     }
 

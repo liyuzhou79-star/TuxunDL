@@ -2,6 +2,7 @@ package com.tuxundl.android.util
 
 import android.app.Activity
 import android.app.Application
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.os.SystemClock
@@ -103,6 +104,30 @@ object AppLock {
         }
     }
 
+    /**
+     * Length of the stored PIN, 0 when unknown (#143). Only the
+     * length (4–6) is kept, never any digit: the lock screen needs
+     * it to give wrong-PIN feedback the moment a guess reaches the
+     * set length, instead of staying silent until a sixth digit.
+     * Locks set before this existed report 0 until the next
+     * successful unlock or setup records the length.
+     */
+    fun pinLength(context: Context): Int =
+        metaPrefs(context).getInt(KEY_PIN_LENGTH, 0)
+
+    /** Record the PIN length after setup or a successful unlock. */
+    fun recordPinLength(context: Context, length: Int) {
+        metaPrefs(context).edit().putInt(KEY_PIN_LENGTH, length).apply()
+    }
+
+    /** Forget the PIN length (non-PIN secret set, or lock removed). */
+    fun clearPinLength(context: Context) {
+        metaPrefs(context).edit().remove(KEY_PIN_LENGTH).apply()
+    }
+
+    private fun metaPrefs(context: Context) =
+        context.getSharedPreferences(META_PREFS, Context.MODE_PRIVATE)
+
     /** Remove the lock entirely (only after verifying the old secret). */
     fun clear(store: UiStore) {
         store.appLockEnabled = false
@@ -150,6 +175,9 @@ object AppLock {
     }
 
     private const val PBKDF2_PREFIX = "pbkdf2\$"
+
+    private const val META_PREFS = "app_lock_meta"
+    private const val KEY_PIN_LENGTH = "pin_length"
 
     // Same sanity cap the backup envelope applies to a file-supplied
     // iteration count, so a tampered store cannot stall unlock.
