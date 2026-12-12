@@ -20,6 +20,11 @@
     <string name="format_update_failure_retry">更新 %1$s 失敗：%2$s，將於 %3$s 再試一次（第 %4$d 次補試，共 2 次）</string>
     <string name="notification_no_profile">未選擇設定檔</string>
     <string name="privacy_notification_connected">已連線</string>
+    <string name="privacy_kill_switch_active">斷網保護中</string>
+    <string name="privacy_kill_switch_active_body">代理已中斷，網絡已被切斷，防止流量直連。</string>
+    <string name="privacy_kill_switch_recover">恢復連線</string>
+    <string name="privacy_kill_switch_disconnect">斷開</string>
+    <string name="privacy_kill_switch_channel">斷網保護告警</string>
     <string name="notification_title_running">TuxunDL 運行中 · %1$s</string>
     <string name="notification_traffic_total">已用 ↑ %1$s  ↓ %2$s</string>
 </resources>
