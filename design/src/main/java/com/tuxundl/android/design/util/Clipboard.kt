@@ -33,9 +33,10 @@ import java.util.concurrent.atomic.AtomicLong
  *    if the user copied something else in the meantime, that newer
  *    content is left alone. Android 10+ restricts reading the
  *    clipboard from the background, so when the current content
- *    cannot be read back the clip is cleared anyway (leaving a
- *    sensitive value behind is the worse failure; the settings
- *    subtitle says so).
+ *    cannot be read back the clip is NOT cleared either (#99):
+ *    an unreadable clipboard might hold something the user copied
+ *    afterwards in another app, and eating that is the worse
+ *    failure. The settings subtitle states this boundary.
  *
  * When the switch is off this degrades to a plain copy: no sensitive
  * mark, no scheduled clear.
@@ -97,10 +98,13 @@ private fun clearIfUnchanged(context: Context, copiedText: String, generation: L
             ?.toString()
     }.getOrNull()
 
-    // Readable and different: the user copied something else since;
-    // never eat their newer content. Equal, unreadable (background
-    // restriction) or empty: clear.
-    if (current != null && current != copiedText) return
+    // Only an exact read-back match is cleared (#99). Different:
+    // the user copied something else since — never eat their newer
+    // content. Unreadable or empty (current == null, e.g. the
+    // Android 10+ background read restriction): also leave it
+    // alone, because what is in there cannot be verified to still
+    // be this copy.
+    if (current != copiedText) return
 
     runCatching {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {

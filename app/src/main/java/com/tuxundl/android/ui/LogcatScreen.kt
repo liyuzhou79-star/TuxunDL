@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -23,13 +25,18 @@ import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -55,6 +62,13 @@ class LogcatUiState {
     /** Messages after search + level filtering; computed off the main thread. */
     var filteredMessages by mutableStateOf<List<LogMessage>>(emptyList())
     var streaming by mutableStateOf(false)
+
+    /**
+     * Name of the log file being viewed (#90, for the delete
+     * confirmation title); null in streaming mode. Set by
+     * LogcatActivity when it opens a local log file.
+     */
+    var logFileName by mutableStateOf<String?>(null)
 
     val snackbarHostState = SnackbarHostState()
 }
@@ -105,6 +119,9 @@ fun LogcatScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    // #90: single-log delete asks first (delete-all on the Logs
+    // page already had its own confirmation and is untouched).
+    var showDeleteConfirm by remember { mutableStateOf(false) }
     val copiedText = stringResource(DesignR.string.copied)
     val sensitiveCopiedText = stringResource(R.string.privacy_clipboard_copied)
 
@@ -129,7 +146,7 @@ fun LogcatScreen(
                             )
                         }
                     } else {
-                        IconButton(onClick = { onRequest(LogcatDesign.Request.Delete) }) {
+                        IconButton(onClick = { showDeleteConfirm = true }) {
                             Icon(
                                 painter = painterResource(DesignR.drawable.ic_baseline_delete),
                                 contentDescription = null,
@@ -287,5 +304,53 @@ fun LogcatScreen(
                 }
             }
         }
+    }
+
+    if (showDeleteConfirm) {
+        // #90: M3E delete confirmation. The title carries the log
+        // name when the activity provided one (long names wrap);
+        // confirm is error-coloured, cancel takes default focus,
+        // and the delete request is only sent after confirmation.
+        val cancelFocus = remember { FocusRequester() }
+        LaunchedEffect(Unit) {
+            runCatching { cancelFocus.requestFocus() }
+        }
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            title = {
+                Text(
+                    text = state.logFileName?.let { name ->
+                        stringResource(R.string.delete_log_confirm_title, name)
+                    } ?: stringResource(
+                        R.string.delete_log_confirm_title_generic,
+                    ),
+                    softWrap = true,
+                )
+            },
+            text = {
+                Text(text = stringResource(R.string.delete_confirm_body))
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDeleteConfirm = false
+                        onRequest(LogcatDesign.Request.Delete)
+                    },
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error,
+                    ),
+                ) {
+                    Text(text = stringResource(DesignR.string.delete))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showDeleteConfirm = false },
+                    modifier = Modifier.focusRequester(cancelFocus),
+                ) {
+                    Text(text = stringResource(DesignR.string.cancel))
+                }
+            },
+        )
     }
 }

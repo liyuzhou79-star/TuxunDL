@@ -65,14 +65,26 @@ class PropertiesActivity : BaseActivity<PropertiesDesign>() {
         }
     private val uiRequests = Channel<PropertiesDesign.Request>(Channel.UNLIMITED)
 
+    /**
+     * #93: unsaved edits restored after rotation / process death.
+     * Captured in onCreate before super (which launches main) and
+     * applied in main once the stored profile is loaded, so a
+     * half-edited name / URL / interval / age key is not lost.
+     */
+    private var restoredDraft: Profile? = null
+
     override suspend fun main() {
         setResult(RESULT_CANCELED)
 
         val uuid = intent.uuid ?: return finish()
 
         original = withProfile { queryByUUID(uuid) } ?: return finish()
-        current = original
-        uiState.profile = original
+        // #93: re-apply the pre-rotation draft for this same
+        // profile; a draft for any other uuid is ignored.
+        val draft = restoredDraft?.takeIf { it.uuid == uuid }
+        restoredDraft = null
+        current = draft ?: original
+        uiState.profile = current
         ageKeyUnreadable = original.ageSecretKey == null &&
             AgeKeyStore.read(this, uuid) ==
             AgeKeyStore.ReadResult.Unreadable
@@ -131,16 +143,23 @@ class PropertiesActivity : BaseActivity<PropertiesDesign>() {
 
         when {
             profile.name.isBlank() -> {
-                uiState.snackbarHostState.showSnackbar(
-                    message = getString(R.string.empty_name),
-                    duration = SnackbarDuration.Long,
-                )
+                // #95: showSnackbar suspends until the message is
+                // done; run it in a child launch so it never blocks
+                // the select event loop behind it.
+                launch {
+                    uiState.snackbarHostState.showSnackbar(
+                        message = getString(R.string.empty_name),
+                        duration = SnackbarDuration.Long,
+                    )
+                }
             }
             profile.type != Profile.Type.File && profile.source.isBlank() -> {
-                uiState.snackbarHostState.showSnackbar(
-                    message = getString(R.string.invalid_url),
-                    duration = SnackbarDuration.Long,
-                )
+                launch {
+                    uiState.snackbarHostState.showSnackbar(
+                        message = getString(R.string.invalid_url),
+                        duration = SnackbarDuration.Long,
+                    )
+                }
             }
             else -> {
                 // 1.7.22: first add / edit-save fetches the
@@ -183,10 +202,15 @@ class PropertiesActivity : BaseActivity<PropertiesDesign>() {
                     // URL (unsupported-scheme and Go HTTP errors); show
                     // the scrubbed text in the snackbar, never the raw
                     // link.
-                    uiState.snackbarHostState.showSnackbar(
-                        message = scrubUrl(this, e.message ?: e.toString()),
-                        duration = SnackbarDuration.Long,
-                    )
+                    launch {
+                        uiState.snackbarHostState.showSnackbar(
+                            message = scrubUrl(
+                                this@PropertiesActivity,
+                                e.message ?: e.toString(),
+                            ),
+                            duration = SnackbarDuration.Long,
+                        )
+                    }
                 }
             }
         }
@@ -214,7 +238,10 @@ class PropertiesActivity : BaseActivity<PropertiesDesign>() {
                 // 1.7.22: private-IP hosts fetch direct on purpose;
                 // the core flags it in the status args.
                 val note = if (status.args.contains("private-direct")) {
-                    "（局域网地址，已直连）"
+                    getString(
+                        com.tuxundl.android.R.string
+                            .fetch_private_direct_note,
+                    )
                 } else {
                     ""
                 }
@@ -238,7 +265,30 @@ class PropertiesActivity : BaseActivity<PropertiesDesign>() {
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+
+        // #93: keep unsaved edits across rotation / process death.
+        if (::current.isInitialized && ::original.isInitialized &&
+            current != original
+        ) {
+            outState.putParcelable(KEY_DRAFT_PROFILE, current)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
+        // Capture before super.onCreate launches main().
+        restoredDraft = savedInstanceState?.let { bundle ->
+            if (android.os.Build.VERSION.SDK_INT >=
+                android.os.Build.VERSION_CODES.TIRAMISU
+            ) {
+                bundle.getParcelable(KEY_DRAFT_PROFILE, Profile::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                bundle.getParcelable(KEY_DRAFT_PROFILE)
+            }
+        }
+
         super.onCreate(savedInstanceState)
 
         val darkTheme = when (uiStore.darkMode) {
@@ -306,5 +356,9 @@ class PropertiesActivity : BaseActivity<PropertiesDesign>() {
                 }
             }
         }
+    }
+
+    private companion object {
+        const val KEY_DRAFT_PROFILE = "draft_profile"
     }
 }

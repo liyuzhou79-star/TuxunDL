@@ -202,7 +202,14 @@ object SelfUpdate {
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
             partial.delete()
-            _state.value = State.Failed(info.version, FailReason.NETWORK)
+            _state.value = State.Failed(
+                info.version,
+                if (e is DownloadTooLargeException) {
+                    FailReason.SIZE_MISMATCH
+                } else {
+                    FailReason.NETWORK
+                },
+            )
             return
         }
 
@@ -276,6 +283,22 @@ object SelfUpdate {
                     else -> -1L
                 }
 
+                // #91: hard size ceiling, checked while streaming.
+                // The expected total (release asset size, else the
+                // response Content-Length) caps the download when
+                // known; 500 MB caps it always, so a broken or
+                // hijacked update source cannot fill the cache disk.
+                val limit = if (total > 0) {
+                    minOf(total, MAX_DOWNLOAD_BYTES)
+                } else {
+                    MAX_DOWNLOAD_BYTES
+                }
+                if (total > MAX_DOWNLOAD_BYTES) {
+                    throw DownloadTooLargeException(
+                        "expected $total bytes, limit $MAX_DOWNLOAD_BYTES",
+                    )
+                }
+
                 var downloaded = 0L
                 var lastReport = 0L
 
@@ -285,6 +308,11 @@ object SelfUpdate {
                         while (true) {
                             val read = input.read(buffer)
                             if (read < 0) break
+                            if (downloaded + read > limit) {
+                                throw DownloadTooLargeException(
+                                    "download exceeded $limit bytes",
+                                )
+                            }
                             output.write(buffer, 0, read)
                             downloaded += read
 
@@ -309,6 +337,14 @@ object SelfUpdate {
             }
         }
     }
+
+    /** Absolute download ceiling (#91): 500 MB. */
+    private const val MAX_DOWNLOAD_BYTES = 500L * 1024L * 1024L
+
+    /** The stream ran past its expected size or the 500 MB cap. */
+    private class DownloadTooLargeException(
+        message: String,
+    ) : java.io.IOException(message)
 
     /**
      * True when [apk] parses, belongs to this app's package, and is

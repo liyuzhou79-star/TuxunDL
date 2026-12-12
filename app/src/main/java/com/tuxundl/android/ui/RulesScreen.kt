@@ -30,6 +30,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -73,8 +74,14 @@ fun RulesScreen(
     onRulesChanged: (List<CustomRule>) -> Unit,
     onBack: () -> Unit,
 ) {
-    var adding by remember { mutableStateOf(false) }
-    var editingIndex by remember { mutableStateOf<Int?>(null) }
+    // #93: rememberSaveable so an open add/edit dialog (and which
+    // rule it edits) survives rotation instead of vanishing.
+    var adding by rememberSaveable { mutableStateOf(false) }
+    var editingIndex by rememberSaveable { mutableStateOf<Int?>(null) }
+    // Bumped on every dialog open and passed as the dialog fields'
+    // saveable key: rotation restores the same session's draft,
+    // while a fresh open never resurrects the previous rule's text.
+    var dialogSession by rememberSaveable { mutableStateOf(0) }
 
     Scaffold(
         snackbarHost = { SnackbarHost(state.snackbarHostState) },
@@ -84,7 +91,12 @@ fun RulesScreen(
                 onBack = onBack,
                 actions = {
                     if (state.hasProfile) {
-                        IconButton(onClick = { adding = true }) {
+                        IconButton(
+                            onClick = {
+                                dialogSession++
+                                adding = true
+                            },
+                        ) {
                             Icon(
                                 painter = painterResource(DesignR.drawable.ic_baseline_add),
                                 contentDescription = stringResource(R.string.rule_add),
@@ -176,7 +188,10 @@ fun RulesScreen(
                                         state.rules.toMutableList().apply { removeAt(index) },
                                     )
                                 },
-                                onClick = { editingIndex = index },
+                                onClick = {
+                                    dialogSession++
+                                    editingIndex = index
+                                },
                                 modifier = Modifier.animateItem(),
                             )
                         }
@@ -189,6 +204,7 @@ fun RulesScreen(
     if (adding) {
         RuleEditDialog(
             initial = null,
+            session = dialogSession,
             groupNames = state.groupNames,
             onDismiss = { adding = false },
             onConfirm = { rule ->
@@ -202,6 +218,7 @@ fun RulesScreen(
     if (editing != null && editing in state.rules.indices) {
         RuleEditDialog(
             initial = state.rules[editing],
+            session = dialogSession,
             groupNames = state.groupNames,
             onDismiss = { editingIndex = null },
             onConfirm = { rule ->
@@ -312,14 +329,26 @@ private fun RuleRow(
 @Composable
 private fun RuleEditDialog(
     initial: CustomRule?,
+    session: Int,
     groupNames: List<String>,
     onDismiss: () -> Unit,
     onConfirm: (CustomRule) -> Unit,
 ) {
-    var type by remember { mutableStateOf(initial?.type ?: CustomRule.TYPES.first()) }
-    var payload by remember { mutableStateOf(initial?.payload ?: "") }
-    var target by remember { mutableStateOf(initial?.target ?: "DIRECT") }
-    var noResolve by remember { mutableStateOf(initial?.noResolve ?: false) }
+    // #93: fields are rememberSaveable keyed by the dialog session
+    // (see RulesScreen), so rotation keeps the draft but opening a
+    // different rule starts from that rule's own values.
+    var type by rememberSaveable(session) {
+        mutableStateOf(initial?.type ?: CustomRule.TYPES.first())
+    }
+    var payload by rememberSaveable(session) {
+        mutableStateOf(initial?.payload ?: "")
+    }
+    var target by rememberSaveable(session) {
+        mutableStateOf(initial?.target ?: "DIRECT")
+    }
+    var noResolve by rememberSaveable(session) {
+        mutableStateOf(initial?.noResolve ?: false)
+    }
     var targetMenuExpanded by remember { mutableStateOf(false) }
 
     val isMatch = type == "MATCH"

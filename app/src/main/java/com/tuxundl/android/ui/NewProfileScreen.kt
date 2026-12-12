@@ -27,6 +27,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -65,8 +66,10 @@ fun NewProfileScreen(
     onBack: () -> Unit,
 ) {
     val style = animStyle()
-    var url by remember { mutableStateOf("") }
-    var name by remember { mutableStateOf("") }
+    // #93: rememberSaveable so rotating / folding mid-typing does
+    // not lose a long subscription link or the name.
+    var url by rememberSaveable { mutableStateOf("") }
+    var name by rememberSaveable { mutableStateOf("") }
 
     val urlProvider = state.providers
         .filterIsInstance<ProfileProvider.Url>().firstOrNull()
