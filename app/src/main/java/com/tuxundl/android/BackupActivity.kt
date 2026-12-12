@@ -60,6 +60,9 @@ class BackupActivity : BaseActivity<AppSettingsDesign>() {
     /** Encrypted envelope waiting for its password (1.7.24). */
     private var pendingEncryptedText: String? = null
 
+    /** Auto backup waiting for an export password (1.7.24). */
+    private var pendingAutoExport: AutoBackupFile? = null
+
     private val exportLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/json"),
     ) { uri: Uri? ->
@@ -296,9 +299,20 @@ class BackupActivity : BaseActivity<AppSettingsDesign>() {
      * Export one automatic backup (1.5.1): read the file and hand it to
      * the same system file picker the manual export uses, so the user
      * chooses where it goes. No FileProvider change needed.
+     *
+     * With the backup-encryption switch on (1.7.24) this manual
+     * export out of the private directory is encrypted too — the
+     * switch would be a lie if this path stayed plain. The stored
+     * automatic backups themselves stay plain (private directory).
      */
     private fun onExportAutoBackup(file: AutoBackupFile) {
         if (uiState.working) return
+
+        if (uiStore.privacyBackupEncrypt) {
+            pendingAutoExport = file
+            uiState.showExportPasswordDialog = true
+            return
+        }
 
         lifecycleScope.launch {
             uiState.working = true
@@ -347,6 +361,10 @@ class BackupActivity : BaseActivity<AppSettingsDesign>() {
     private fun onExport() {
         if (uiState.working) return
 
+        // A cancelled auto-backup password dialog must not leak
+        // into this manual export.
+        pendingAutoExport = null
+
         if (uiStore.privacyBackupEncrypt) {
             uiState.showExportPasswordDialog = true
         } else {
@@ -359,7 +377,43 @@ class BackupActivity : BaseActivity<AppSettingsDesign>() {
     }
 
     private fun onExportEncrypted(password: String) {
-        doExport(password = password)
+        val autoFile = pendingAutoExport
+        pendingAutoExport = null
+
+        if (autoFile != null) {
+            doExportAutoBackupEncrypted(autoFile, password)
+        } else {
+            doExport(password = password)
+        }
+    }
+
+    /** Encrypt one automatic backup file out (1.7.24). */
+    private fun doExportAutoBackupEncrypted(
+        file: AutoBackupFile,
+        password: String,
+    ) {
+        if (uiState.working) return
+
+        lifecycleScope.launch {
+            uiState.working = true
+
+            try {
+                val text = withContext(Dispatchers.IO) {
+                    val plain = File(autoBackupDir(), file.name)
+                        .readText()
+                    encryptBackupJson(plain, password).toString(2)
+                }
+
+                pendingExport = text.toByteArray(Charsets.UTF_8)
+                exportLauncher.launch(file.name)
+            } catch (e: Exception) {
+                uiState.snackbarHostState.showSnackbar(
+                    message = getString(R.string.backup_export_failed),
+                )
+            } finally {
+                uiState.working = false
+            }
+        }
     }
 
     private fun doExport(password: String?) {
