@@ -27,4 +27,9 @@
     <string name="privacy_kill_switch_channel">斷網保護告警</string>
     <string name="notification_title_running">TuxunDL 運行中 · %1$s</string>
     <string name="notification_traffic_total">已用 ↑ %1$s  ↓ %2$s</string>
+    <string name="custom_dns_invalid_address">自訂 DNS 注入失敗：%1$s 第 %2$d 行不是有效的 DNS 位址</string>
+    <string name="custom_rules_invalid_rule">自訂規則注入失敗：第 %1$d 條規則無效</string>
+    <string name="cn_direct_streaming_skip">該訂閱用了流式 rules 寫法，中國大陸直連插不進去</string>
+    <string name="cn_direct_assets_missing">中國大陸直連未生效：內建規則集準備失敗</string>
+    <string name="cn_direct_inject_failed">中國大陸直連注入失敗，設定檔讀不出來或寫不進去</string>
 </resources>

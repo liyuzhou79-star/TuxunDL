@@ -502,4 +502,8 @@
     <string name="install_config_confirm">追加</string>
     <string name="install_config_cancel">キャンセル</string>
     <string name="app_lock_cooldown">入力ミスが多すぎます。%1$d 秒後にもう一度お試しください</string>
+    <string name="custom_dns_invalid_line">%1$s の %2$d 行目は有効な DNS アドレスではありません: %3$s</string>
+    <string name="cn_direct_not_effective">中国国内の直接接続が有効になっていません: %1$s</string>
+    <string name="rule_invalid_input">無効なルール: %1$s</string>
+    <string name="rule_invalid_input_index">ルール %1$d は無効です: %2$s</string>
 </resources>

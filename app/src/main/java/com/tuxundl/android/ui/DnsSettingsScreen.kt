@@ -88,9 +88,14 @@ fun DnsSettingsScreen(
                         // typo is caught here instead of failing
                         // the whole profile load in the core.
                         val error = firstInvalidDnsLine(
+                            context,
                             nameserverLabel,
                             state.nameserverText,
-                        ) ?: firstInvalidDnsLine(fallbackLabel, state.fallbackText)
+                        ) ?: firstInvalidDnsLine(
+                            context,
+                            fallbackLabel,
+                            state.fallbackText,
+                        )
                         if (error != null) {
                             scope.launch {
                                 state.snackbarHostState.showSnackbar(error)
@@ -178,14 +183,20 @@ fun DnsSettingsScreen(
  * address. Line numbers count the raw text, blank lines included,
  * so they match what the user sees in the editor.
  */
-private fun firstInvalidDnsLine(label: String, text: String): String? {
+private fun firstInvalidDnsLine(
+    context: android.content.Context,
+    label: String,
+    text: String,
+): String? {
     text.split("\n").forEachIndexed { index, raw ->
         val value = raw.trim()
         if (value.isNotEmpty() && !isValidDnsAddress(value)) {
-            // TODO(i18n): new key custom_dns_invalid_line (app,
-            // %1$s field, %2$d line, %3$s value) replaces this
-            // hardcoded placeholder in the wrap; see leg C report.
-            return "$label line ${index + 1} is not a valid DNS address: $value"
+            return context.getString(
+                R.string.custom_dns_invalid_line,
+                label,
+                index + 1,
+                value,
+            )
         }
     }
     return null

@@ -335,11 +335,12 @@ private fun injectDnsInner(context: Context, profileDir: File): DnsInjectOutcome
                 Log.w(
                     "Custom DNS invalid ${first.field} line ${first.line}: ${first.value}",
                 )
-                // TODO(i18n): new key custom_dns_invalid_address
-                // (service, %1$s field, %2$d line) replaces this
-                // placeholder in the wrap; see leg C report.
                 val failed = InjectResult.Failed(
-                    context.getString(R.string.custom_dns_inject_failed),
+                    context.getString(
+                        R.string.custom_dns_invalid_address,
+                        first.field,
+                        first.line,
+                    ),
                 )
                 return DnsInjectOutcome(failed, failed)
             }

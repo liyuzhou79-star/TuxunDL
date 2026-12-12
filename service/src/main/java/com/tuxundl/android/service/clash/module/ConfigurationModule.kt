@@ -10,6 +10,7 @@ import com.tuxundl.android.service.data.ImportedDao
 import com.tuxundl.android.service.data.SelectionDao
 import com.tuxundl.android.service.store.ServiceStore
 import com.tuxundl.android.service.util.InjectResult
+import com.tuxundl.android.service.util.ageKeyLock
 import com.tuxundl.android.service.util.extractCnDirectAssets
 import com.tuxundl.android.service.util.importedDir
 import com.tuxundl.android.service.util.injectCnDirectRules
@@ -132,65 +133,74 @@ class ConfigurationModule(service: Service) : Module<ConfigurationModule.ConfigE
                 // a half-copied profile and a swap can never land
                 // mid-parse.
                 profileFilesLock.withLock {
-                    // #21: active is a raw Imported row, NOT a Profile from
-                    // resolveProfile() — its ageSecretKey column is NULL
-                    // after migration, so the key must be read from the
-                    // encrypted store by UUID. (The design card's "no
-                    // change needed here" assumed resolveProfile output;
-                    // the code reads the DAO row directly.) Room value is
-                    // only the pre-migration / API 21-22 fallback.
-                    Clash.setAgeSecretKey(
-                        (AgeKeyStore.get(service, active.uuid) ?: active.ageSecretKey)
-                            ?.takeIf { it.isNotBlank() }
-                    )
+                    // #31: the Age key is a Go global; hold
+                    // ageKeyLock from setAgeSecretKey until the
+                    // load that decrypts with it has finished
+                    // (timeout invalidate included), so a
+                    // concurrent subscription update cannot swap
+                    // the key mid-parse. Lock order:
+                    // profileFilesLock -> ageKeyLock.
+                    ageKeyLock.withLock {
+                        // #21: active is a raw Imported row, NOT a Profile from
+                        // resolveProfile() — its ageSecretKey column is NULL
+                        // after migration, so the key must be read from the
+                        // encrypted store by UUID. (The design card's "no
+                        // change needed here" assumed resolveProfile output;
+                        // the code reads the DAO row directly.) Room value is
+                        // only the pre-migration / API 21-22 fallback.
+                        Clash.setAgeSecretKey(
+                            (AgeKeyStore.get(service, active.uuid) ?: active.ageSecretKey)
+                                ?.takeIf { it.isNotBlank() }
+                        )
 
-                    val profileDir = service.importedDir.resolve(active.uuid.toString())
+                        val profileDir = service.importedDir.resolve(active.uuid.toString())
 
-                    // Recover a profile swap interrupted by process
-                    // death before reading anything (#6).
-                    restoreProfileDirIfNeeded(service.importedDir, active.uuid)
+                        // Recover a profile swap interrupted by process
+                        // death before reading anything (#6).
+                        restoreProfileDirIfNeeded(service.importedDir, active.uuid)
 
-                    // Splice the user's custom routing rules into config.yaml
-                    // before the core reads it (no-op when there are none).
-                    // 1.7.11 #13: a hard injection failure fails the load
-                    // through the existing machinery below — first load stops
-                    // the service with the reason, a reload keeps the old
-                    // config running and toasts. A soft skip never throws.
-                    val rulesResult = injectCustomRules(service, profileDir, active.uuid)
-                    if (rulesResult is InjectResult.Failed) {
-                        throw IllegalStateException(rulesResult.reason)
-                    }
+                        // Splice the user's custom routing rules into config.yaml
+                        // before the core reads it (no-op when there are none).
+                        // 1.7.11 #13: a hard injection failure fails the load
+                        // through the existing machinery below — first load stops
+                        // the service with the reason, a reload keeps the old
+                        // config running and toasts. A soft skip never throws.
+                        val rulesResult = injectCustomRules(service, profileDir, active.uuid)
+                        if (rulesResult is InjectResult.Failed) {
+                            throw IllegalStateException(rulesResult.reason)
+                        }
 
-                    // Same for the custom DNS override: independent section,
-                    // applied right after the rules, still before Clash.load.
-                    val dnsResult = injectCustomDns(service, profileDir)
-                    if (dnsResult is InjectResult.Failed) {
-                        throw IllegalStateException(dnsResult.reason)
-                    }
+                        // Same for the custom DNS override: independent section,
+                        // applied right after the rules, still before Clash.load.
+                        val dnsResult = injectCustomDns(service, profileDir)
+                        if (dnsResult is InjectResult.Failed) {
+                            throw IllegalStateException(dnsResult.reason)
+                        }
 
-                    // Built-in CN direct routing (1.7.25): extract the
-                    // bundled rule sets, then splice the direct block
-                    // after the custom rules and before the
-                    // subscription's own. Fail-soft by design — trouble
-                    // here skips the group, it never blocks the load.
-                    val cnAssetsReady = extractCnDirectAssets(service, profileDir)
-                    injectCnDirectRules(service, profileDir, cnAssetsReady)
+                        // Built-in CN direct routing (1.7.25): extract the
+                        // bundled rule sets, then splice the direct block
+                        // after the custom rules and before the
+                        // subscription's own. Fail-soft by design — trouble
+                        // here skips the group, it never blocks the load.
+                        val cnAssetsReady = extractCnDirectAssets(service, profileDir)
+                        injectCnDirectRules(service, profileDir, cnAssetsReady)
 
-                    // No timeout before: a lost Go callback hung the load
-                    // forever. 30 seconds, then this counts as a load
-                    // failure like any other (#7). On timeout the Go
-                    // load is invalidated (#3): its goroutine cannot be
-                    // cancelled, but its generation is now stale, so
-                    // when it eventually finishes it discards the result
-                    // instead of applying it over whatever runs then.
-                    // The running config is untouched, so a reload
-                    // timeout keeps the previous config (#7 semantics).
-                    val loadResult = withTimeoutOrNull(LOAD_TIMEOUT_MS) {
-                        Clash.load(profileDir).await()
-                    }
-                    if (loadResult == null) {
-                        Clash.invalidateLoad()
-                        throw IllegalStateException("Profile load timed out after 30 seconds")
+                        // No timeout before: a lost Go callback hung the load
+                        // forever. 30 seconds, then this counts as a load
+                        // failure like any other (#7). On timeout the Go
+                        // load is invalidated (#3): its goroutine cannot be
+                        // cancelled, but its generation is now stale, so
+                        // when it eventually finishes it discards the result
+                        // instead of applying it over whatever runs then.
+                        // The running config is untouched, so a reload
+                        // timeout keeps the previous config (#7 semantics).
+                        val loadResult = withTimeoutOrNull(LOAD_TIMEOUT_MS) {
+                            Clash.load(profileDir).await()
+                        }
+                        if (loadResult == null) {
+                            Clash.invalidateLoad()
+                            throw IllegalStateException("Profile load timed out after 30 seconds")
+                        }
                     }
                 }
 

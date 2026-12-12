@@ -118,10 +118,10 @@ fun RulesScreen(
             // be log-only; it gets the same visible banner.
             state.cnDirectNotEffectiveReason?.let { reason ->
                 Text(
-                    // TODO(i18n): new key cn_direct_not_effective
-                    // (app, %1$s reason) replaces this hardcoded
-                    // placeholder in the wrap; see leg C report.
-                    text = "China direct routing is not in effect: $reason",
+                    text = stringResource(
+                        R.string.cn_direct_not_effective,
+                        reason,
+                    ),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.error,
                     modifier = Modifier
@@ -413,11 +413,10 @@ private fun RuleEditDialog(
                 ) {
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        // TODO(i18n): new key rule_invalid_input
-                        // (app, %1$s reason) replaces this
-                        // hardcoded placeholder in the wrap; see
-                        // leg C report.
-                        text = "Invalid rule: $validationError",
+                        text = stringResource(
+                            R.string.rule_invalid_input,
+                            validationError,
+                        ),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error,
                     )

@@ -77,10 +77,11 @@ class RulesActivity : BaseActivity<AppSettingsDesign>() {
                             loadCustomRules(customRulesFile(uuid))
                         }
                         uiState.snackbarHostState.showSnackbar(
-                            // TODO(i18n): rule_invalid_input with
-                            // the rule index; see RulesScreen.
-                            message = "Rule ${invalid.first} is invalid: " +
+                            message = getString(
+                                R.string.rule_invalid_input_index,
+                                invalid.first,
                                 invalid.second,
+                            ),
                         )
                         return@onReceive
                     }

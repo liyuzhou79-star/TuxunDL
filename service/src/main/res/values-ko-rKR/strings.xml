@@ -36,4 +36,9 @@
     <string name="custom_rules_streaming_skip">이 구독은 스트리밍 규칙 구문을 사용하므로 사용자 지정 콘텐츠를 삽입할 수 없습니다</string>
     <string name="custom_rules_inject_failed">사용자 지정 규칙 삽입에 실패했습니다. 구성 파일을 읽거나 쓸 수 없습니다</string>
     <string name="url_hidden">(링크 숨김)</string>
+    <string name="custom_dns_invalid_address">사용자 지정 DNS 주입 실패: %1$s %2$d번째 줄은 유효한 DNS 주소가 아닙니다</string>
+    <string name="custom_rules_invalid_rule">사용자 지정 규칙 주입 실패: %1$d번째 규칙이 잘못되었습니다</string>
+    <string name="cn_direct_streaming_skip">이 구독은 스트리밍 방식의 rules를 사용해 중국 국내 직접 연결을 삽입할 수 없습니다</string>
+    <string name="cn_direct_assets_missing">중국 국내 직접 연결이 적용되지 않았습니다: 내장 규칙 세트를 준비하지 못했습니다</string>
+    <string name="cn_direct_inject_failed">중국 국내 직접 연결 주입 실패: 설정 파일을 읽거나 쓸 수 없습니다</string>
 </resources>

@@ -71,10 +71,12 @@ class DnsSettingsActivity : BaseActivity<AppSettingsDesign>() {
                     if (errors.isNotEmpty()) {
                         val first = errors.first()
                         uiState.snackbarHostState.showSnackbar(
-                            // TODO(i18n): custom_dns_invalid_line,
-                            // see DnsSettingsScreen.
-                            message = "${first.field} line ${first.line} " +
-                                "is not a valid DNS address: ${first.value}",
+                            message = getString(
+                                R.string.custom_dns_invalid_line,
+                                first.field,
+                                first.line,
+                                first.value,
+                            ),
                         )
                         return@onReceive
                     }

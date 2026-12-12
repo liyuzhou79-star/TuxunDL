@@ -503,4 +503,8 @@
     <string name="install_config_confirm">添加</string>
     <string name="install_config_cancel">取消</string>
     <string name="app_lock_cooldown">输错次数太多，请在 %1$d 秒后再试</string>
+    <string name="custom_dns_invalid_line">%1$s 第 %2$d 行不是有效的 DNS 地址：%3$s</string>
+    <string name="cn_direct_not_effective">国内直连未生效：%1$s</string>
+    <string name="rule_invalid_input">规则无效：%1$s</string>
+    <string name="rule_invalid_input_index">第 %1$d 条规则无效：%2$s</string>
 </resources>

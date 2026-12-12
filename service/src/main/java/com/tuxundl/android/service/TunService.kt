@@ -24,6 +24,7 @@ import com.tuxundl.android.service.model.AccessControlMode
 import com.tuxundl.android.service.store.ServiceStore
 import com.tuxundl.android.service.util.cancelServiceJobs
 import com.tuxundl.android.service.util.parseCIDR
+import com.tuxundl.android.service.util.scrubUrl
 import com.tuxundl.android.service.util.sendBroadcastSelf
 import com.tuxundl.android.service.util.sendClashStarted
 import com.tuxundl.android.service.util.sendClashStarting
@@ -407,10 +408,15 @@ class TunService : VpnService() {
         if (revoked)
             return false
 
+        // #25: scrub once here, before the reason is persisted
+        // or put on any notification, so a subscription URL in
+        // the failure text never reaches storage or the shade.
+        val reason = scrubUrl(self, reasonText)
+
         val store = ServiceStore(self)
 
         store.killSwitchBlackhole = true
-        store.killSwitchReason = reasonText
+        store.killSwitchReason = reason
         broadcastKillSwitchChanged()
 
         // A load still parsing in Go must not apply its config (and
@@ -422,7 +428,7 @@ class TunService : VpnService() {
             // already the blackhole, so stopping the core now opens
             // no window. Keep it, just refresh the alert.
             TunModule.requestStop()
-            KillSwitchNotification.showForeground(self, reasonText)
+            KillSwitchNotification.showForeground(self, reason)
 
             return true
         }
@@ -448,7 +454,7 @@ class TunService : VpnService() {
                 else
                     @Suppress("DEPRECATION") stopForeground(false)
             }
-            KillSwitchNotification.show(self, reasonText)
+            KillSwitchNotification.show(self, reason)
 
             return false
         }
@@ -464,7 +470,7 @@ class TunService : VpnService() {
         // The blackhole now owns the routes; only now stop the
         // core TUN/http listeners (#4).
         TunModule.requestStop()
-        KillSwitchNotification.showForeground(self, reasonText)
+        KillSwitchNotification.showForeground(self, reason)
 
         return true
     }
@@ -510,7 +516,8 @@ class TunService : VpnService() {
 
                     if (!enterBlackhole(store.killSwitchReason)) {
                         disarmBlackholeIntents()
-                        reason = store.killSwitchReason.ifBlank { null }
+                        reason = scrubUrl(self, store.killSwitchReason)
+                            .ifBlank { null }
                         break
                     }
 
@@ -557,7 +564,7 @@ class TunService : VpnService() {
 
                             if (!enterBlackhole(message)) {
                                 disarmBlackholeIntents()
-                                reason = message
+                                reason = scrubUrl(self, message)
                                 break
                             }
 
@@ -620,7 +627,7 @@ class TunService : VpnService() {
 
                     if (!enterBlackhole(e.message ?: "Unknown")) {
                         disarmBlackholeIntents()
-                        reason = e.message
+                        reason = e.message?.let { scrubUrl(self, it) }
                         break
                     }
 
@@ -703,7 +710,12 @@ class TunService : VpnService() {
         KillSwitchNotification.createNotificationChannel(this)
 
         if (store.killSwitchBlackhole)
-            KillSwitchNotification.showForeground(this, store.killSwitchReason)
+            // #25: a reason persisted by an older build may not
+            // have been scrubbed yet.
+            KillSwitchNotification.showForeground(
+                this,
+                scrubUrl(this, store.killSwitchReason),
+            )
         else
             StaticNotificationModule.notifyLoadingNotification(this)
 

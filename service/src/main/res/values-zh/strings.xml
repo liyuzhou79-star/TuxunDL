@@ -36,4 +36,9 @@
     <string name="custom_rules_streaming_skip">该订阅用了流式 rules 写法，自定义内容插不进去</string>
     <string name="custom_rules_inject_failed">自定义规则注入失败，配置文件读不出来或写不进去</string>
     <string name="url_hidden">(链接已隐藏)</string>
+    <string name="custom_dns_invalid_address">自定义 DNS 注入失败：%1$s 第 %2$d 行不是有效的 DNS 地址</string>
+    <string name="custom_rules_invalid_rule">自定义规则注入失败：第 %1$d 条规则无效</string>
+    <string name="cn_direct_streaming_skip">该订阅用了流式 rules 写法，国内直连插不进去</string>
+    <string name="cn_direct_assets_missing">国内直连未生效：内置规则集准备失败</string>
+    <string name="cn_direct_inject_failed">国内直连注入失败，配置文件读不出来或写不进去</string>
 </resources>

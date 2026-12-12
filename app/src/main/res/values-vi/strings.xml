@@ -502,4 +502,8 @@
     <string name="install_config_confirm">Thêm</string>
     <string name="install_config_cancel">Hủy</string>
     <string name="app_lock_cooldown">Nhập sai quá nhiều lần — thử lại sau %1$d giây</string>
+    <string name="custom_dns_invalid_line">Dòng %2$d trong %1$s không phải là địa chỉ DNS hợp lệ: %3$s</string>
+    <string name="cn_direct_not_effective">Kết nối trực tiếp trong Trung Quốc chưa có hiệu lực: %1$s</string>
+    <string name="rule_invalid_input">Quy tắc không hợp lệ: %1$s</string>
+    <string name="rule_invalid_input_index">Quy tắc %1$d không hợp lệ: %2$s</string>
 </resources>

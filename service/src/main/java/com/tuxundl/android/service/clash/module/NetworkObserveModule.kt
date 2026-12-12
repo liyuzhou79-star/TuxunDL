@@ -94,7 +94,12 @@ class NetworkObserveModule(service: Service) : Module<Network>(service) {
         }
 
         override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
-            Log.i("NetworkObserve onLinkPropertiesChanged network=$network $linkProperties")
+            // #25: log the DNS list only; the full LinkProperties
+            // string also carries routes and addresses.
+            Log.i(
+                "NetworkObserve onLinkPropertiesChanged " +
+                    "network=$network dns=${linkProperties.dnsServers}"
+            )
             networkInfos[network]?.dnsList = linkProperties.dnsServers
             dnsScope.launch { notifyDnsChange() }
 
