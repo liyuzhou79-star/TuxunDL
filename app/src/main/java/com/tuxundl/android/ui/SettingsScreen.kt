@@ -1,7 +1,9 @@
 package com.tuxundl.android.ui
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.ComponentActivity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -27,10 +29,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.Slider
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,15 +50,20 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.tuxundl.android.BuildConfig
 import com.tuxundl.android.R
 import com.tuxundl.android.design.SettingsDesign
 import com.tuxundl.android.design.store.UiStore
+import com.tuxundl.android.util.DnsAntiLeak
+import com.tuxundl.android.util.DnsAntiLeakState
 import com.tuxundl.android.util.UpdateCheckCenter
 import com.tuxundl.android.util.UpdateCheckResult
 import com.tuxundl.android.util.UpdateInfo
 import com.tuxundl.android.util.WindowsInfo
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import com.tuxundl.android.design.R as DesignR
 
@@ -139,6 +150,21 @@ class SettingsUiState {
 
     /** Whether this device has a strong biometric enrolled (1.6.1). */
     var biometricAvailable by mutableStateOf(false)
+
+    /** DNS anti-leak switch (1.7.22, mirrors DnsAntiLeak.load). */
+    var dnsAntiLeakEnabled by mutableStateOf(false)
+
+    /** Custom DNS owns the server list while anti-leak is on. */
+    var dnsAntiLeakCustomDns by mutableStateOf(false)
+
+    /** Current profile's flow-style dns section skips the preset. */
+    var dnsAntiLeakNotEffective by mutableStateOf(false)
+
+    /** Override DNS was hand-edited; anti-leak turned itself off. */
+    var dnsAntiLeakManual by mutableStateOf(false)
+
+    /** True while a DNS anti-leak toggle is being written. */
+    var dnsAntiLeakBusy by mutableStateOf(false)
 }
 
 /**
@@ -183,6 +209,20 @@ fun SettingsScreen(
     var showRecoveryCodeEditor by remember { mutableStateOf(false) }
     val screenContext = LocalContext.current
     val screenScope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val dnsOnMessage = stringResource(R.string.privacy_next_connection)
+    val dnsOffMessage = stringResource(
+        R.string.privacy_dns_anti_leak_restored,
+    )
+    // DNS anti-leak state is re-read on every resume (1.7.22), the
+    // same way the activity refreshes the rest of the privacy
+    // section, so this row and the More Privacy row never disagree.
+    PrivacyResumeEffect {
+        screenScope.launch {
+            runCatching { DnsAntiLeak.load(screenContext) }
+                .onSuccess { state.applyDnsAntiLeak(it) }
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -191,6 +231,7 @@ fun SettingsScreen(
                 onBack = onBack,
             )
         },
+        snackbarHost = { SnackbarHost(snackbarHostState) },
     ) { padding ->
         Column(
             modifier = Modifier
@@ -338,6 +379,29 @@ fun SettingsScreen(
                     onCheckedChange = onAppLockBiometricChange,
                 )
             }
+            // DNS anti-leak (1.7.22): shown directly in the privacy
+            // section, above IPv6; the More Privacy page carries the
+            // same row over the same state.
+            DnsAntiLeakSwitchRow(
+                checked = state.dnsAntiLeakEnabled,
+                customDnsActive = state.dnsAntiLeakCustomDns,
+                notEffective = state.dnsAntiLeakNotEffective,
+                manuallyModified = state.dnsAntiLeakManual,
+                enabled = state.privacyOverrideLoaded &&
+                    !state.dnsAntiLeakBusy,
+                onCheckedChange = { enable ->
+                    launchDnsAntiLeakToggle(
+                        scope = screenScope,
+                        context = screenContext,
+                        snackbarHostState = snackbarHostState,
+                        enable = enable,
+                        onMessage = dnsOnMessage,
+                        offMessage = dnsOffMessage,
+                        onBusy = { state.dnsAntiLeakBusy = it },
+                        onState = { state.applyDnsAntiLeak(it) },
+                    )
+                },
+            )
             // IPv6 stays in the main privacy section (user's call,
             // 2026-12-12); the lower-weight rows moved to More
             // Privacy in 1.7.21.
@@ -895,4 +959,148 @@ private fun ThresholdDialog(
             }
         },
     )
+}
+
+/** Copies one [DnsAntiLeakState] snapshot into the settings home. */
+internal fun SettingsUiState.applyDnsAntiLeak(state: DnsAntiLeakState) {
+    dnsAntiLeakEnabled = state.enabled
+    dnsAntiLeakCustomDns = state.customDnsActive
+    dnsAntiLeakNotEffective = state.notEffective
+    dnsAntiLeakManual = state.manuallyModified
+}
+
+/** Copies one [DnsAntiLeakState] snapshot into More Privacy. */
+internal fun MorePrivacyUiState.applyDnsAntiLeak(state: DnsAntiLeakState) {
+    dnsAntiLeakEnabled = state.enabled
+    dnsAntiLeakCustomDns = state.customDnsActive
+    dnsAntiLeakNotEffective = state.notEffective
+    dnsAntiLeakManual = state.manuallyModified
+}
+
+/**
+ * Runs [onResume] now and on every later ON_RESUME (1.7.22): the
+ * privacy rows that load their own state re-read it when the user
+ * comes back from the other page, matching the activity-driven
+ * refresh the rest of the privacy section uses.
+ */
+@Composable
+internal fun PrivacyResumeEffect(onResume: () -> Unit) {
+    val context = LocalContext.current
+    val activity = context as? ComponentActivity
+    if (activity == null) {
+        LaunchedEffect(Unit) { onResume() }
+        return
+    }
+    DisposableEffect(activity) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) onResume()
+        }
+        activity.lifecycle.addObserver(observer)
+        onDispose { activity.lifecycle.removeObserver(observer) }
+    }
+}
+
+/**
+ * Writes one DNS anti-leak toggle and reports the result in one
+ * snackbar line (1.7.22). On failure the row re-reads the real
+ * state instead of pretending the toggle worked.
+ */
+internal fun launchDnsAntiLeakToggle(
+    scope: CoroutineScope,
+    context: Context,
+    snackbarHostState: SnackbarHostState,
+    enable: Boolean,
+    onMessage: String,
+    offMessage: String,
+    onBusy: (Boolean) -> Unit,
+    onState: (DnsAntiLeakState) -> Unit,
+) {
+    scope.launch {
+        onBusy(true)
+        val result = runCatching {
+            DnsAntiLeak.setEnabled(context, enable)
+        }
+        onBusy(false)
+        result.onSuccess { newState ->
+            onState(newState)
+            snackbarHostState.currentSnackbarData?.dismiss()
+            snackbarHostState.showSnackbar(
+                if (enable) onMessage else offMessage,
+            )
+        }.onFailure {
+            runCatching { DnsAntiLeak.load(context) }
+                .onSuccess(onState)
+        }
+    }
+}
+
+/**
+ * The DNS anti-leak row (1.7.22), shared by the settings home and
+ * More Privacy so both pages render the exact same switch. The
+ * conditional notes under the card (custom DNS owns the server
+ * list / not effective for this profile / hand-edited in override
+ * settings) expand vertically with a fade instead of jumping the
+ * list; the warning notes use the error colour.
+ */
+@Composable
+internal fun DnsAntiLeakSwitchRow(
+    checked: Boolean,
+    customDnsActive: Boolean,
+    notEffective: Boolean,
+    manuallyModified: Boolean,
+    enabled: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        SettingsSwitchCard(
+            icon = DesignR.drawable.ic_baseline_dns,
+            title = stringResource(R.string.privacy_dns_anti_leak),
+            summary = stringResource(
+                R.string.privacy_dns_anti_leak_summary,
+            ),
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            enabled = enabled,
+        )
+        AnimatedVisibility(
+            visible = customDnsActive || notEffective ||
+                manuallyModified,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
+        ) {
+            Column(
+                modifier = Modifier.padding(start = 56.dp, end = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                if (customDnsActive) {
+                    Text(
+                        text = stringResource(
+                            R.string.privacy_dns_anti_leak_custom_dns,
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme
+                            .onSurfaceVariant,
+                    )
+                }
+                if (notEffective) {
+                    Text(
+                        text = stringResource(
+                            R.string.privacy_dns_anti_leak_not_effective,
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                if (manuallyModified) {
+                    Text(
+                        text = stringResource(
+                            R.string.privacy_dns_anti_leak_manual,
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        }
+    }
 }
