@@ -125,6 +125,17 @@ private const val MAX_FETCH_BYTES = 10L * 1024 * 1024
  */
 object SubscriptionStore {
 
+    /**
+     * #63: one lock for save/loadResult/consumeLoadError. save()
+     * rewrites the whole file and loadResult() can rename a damaged
+     * file and write sanitised ids back, so racing calls could lose
+     * updates or rename a file another thread just wrote.
+     * sanitizeIds() calling save() from inside loadResult() is fine
+     * — the monitor is reentrant. [lastLoadError] is only ever
+     * touched under this lock.
+     */
+    private val lock = Any()
+
     private val json = Json {
         ignoreUnknownKeys = true
         prettyPrint = true
@@ -143,14 +154,13 @@ object SubscriptionStore {
      * vanishing silently. Cleared by [consumeLoadError] and by a
      * successful [save].
      */
-    @Volatile
     private var lastLoadError: Throwable? = null
 
     /** Take the pending load error, if any, and clear it. */
-    fun consumeLoadError(): Throwable? {
+    fun consumeLoadError(): Throwable? = synchronized(lock) {
         val error = lastLoadError
         lastLoadError = null
-        return error
+        error
     }
 
     private fun listFile(): File = File(CoreBridge.workDir, "subscriptions.json")
@@ -168,19 +178,22 @@ object SubscriptionStore {
      * [sanitizeIds]): illegal ids and duplicates get a fresh id, and
      * the fixed list is written back.
      */
-    fun loadResult(): Result<List<Subscription>> {
+    fun loadResult(): Result<List<Subscription>> = synchronized(lock) {
         val file = listFile()
-        if (!file.exists()) return Result.success(emptyList())
-        return runCatching {
-            sanitizeIds(json.decodeFromString<List<Subscription>>(file.readText()))
-        }.onFailure { error ->
-            lastLoadError = error
+        if (!file.exists()) {
+            Result.success(emptyList())
+        } else {
             runCatching {
-                Files.move(
-                    file.toPath(),
-                    File(CoreBridge.workDir, "subscriptions.json.corrupt").toPath(),
-                    StandardCopyOption.REPLACE_EXISTING,
-                )
+                sanitizeIds(json.decodeFromString<List<Subscription>>(file.readText()))
+            }.onFailure { error ->
+                lastLoadError = error
+                runCatching {
+                    Files.move(
+                        file.toPath(),
+                        File(CoreBridge.workDir, "subscriptions.json.corrupt").toPath(),
+                        StandardCopyOption.REPLACE_EXISTING,
+                    )
+                }
             }
         }
     }
@@ -202,6 +215,13 @@ object SubscriptionStore {
      * truncated one.
      */
     fun save(list: List<Subscription>) {
+        synchronized(lock) {
+            saveLocked(list)
+        }
+    }
+
+    /** Body of [save]; callers must already hold [lock]. */
+    private fun saveLocked(list: List<Subscription>) {
         CoreBridge.workDir.mkdirs()
         val target = listFile()
         val tmp = File(CoreBridge.workDir, "subscriptions.json.tmp")

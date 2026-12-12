@@ -43,6 +43,16 @@ object ThemeState {
             ?: presets[0].second
     }
 
+    /**
+     * #65: re-read the stored accent. Backup restore replaces the
+     * settings file behind this object's back, so the settings
+     * page calls this after a successful import to recolor the
+     * app at once instead of waiting for the next launch.
+     */
+    fun reload() {
+        accent = loadInitial()
+    }
+
     /** Switch the accent color and persist the choice. */
     fun select(color: Color) {
         accent = color
