@@ -71,6 +71,24 @@ fun AppLockScreen(
 
     var error by remember { mutableStateOf(false) }
     var errorTick by remember { mutableStateOf(0) }
+
+    // Failed-attempt cooldown (1.7.26, audit #15): persisted in
+    // UiStore, so it is already running when this screen opens
+    // after a restart. While it runs, secret entry is disabled and
+    // the prompt slot counts the seconds down. Biometric unlock
+    // stays available throughout — it is not guessable online and
+    // the system rate-limits it itself.
+    var cooldownSeconds by remember {
+        mutableStateOf(AppLock.cooldownRemainingSeconds(uiStore))
+    }
+    val coolingDown = cooldownSeconds > 0
+
+    LaunchedEffect(cooldownSeconds) {
+        if (cooldownSeconds > 0) {
+            delay(250)
+            cooldownSeconds = AppLock.cooldownRemainingSeconds(uiStore)
+        }
+    }
     var pin by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var patternReset by remember { mutableStateOf(0) }
@@ -87,12 +105,16 @@ fun AppLockScreen(
     }
 
     fun success() {
+        AppLock.recordSuccess(uiStore)
         Haptics.buzz(context, uiStore, Haptics.Kind.Success)
         AppLockManager.onUnlocked()
         onUnlocked()
     }
 
-    fun fail() {
+    fun fail(countFailure: Boolean = true) {
+        if (countFailure) {
+            cooldownSeconds = AppLock.recordFailure(uiStore)
+        }
         Haptics.buzz(context, uiStore, Haptics.Kind.Disconnect)
         error = true
         errorTick++
@@ -106,6 +128,7 @@ fun AppLockScreen(
     }
 
     fun trySecret(secret: String) {
+        if (coolingDown) return
         if (AppLock.verify(uiStore, secret)) {
             success()
         } else {
@@ -189,21 +212,28 @@ fun AppLockScreen(
 
         // Prompt and error share one slot so the layout never jumps.
         AnimatedContent(
-            targetState = error,
+            targetState = when {
+                coolingDown -> 2
+                error -> 1
+                else -> 0
+            },
             transitionSpec = {
                 fadeIn(tuxunFadeSpec(style, entering = true)) togetherWith
                     fadeOut(tuxunFadeSpec(style, entering = false))
             },
             label = "lockPrompt",
-        ) { isError ->
+        ) { promptState ->
             Text(
-                text = if (isError) {
-                    stringResource(R.string.app_lock_wrong)
-                } else {
-                    stringResource(promptRes)
+                text = when (promptState) {
+                    2 -> stringResource(
+                        R.string.app_lock_cooldown,
+                        cooldownSeconds,
+                    )
+                    1 -> stringResource(R.string.app_lock_wrong)
+                    else -> stringResource(promptRes)
                 },
                 style = MaterialTheme.typography.bodyMedium,
-                color = if (isError) {
+                color = if (promptState != 0) {
                     MaterialTheme.colorScheme.error
                 } else {
                     MaterialTheme.colorScheme.onSurfaceVariant
@@ -224,10 +254,13 @@ fun AppLockScreen(
                 AppLock.TYPE_PATTERN -> {
                     PatternPad(
                         onPatternComplete = { dots ->
+                            if (coolingDown) return@PatternPad
                             if (dots.size >= 4) {
                                 trySecret(dots.joinToString(","))
                             } else {
-                                fail()
+                                // Too short to be a secret at all:
+                                // shake, but do not count it.
+                                fail(countFailure = false)
                             }
                         },
                         onDotAdded = {
@@ -235,6 +268,7 @@ fun AppLockScreen(
                         },
                         error = error,
                         resetSignal = patternReset,
+                        enabled = !coolingDown,
                         modifier = Modifier.widthIn(max = 300.dp).fillMaxWidth(),
                     )
                 }
@@ -243,6 +277,7 @@ fun AppLockScreen(
                     OutlinedTextField(
                         value = password,
                         onValueChange = { password = it },
+                        enabled = !coolingDown,
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(
@@ -257,6 +292,7 @@ fun AppLockScreen(
                         modifier = Modifier.widthIn(max = 300.dp).fillMaxWidth(),
                     )
                     Button(
+                        enabled = !coolingDown,
                         onClick = {
                             if (password.isNotEmpty()) trySecret(password)
                         },
@@ -268,8 +304,11 @@ fun AppLockScreen(
                 else -> {
                     PinDots(count = pin.length, error = error)
                     PinPad(
+                        enabled = !coolingDown,
                         onDigit = { digit ->
-                            if (pin.length >= 6 || error) return@PinPad
+                            if (pin.length >= 6 || error || coolingDown) {
+                                return@PinPad
+                            }
 
                             val next = pin + digit.toString()
                             pin = next
@@ -283,10 +322,25 @@ fun AppLockScreen(
                                     success()
                                 } else if (next.length == 6) {
                                     fail()
+                                } else {
+                                    // A wrong check at 4–5 digits is
+                                    // a finished guess of a PIN that
+                                    // long; count it now, or a short
+                                    // PIN could be guessed forever by
+                                    // backspacing before the sixth
+                                    // digit. A correct longer PIN
+                                    // still opens and clears the
+                                    // count on success.
+                                    cooldownSeconds =
+                                        AppLock.recordFailure(uiStore)
+                                    if (cooldownSeconds > 0) {
+                                        pin = ""
+                                    }
                                 }
                             }
                         },
                         onBackspace = {
+                            if (coolingDown) return@PinPad
                             if (pin.isNotEmpty()) {
                                 pin = pin.dropLast(1)
                                 Haptics.buzz(context, uiStore, Haptics.Kind.Tap)

@@ -494,4 +494,12 @@
     <string name="traffic">流量</string>
     <string name="traffic_download">下載</string>
     <string name="traffic_upload">上傳</string>
+    <string name="external_control_locked">應用已鎖定，請先解鎖</string>
+    <string name="install_config_confirm_title">加入這個訂閱？</string>
+    <string name="install_config_confirm_body">有連結想往 TuxunDL 裡加入一個訂閱。確認前請核對名稱和地址。</string>
+    <string name="install_config_name_label">名稱</string>
+    <string name="install_config_url_label">訂閱地址</string>
+    <string name="install_config_confirm">加入</string>
+    <string name="install_config_cancel">取消</string>
+    <string name="app_lock_cooldown">輸錯次數太多，請在 %1$d 秒後再試</string>
 </resources>

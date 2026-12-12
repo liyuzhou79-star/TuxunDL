@@ -494,4 +494,12 @@
     <string name="crash_record_cleared">已清除。</string>
     <string name="crash_record_read_failed">记录文件损坏，读不出来。</string>
     <string name="crash_geo_failed">地理文件没拷好，代理可能起不来。详情见设置 → 上次崩溃记录。</string>
+    <string name="external_control_locked">应用已锁定，请先解锁</string>
+    <string name="install_config_confirm_title">添加这个订阅？</string>
+    <string name="install_config_confirm_body">有链接想往 TuxunDL 里添加一个订阅。确认前请核对名称和地址。</string>
+    <string name="install_config_name_label">名称</string>
+    <string name="install_config_url_label">订阅地址</string>
+    <string name="install_config_confirm">添加</string>
+    <string name="install_config_cancel">取消</string>
+    <string name="app_lock_cooldown">输错次数太多，请在 %1$d 秒后再试</string>
 </resources>

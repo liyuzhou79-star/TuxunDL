@@ -1,63 +1,48 @@
 package com.tuxundl.android
 
 import android.app.Activity
-import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
-import androidx.activity.result.contract.ActivityResultContracts
 import com.tuxundl.android.common.constants.Intents
-import com.tuxundl.android.common.util.intent
-import com.tuxundl.android.common.util.setUUID
-import com.tuxundl.android.design.MainDesign
 import com.tuxundl.android.design.store.UiStore
-import com.tuxundl.android.design.ui.ToastDuration
 import com.tuxundl.android.remote.StatusClient
-import com.tuxundl.android.service.model.Profile
+import com.tuxundl.android.util.AppLock
+import com.tuxundl.android.util.AppLockManager
 import com.tuxundl.android.util.startClashService
 import com.tuxundl.android.util.stopClashService
-import com.tuxundl.android.util.withProfile
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.MainScope
-import kotlinx.coroutines.launch
-import java.util.*
 import com.tuxundl.android.design.R
 
-class ExternalControlActivity : Activity(), CoroutineScope by MainScope() {
+/**
+ * Start/stop/toggle entry for the home-screen widget and the
+ * launcher shortcuts (1.7.26, audit #14). The manifest guards this
+ * activity with the signature-level CONTROL_CLASH permission, so
+ * only this app itself (the widget's PendingIntent, the dynamic
+ * shortcuts it registered) can reach it — other apps can no longer
+ * switch the VPN. The clash://install-config link used to live
+ * here too; it moved to [InstallConfigActivity], which a browser
+ * can open but which asks before creating anything.
+ *
+ * While the app lock is engaged this entry refuses to act: a
+ * locked app must not have its VPN switched from outside the gate.
+ */
+class ExternalControlActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         @Suppress("DEPRECATION")
         overridePendingTransition(0, 0)
 
-        when(intent.action) {
-            Intent.ACTION_VIEW -> {
-                val uri = intent.data ?: return finish()
-                val url = uri.getQueryParameter("url") ?: return finish()
+        if (AppLock.isConfigured(UiStore(this)) && AppLockManager.locked) {
+            Toast.makeText(
+                this,
+                com.tuxundl.android.R.string.external_control_locked,
+                Toast.LENGTH_LONG,
+            ).show()
+            return finish()
+        }
 
-                launch {
-                    val uuid = withProfile {
-                        val type = when (uri.getQueryParameter("type")?.lowercase(Locale.getDefault())) {
-                            "url" -> Profile.Type.Url
-                            "file" -> Profile.Type.File
-                            else -> Profile.Type.Url
-                        }
-                        val name = uri.getQueryParameter("name") ?: getString(R.string.new_profile)
-
-                        val parsedInterval = uri.getQueryParameter("update-interval")?.toLongOrNull() ?: 0L
-                        val updateInterval = if (parsedInterval > 0) parsedInterval.coerceAtLeast(15L) else 0L
-                        val intervalMs = java.util.concurrent.TimeUnit.MINUTES.toMillis(updateInterval)
-
-                        create(type, name).also {
-                            patch(it, name, url, intervalMs, null)
-                        }
-                    }
-                    startActivity(PropertiesActivity::class.intent.setUUID(uuid))
-                    finish()
-                }
-                return
-            }
-
+        when (intent.action) {
             Intents.ACTION_TOGGLE_CLASH -> {
                 if (isClashRunning()) {
                     stopClash()
@@ -65,7 +50,7 @@ class ExternalControlActivity : Activity(), CoroutineScope by MainScope() {
                     startClash()
                 }
             }
-            
+
             Intents.ACTION_START_CLASH -> {
                 if (isClashRunning()) {
                     Toast.makeText(this, R.string.external_control_started, Toast.LENGTH_LONG).show()
@@ -73,7 +58,7 @@ class ExternalControlActivity : Activity(), CoroutineScope by MainScope() {
                     startClash()
                 }
             }
-            
+
             Intents.ACTION_STOP_CLASH -> {
                 stopClash()
             }
@@ -86,10 +71,6 @@ class ExternalControlActivity : Activity(), CoroutineScope by MainScope() {
     }
 
     private fun startClash() {
-//        if (currentProfile == null) {
-//            Toast.makeText(this, R.string.no_profile_selected, Toast.LENGTH_LONG).show()
-//            return
-//        }
         val vpnRequest = startClashService()
         if (vpnRequest != null) {
             Toast.makeText(this, R.string.unable_to_start_vpn, Toast.LENGTH_LONG).show()

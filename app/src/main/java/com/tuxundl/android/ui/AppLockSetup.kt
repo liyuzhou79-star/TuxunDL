@@ -154,15 +154,18 @@ fun AppLockSetupDialog(
 
             LockStep.VerifyForChange -> {
                 if (AppLock.verify(uiStore, secret)) {
+                    AppLock.recordSuccess(uiStore)
                     buzz(Haptics.Kind.Success)
                     go(LockStep.ChooseType)
                 } else {
+                    AppLock.recordFailure(uiStore)
                     fail(wrongText)
                 }
             }
 
             LockStep.VerifyForDisable -> {
                 if (AppLock.verify(uiStore, secret)) {
+                    AppLock.recordSuccess(uiStore)
                     AppLock.clear(uiStore)
                     AppLockManager.onLockDisabled()
                     AppLockManager.refreshSecureFlags()
@@ -171,6 +174,7 @@ fun AppLockSetupDialog(
                     onChanged()
                     onDismiss()
                 } else {
+                    AppLock.recordFailure(uiStore)
                     fail(wrongText)
                 }
             }

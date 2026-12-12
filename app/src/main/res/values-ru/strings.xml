@@ -493,4 +493,12 @@
     <string name="crash_record_cleared">Очищено.</string>
     <string name="crash_record_read_failed">Файл записи повреждён, прочитать нельзя.</string>
     <string name="crash_geo_failed">Не удалось скопировать данные карты, поэтому прокси может не запуститься. Подробнее: Настройки → Последняя запись о сбое.</string>
+    <string name="external_control_locked">Приложение заблокировано — сначала разблокируйте его</string>
+    <string name="install_config_confirm_title">Добавить эту подписку?</string>
+    <string name="install_config_confirm_body">Ссылка хочет добавить подписку в TuxunDL. Проверьте название и адрес перед подтверждением.</string>
+    <string name="install_config_name_label">Название</string>
+    <string name="install_config_url_label">Адрес подписки</string>
+    <string name="install_config_confirm">Добавить</string>
+    <string name="install_config_cancel">Отмена</string>
+    <string name="app_lock_cooldown">Слишком много неверных попыток — попробуйте снова через %1$d с</string>
 </resources>

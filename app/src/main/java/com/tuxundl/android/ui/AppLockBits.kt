@@ -26,6 +26,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
@@ -52,6 +53,7 @@ fun PatternPad(
     onDotAdded: () -> Unit,
     error: Boolean,
     resetSignal: Int,
+    enabled: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val selected = remember { mutableStateListOf<Int>() }
@@ -122,8 +124,10 @@ fun PatternPad(
     Box(
         modifier = modifier
             .aspectRatio(1f)
+            .alpha(if (enabled) 1f else 0.4f)
             .onSizeChanged { sizePx = it.width }
-            .pointerInput(Unit) {
+            .pointerInput(enabled) {
+                if (!enabled) return@pointerInput
                 awaitEachGesture {
                     val down = awaitFirstDown()
                     selected.clear()
@@ -232,10 +236,11 @@ fun PinDots(
 fun PinPad(
     onDigit: (Int) -> Unit,
     onBackspace: () -> Unit,
+    enabled: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     Column(
-        modifier = modifier,
+        modifier = modifier.alpha(if (enabled) 1f else 0.4f),
         verticalArrangement = Arrangement.spacedBy(10.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -246,26 +251,32 @@ fun PinPad(
         ).forEach { row ->
             Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
                 row.forEach { digit ->
-                    PinKey(label = digit.toString()) { onDigit(digit) }
+                    PinKey(label = digit.toString(), enabled = enabled) {
+                        onDigit(digit)
+                    }
                 }
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
             Box(modifier = Modifier.size(62.dp))
-            PinKey(label = "0") { onDigit(0) }
-            PinKey(label = "⌫") { onBackspace() }
+            PinKey(label = "0", enabled = enabled) { onDigit(0) }
+            PinKey(label = "⌫", enabled = enabled) { onBackspace() }
         }
     }
 }
 
 @Composable
-private fun PinKey(label: String, onClick: () -> Unit) {
+private fun PinKey(
+    label: String,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
     Box(
         modifier = Modifier
             .size(62.dp)
             .clip(CircleShape)
             .background(MaterialTheme.colorScheme.surfaceVariant)
-            .clickable(onClick = onClick),
+            .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Text(

@@ -493,4 +493,12 @@
     <string name="crash_record_cleared">消去しました。</string>
     <string name="crash_record_read_failed">記録ファイルが破損していて読み取れません。</string>
     <string name="crash_geo_failed">地図データのコピーに失敗したため、プロキシが起動しない場合があります。詳細は「設定」→「前回のクラッシュ記録」をご覧ください。</string>
+    <string name="external_control_locked">アプリがロックされています。先にロックを解除してください</string>
+    <string name="install_config_confirm_title">このサブスクリプションを追加しますか？</string>
+    <string name="install_config_confirm_body">リンクが TuxunDL にサブスクリプションを追加しようとしています。確認する前に名前とアドレスを確認してください。</string>
+    <string name="install_config_name_label">名前</string>
+    <string name="install_config_url_label">サブスクリプションのアドレス</string>
+    <string name="install_config_confirm">追加</string>
+    <string name="install_config_cancel">キャンセル</string>
+    <string name="app_lock_cooldown">入力ミスが多すぎます。%1$d 秒後にもう一度お試しください</string>
 </resources>
