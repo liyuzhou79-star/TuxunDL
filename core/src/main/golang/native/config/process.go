@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	P "path"
 	"strings"
 
 	"github.com/dlclark/regexp2"
@@ -25,6 +27,7 @@ var processors = []processor{
 	patchDns,
 	patchTun,
 	patchListeners,
+	patchCnDirectProviders, // before patchProviders: its paths get rewritten like any provider's
 	patchProviders,
 	validConfig,
 }
@@ -104,6 +107,52 @@ func patchListeners(cfg *config.RawConfig, _ string) error {
 		newListeners = append(newListeners, mapping)
 	}
 	cfg.Listeners = newListeners
+	return nil
+}
+
+// patchCnDirectProviders defines the two file rule-providers behind
+// the built-in mainland-China direct rules (1.7.25). The .mrs files
+// ship in the APK and are extracted next to the profile's other
+// providers by the Kotlin side before any parse; the RULE-SET lines
+// themselves are spliced into config.yaml there too, after the
+// user's custom rules. When the files are absent (extraction failed,
+// or a validation parse of a profile that never carried the rules)
+// the providers are simply not defined, so this can never be the
+// reason a profile fails to load.
+func patchCnDirectProviders(cfg *config.RawConfig, profileDir string) error {
+	files := map[string]struct {
+		behavior string
+		file     string
+	}{
+		"tuxundl-cn-domain": {"domain", "geosite-cn.mrs"},
+		"tuxundl-cn-ip":     {"ipcidr", "geoip-cn.mrs"},
+	}
+
+	for _, spec := range files {
+		path := P.Join(profileDir, "providers", "tuxundl-cn", spec.file)
+
+		if _, err := os.Stat(path); err != nil {
+			// All or nothing: the injected rules reference both
+			// providers, so defining only one would break the parse
+			// the missing file was meant to degrade gracefully.
+			log.Warnln("CN direct rule set %s missing, skipping CN direct providers", spec.file)
+			return nil
+		}
+	}
+
+	if cfg.RuleProvider == nil {
+		cfg.RuleProvider = map[string]map[string]any{}
+	}
+
+	for name, spec := range files {
+		cfg.RuleProvider[name] = map[string]any{
+			"type":     "file",
+			"behavior": spec.behavior,
+			"format":   "mrs",
+			"path":     "tuxundl-cn/" + spec.file,
+		}
+	}
+
 	return nil
 }
 
