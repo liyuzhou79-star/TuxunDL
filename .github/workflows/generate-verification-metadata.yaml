@@ -22,6 +22,16 @@ name: Generate Verification Metadata
 #
 # No setup-gradle step on purpose: without a cache every artifact
 # is downloaded fresh and hashed from the bytes actually served.
+#
+# One manual step after merging: the four plugin marker POMs
+# (kotlin jvm/compose/serialization, org.jetbrains.compose) are
+# served with different bytes by Maven Central and the Gradle
+# Plugin Portal, and generation records the Central bytes. The
+# committed file therefore carries BOTH checksums for those POMs
+# (extra sha256 entries with origin "Gradle Plugin Portal").
+# Re-add them after every regeneration or builds fail verification
+# on the markers whenever the cache is cold or refreshed. See
+# docs/design/win-medium-fixes-1.6.19.md.
 
 on:
   workflow_dispatch:
