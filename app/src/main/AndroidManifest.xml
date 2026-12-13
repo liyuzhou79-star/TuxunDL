@@ -284,6 +284,11 @@
             android:exported="false"
             android:label="@string/files" />
 
+        <!-- Entry-animation swipe-away watcher: started service
+             whose only job is receiving onTaskRemoved. -->
+        <service
+            android:name=".ui.SplashTaskWatcherService"
+            android:exported="false" />
         <service
             android:name=".LogcatService"
             android:exported="false"

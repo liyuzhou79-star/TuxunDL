@@ -13,6 +13,10 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -29,7 +33,11 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.dp
 import com.tuxundl.android.common.compat.isLightNavigationBarCompat
+import com.tuxundl.android.common.util.SplashTaskMarker
 import com.tuxundl.android.common.compat.isLightStatusBarsCompat
 import com.tuxundl.android.design.model.AnimationStyle
 import com.tuxundl.android.design.util.resolveThemedBoolean
@@ -61,19 +69,25 @@ private const val SPLASH_SKIP_FADE_MILLIS = 150
 private const val SPLASH_REDUCED_HOLD_MILLIS = 350L
 
 /**
- * Process-wide latch: the entry animation plays exactly once per
- * process, on the first entry into MainActivity. Warm starts,
- * background returns and configuration-change recreations (rotation,
- * dark-mode flip, language recreate) never replay it.
+ * Play decision for the entry animation (design card section six).
+ * Plays on the first entry of a fresh process (cold start), and
+ * again after the user swiped the task away from recents — that
+ * leaves a persistent marker via Service.onTaskRemoved, consumed
+ * here exactly once. Plain background returns (task untouched, no
+ * marker, latch already claimed), configuration-change recreations
+ * and app-lock unlocks never replay it. No heuristics: without the
+ * platform callback there is no marker and no replay.
  */
 object SplashEntryGate {
     private var claimed = false
 
     @Synchronized
-    fun claim(): Boolean {
-        if (claimed) return false
+    fun claim(context: Context): Boolean {
+        val taskRemoved =
+            SplashTaskMarker.consumeTaskRemoved(context)
+        val play = !claimed || taskRemoved
         claimed = true
-        return true
+        return play
     }
 }
 
@@ -219,17 +233,48 @@ fun SplashEntryOverlay(
                 detectTapGestures { skipRequested = true }
             },
     ) {
+        // Safe area inside system bars and the display cutout, so
+        // the mark is never hidden under a notch/punch-hole or a
+        // curved edge; the background still fills the whole canvas
+        // and the bars themselves are painted the same colour.
+        val density = LocalDensity.current
+        val layoutDirection = LocalLayoutDirection.current
+        val safeInsets = WindowInsets.systemBars
+            .union(WindowInsets.displayCutout)
+        val safeLeft = safeInsets.getLeft(density, layoutDirection)
+        val safeTop = safeInsets.getTop(density)
+        val safeRightInset =
+            safeInsets.getRight(density, layoutDirection)
+        val safeBottomInset = safeInsets.getBottom(density)
+
         Canvas(modifier = Modifier.fillMaxSize()) {
             val t = time.value
             val width = size.width
             val height = size.height
             drawRect(color = SplashBackground)
 
-            // Icon box: 64% of the width (preview: 460 of 720),
-            // capped by height, sitting a touch above centre.
-            val box = min(width * 0.64f, height * 0.62f)
-            val centerX = width / 2f
-            val boxTop = height / 2f - box / 2f - height * 0.03125f
+            // Icon box: 64% of the safe width (preview: 460 of
+            // 720), capped by safe height (landscape, split-screen)
+            // and by an absolute size so tablets/foldables do not
+            // get a giant mark. Proportions inside the box are
+            // fixed, so the capsules keep the icon's shape at any
+            // resolution or density.
+            val safeWidth = (width - safeLeft - safeRightInset)
+                .coerceAtLeast(1f)
+            val safeHeight = (height - safeTop - safeBottomInset)
+                .coerceAtLeast(1f)
+            val box = min(
+                min(safeWidth * 0.64f, safeHeight * 0.62f),
+                340.dp.toPx(),
+            )
+            val centerX = safeLeft + safeWidth / 2f
+            val boxTop = (safeTop + safeHeight / 2f - box / 2f -
+                safeHeight * 0.03125f)
+                .coerceIn(
+                    safeTop.toFloat(),
+                    (safeTop + safeHeight - box)
+                        .coerceAtLeast(safeTop.toFloat()),
+                )
             val amplitude = if (soft) 0.5f else 1f
 
             // Cyan stem: spears down in one continuous motion,

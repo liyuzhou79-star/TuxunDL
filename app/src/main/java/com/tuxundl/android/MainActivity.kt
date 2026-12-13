@@ -47,6 +47,7 @@ import com.tuxundl.android.ui.OnboardingScreen
 import com.tuxundl.android.ui.SplashEntryBars
 import com.tuxundl.android.ui.SplashEntryGate
 import com.tuxundl.android.ui.SplashEntryOverlay
+import com.tuxundl.android.ui.SplashTaskWatcherService
 import com.tuxundl.android.ui.TrafficSample
 import com.tuxundl.android.ui.theme.TuxunDLTheme
 import com.tuxundl.android.ui.theme.customSeedColor
@@ -1366,11 +1367,16 @@ class MainActivity : BaseActivity<MainDesign>() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Cold-start entry animation (docs/design/splash-entry.md):
-        // claimed once per process, so warm starts and recreations
-        // never replay it. The overlay covers the main content while
-        // it composes and loads underneath in the same frame.
-        val playSplashEntry = SplashEntryGate.claim()
+        // Entry animation (docs/design/splash-entry.md): plays on
+        // cold start and after the task was swiped away from
+        // recents (persistent marker, consumed once); plain
+        // background returns and recreations never replay it. The
+        // overlay covers the main content while it composes and
+        // loads underneath in the same frame. The watcher service
+        // is re-armed on every entry so the next swipe-away is
+        // recorded even when this entry did not play the animation.
+        val playSplashEntry = SplashEntryGate.claim(this)
+        SplashTaskWatcherService.arm(this)
         val splashBars =
             if (playSplashEntry) SplashEntryBars(this) else null
         val splashStyle = uiStore.animationStyle

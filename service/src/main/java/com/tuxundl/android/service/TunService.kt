@@ -16,6 +16,7 @@ import com.tuxundl.android.common.constants.Components
 import com.tuxundl.android.common.constants.Intents
 import com.tuxundl.android.common.constants.Permissions
 import com.tuxundl.android.common.log.Log
+import com.tuxundl.android.common.util.SplashTaskMarker
 import com.tuxundl.android.core.Clash
 import com.tuxundl.android.service.clash.ClashRuntime
 import com.tuxundl.android.service.clash.clashRuntime
@@ -723,6 +724,14 @@ class TunService : VpnService() {
             StaticNotificationModule.notifyLoadingNotification(this)
 
         serviceScope.launch { runStateMachine() }
+    }
+
+    // Entry-animation replay signal (docs/design/splash-entry.md
+    // section six): record the swipe-away marker only; the TUN and
+    // core are untouched.
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        SplashTaskMarker.markTaskRemoved(this)
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
