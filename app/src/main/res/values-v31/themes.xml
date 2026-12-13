@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Android 12+ system splash: same deep blue, no icon flash.
+         The self-drawn entry animation assembles the icon itself,
+         so the system splash icon is a transparent blank and the
+         handoff is a plain colour match. -->
+    <style name="SplashEntryTheme" parent="BootstrapTheme">
+        <item name="android:windowBackground">@color/color_splash_entry_background</item>
+        <item name="android:windowSplashScreenBackground">@color/color_splash_entry_background</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/splash_entry_blank</item>
+    </style>
+</resources>

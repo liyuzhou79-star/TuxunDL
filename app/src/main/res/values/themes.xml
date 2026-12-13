@@ -1,4 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="BootstrapTheme" parent="AppThemeLight" />
+
+    <!-- Cold-start entry animation starting theme (MainActivity only):
+         the system starting window is the same deep blue as the
+         self-drawn animation's first frame, so there is no flash or
+         jump between them. BaseActivity's day/night pass restores the
+         normal window background and bars once the activity is up;
+         the animation overlay covers the screen meanwhile. -->
+    <style name="SplashEntryTheme" parent="BootstrapTheme">
+        <item name="android:windowBackground">@color/color_splash_entry_background</item>
+    </style>
 </resources>

@@ -12,6 +12,8 @@ import androidx.activity.result.contract.ActivityResultContracts.RequestPermissi
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarResult
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
 import androidx.core.app.NotificationChannelCompat
 import androidx.core.app.NotificationCompat
@@ -30,7 +32,9 @@ import com.tuxundl.android.design.MainDesign
 import com.tuxundl.android.design.model.DarkMode
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import com.tuxundl.android.service.model.Profile
 import com.tuxundl.android.service.store.ServiceStore
 import com.tuxundl.android.tor.TorEntryProvider
@@ -40,6 +44,9 @@ import com.tuxundl.android.ui.HOME_BRICK_DEFAULT_ORDER
 import com.tuxundl.android.ui.MainScreen
 import com.tuxundl.android.ui.MainUiState
 import com.tuxundl.android.ui.OnboardingScreen
+import com.tuxundl.android.ui.SplashEntryBars
+import com.tuxundl.android.ui.SplashEntryGate
+import com.tuxundl.android.ui.SplashEntryOverlay
 import com.tuxundl.android.ui.TrafficSample
 import com.tuxundl.android.ui.theme.TuxunDLTheme
 import com.tuxundl.android.ui.theme.customSeedColor
@@ -1359,6 +1366,15 @@ class MainActivity : BaseActivity<MainDesign>() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        // Cold-start entry animation (docs/design/splash-entry.md):
+        // claimed once per process, so warm starts and recreations
+        // never replay it. The overlay covers the main content while
+        // it composes and loads underneath in the same frame.
+        val playSplashEntry = SplashEntryGate.claim()
+        val splashBars =
+            if (playSplashEntry) SplashEntryBars(this) else null
+        val splashStyle = uiStore.animationStyle
+
         val darkTheme = when (uiStore.darkMode) {
             DarkMode.Auto -> resources.configuration.uiMode and
                 Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
@@ -1382,6 +1398,7 @@ class MainActivity : BaseActivity<MainDesign>() {
 
         setContent {
             TuxunDLTheme(darkTheme = darkTheme, palette = paletteState, customSeed = customSeedColor(uiStore), animStyle = uiStore.animationStyle) {
+                Box(modifier = Modifier.fillMaxSize()) {
                 Surface(color = MaterialTheme.colorScheme.background) {
                     when {
                         uiState.disclaimerAccepted -> MainScreen(
@@ -1417,6 +1434,18 @@ class MainActivity : BaseActivity<MainDesign>() {
                             onDisagree = { finish() },
                         )
                     }
+                }
+
+                var splashVisible by remember {
+                    mutableStateOf(playSplashEntry)
+                }
+                if (splashVisible) {
+                    SplashEntryOverlay(
+                        style = splashStyle,
+                        onReveal = { splashBars?.restore() },
+                        onFinished = { splashVisible = false },
+                    )
+                }
                 }
             }
         }
