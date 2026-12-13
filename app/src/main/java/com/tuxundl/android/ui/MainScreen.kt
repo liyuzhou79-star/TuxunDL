@@ -87,7 +87,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
@@ -155,11 +154,8 @@ import com.tuxundl.android.util.ProxyScheduler
 import com.tuxundl.android.util.Haptics
 import com.tuxundl.android.util.HourTrafficBucket
 import com.tuxundl.android.util.SavedConnection
-import com.tuxundl.android.util.UpdateCheckCenter
 import com.tuxundl.android.util.UpdateInfo
 import com.tuxundl.android.util.countryFlagEmoji
-import java.text.DateFormat
-import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -417,8 +413,6 @@ fun MainScreen(
 
             UpdateCard(state = state, onRequest = onRequest)
 
-            LastUpdateCheckLine()
-
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -641,36 +635,6 @@ private fun UpdateCard(
             }
         }
     }
-}
-
-/**
- * #108: one quiet line under the update card naming when the last
- * update check finished, so the 6-hour automatic-check replay
- * window never looks like a fresh verdict. Reads the shared
- * [UpdateCheckCenter] snapshot (hydrated from its persisted
- * checkedAtMillis by MainActivity's peek); no record = no line.
- */
-@Composable
-private fun LastUpdateCheckLine() {
-    val snapshot by UpdateCheckCenter.state.collectAsState()
-    val checkedAt = snapshot.checkedAtMillis
-    if (checkedAt <= 0L) return
-
-    val formatted = remember(checkedAt) {
-        DateFormat.getDateTimeInstance(
-            DateFormat.SHORT,
-            DateFormat.SHORT,
-            Locale.getDefault(),
-        ).format(Date(checkedAt))
-    }
-    Text(
-        text = stringResource(R.string.update_last_checked, formatted),
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 4.dp),
-    )
 }
 
 /**

@@ -1019,11 +1019,9 @@ private fun ProxyRow(
  *
  * Display states, in priority order:
  * - testing: a breathing dot + "Testing…" (never a stale number);
- * - a real delay (1..65534): "X ms · tier", coloured by tier —
- *   the same tiers as the desktop node list (1.3.6): green up to
- *   200 ms, yellow 201–400 ms, orange 401–600 ms, red beyond
- *   600 ms (#132: the tier is also written out, so the tier never
- *   rests on colour alone).
+ * - a real delay (1..65534): "X ms", coloured by tier — the same
+ *   tiers as the desktop node list (1.3.6): green up to 200 ms,
+ *   yellow 201–400 ms, orange 401–600 ms, red beyond 600 ms.
  *   A delay measured over 60 s ago (#48) is greyed and marked
  *   stale instead of posing as current; unknown timestamps
  *   (delayAtMillis = 0) keep the tier colour;
@@ -1039,26 +1037,16 @@ private fun DelayCell(
     onTestClick: () -> Unit,
 ) {
     // Tier thresholds and hues are the user's fixed scale (#132):
-    // green <=200, yellow 201-400, orange 401-600, red >600. The
-    // fix only adds the written tier label + spoken description.
+    // green <=200, yellow 201-400, orange 401-600, red >600.
     val delayColor = when {
         proxy.delay <= 200 -> Color(0xFF22C55E)
         proxy.delay <= 400 -> Color(0xFFEAB308)
         proxy.delay <= 600 -> Color(0xFFF97316)
         else -> Color(0xFFEF4444)
     }
-    val delayTier = stringResource(
-        when {
-            proxy.delay <= 200 -> R.string.proxy_delay_tier_fast
-            proxy.delay <= 400 -> R.string.proxy_delay_tier_good
-            proxy.delay <= 600 -> R.string.proxy_delay_tier_fair
-            else -> R.string.proxy_delay_tier_slow
-        },
-    )
     val delayDescription = stringResource(
         R.string.proxy_delay_a11y,
         proxy.delay,
-        delayTier,
     )
     // #48: stale = measured more than 60 s ago. 0 means the
     // timestamp is unknown, which must not grey a fresh delay.
@@ -1094,10 +1082,10 @@ private fun DelayCell(
             proxy.delay in 1..65534 -> {
                 Text(
                     text = if (delayStale) {
-                        "${proxy.delay} ms · $delayTier · " +
+                        "${proxy.delay} ms · " +
                             stringResource(R.string.proxy_delay_stale)
                     } else {
-                        "${proxy.delay} ms · $delayTier"
+                        "${proxy.delay} ms"
                     },
                     modifier = Modifier.semantics {
                         contentDescription = delayDescription
