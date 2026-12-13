@@ -19,6 +19,7 @@ import (
 	"github.com/metacubex/mihomo/config"
 	C "github.com/metacubex/mihomo/constant"
 	"github.com/metacubex/mihomo/log"
+	"github.com/metacubex/mihomo/rules/bundle"
 )
 
 var processors = []processor{
@@ -274,10 +275,13 @@ func patchListeners(cfg *config.RawConfig, _ string) error {
 
 // patchCnDirectProviders defines the two file rule-providers behind
 // the built-in mainland-China direct rules (1.7.25). The .mrs files
-// ship in the APK and are extracted next to the profile's other
-// providers by the Kotlin side before any parse; the RULE-SET lines
-// themselves are spliced into config.yaml there too, after the
-// user's custom rules.
+// are byte-identical to geo/geosite/cn.mrs and geo/geoip/cn.mrs
+// inside the bundled BundleMRS.7z, so since 1.7.45 they are no
+// longer shipped a second time as APK assets: ensureCnMrsFiles
+// extracts them from the bundle next to the profile's other
+// providers before validation. The RULE-SET lines themselves are
+// spliced into config.yaml by the Kotlin side, after the user's
+// custom rules.
 //
 // Fail-soft (#19): the spliced RULE-SET lines reference both
 // providers by name, and mihomo fails the whole parse on an
@@ -292,12 +296,15 @@ func patchCnDirectProviders(cfg *config.RawConfig, profileDir string) error {
 		behavior     string
 		behaviorByte byte
 		file         string
+		bundlePath   string
 	}{
 		// behaviorByte mirrors mihomo's RuleBehavior.Byte() as
 		// written into the .mrs header: domain=0, ipcidr=1.
-		"tuxundl-cn-domain": {"domain", 0, "geosite-cn.mrs"},
-		"tuxundl-cn-ip":     {"ipcidr", 1, "geoip-cn.mrs"},
+		"tuxundl-cn-domain": {"domain", 0, "geosite-cn.mrs", "geo/geosite/cn.mrs"},
+		"tuxundl-cn-ip":     {"ipcidr", 1, "geoip-cn.mrs", "geo/geoip/cn.mrs"},
 	}
+
+	ensureCnMrsFiles(profileDir, files)
 
 	usable := true
 	for _, spec := range files {
@@ -334,6 +341,114 @@ func patchCnDirectProviders(cfg *config.RawConfig, profileDir string) error {
 		}
 	}
 
+	return nil
+}
+
+// maxCnMrsBundleFile caps one extracted .mrs file. The real CN
+// sets are ~533 KB and ~25 KB; anything far beyond that is not
+// the file this code asked the bundle for.
+const maxCnMrsBundleFile = 8 << 20
+
+// cnMrsSourceMarker records which BundleMRS.7z the extracted CN
+// files came from (size + mtime), so an app upgrade that replaces
+// the bundle refreshes them on the next load instead of serving
+// the previous bundle's data forever.
+const cnMrsSourceMarker = ".bundle-source"
+
+// ensureCnMrsFiles extracts the two CN .mrs files from the bundled
+// BundleMRS.7z into profileDir/providers/tuxundl-cn/ when they are
+// missing, fail validation, or were extracted from a different
+// bundle than the one now on disk. Everything is fail-soft: any
+// trouble is logged and left for the caller's validation to turn
+// into the empty-inline-provider degradation, exactly as a
+// missing asset copy behaved before 1.7.45. Existing files are
+// only replaced by a fully written temp file rename, so a process
+// death mid-extraction leaves the old pair intact.
+func ensureCnMrsFiles(profileDir string, files map[string]struct {
+	behavior     string
+	behaviorByte byte
+	file         string
+	bundlePath   string
+}) {
+	dir := P.Join(profileDir, "providers", "tuxundl-cn")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		log.Warnln("CN direct rule set dir: %s", err)
+		return
+	}
+
+	bundleStat, bundleErr := os.Stat(C.Path.BundleMRS())
+	source := ""
+	if bundleErr == nil {
+		source = fmt.Sprintf("%d %d", bundleStat.Size(), bundleStat.ModTime().UnixNano())
+	}
+
+	fresh := bundleErr == nil
+	if marker, err := os.ReadFile(P.Join(dir, cnMrsSourceMarker)); err != nil ||
+		string(marker) != source {
+		fresh = false
+	}
+	if fresh {
+		for _, spec := range files {
+			if err := validateCnMrsFile(P.Join(dir, spec.file), spec.behaviorByte); err != nil {
+				fresh = false
+				break
+			}
+		}
+	}
+	if fresh {
+		return
+	}
+	if bundleErr != nil {
+		log.Warnln("CN direct bundle unavailable: %s", bundleErr)
+		return
+	}
+
+	for _, spec := range files {
+		if err := extractCnMrsFromBundle(spec.bundlePath, P.Join(dir, spec.file)); err != nil {
+			// Keep whatever pair is already on disk; validation
+			// in the caller decides whether it is usable, and
+			// the marker stays stale so the next load retries.
+			log.Warnln("CN direct rule set %s extract: %s", spec.file, err)
+			return
+		}
+	}
+
+	if err := os.WriteFile(P.Join(dir, cnMrsSourceMarker), []byte(source), 0o600); err != nil {
+		log.Warnln("CN direct source marker: %s", err)
+	}
+}
+
+func extractCnMrsFromBundle(bundlePath string, target string) error {
+	file, err := bundle.Open(bundlePath)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+
+	temp := target + ".tmp"
+	out, err := os.OpenFile(temp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+
+	written, copyErr := io.Copy(out, io.LimitReader(file, maxCnMrsBundleFile+1))
+	closeErr := out.Close()
+	if copyErr != nil {
+		_ = os.Remove(temp)
+		return copyErr
+	}
+	if closeErr != nil {
+		_ = os.Remove(temp)
+		return closeErr
+	}
+	if written == 0 || written > maxCnMrsBundleFile {
+		_ = os.Remove(temp)
+		return fmt.Errorf("extracted size %d out of bounds", written)
+	}
+	if err := os.Rename(temp, target); err != nil {
+		_ = os.Remove(temp)
+		return err
+	}
 	return nil
 }
 

@@ -4,7 +4,6 @@ import android.content.Context
 import com.tuxundl.android.service.R
 import com.tuxundl.android.common.log.Log
 import java.io.File
-import java.security.MessageDigest
 
 /**
  * Built-in mainland-China direct routing for rule mode (1.7.25).
@@ -17,15 +16,18 @@ import java.security.MessageDigest
  * the subscription's MATCH fallback, i.e. overseas. They then fail to
  * load, which is exactly what the user reported.
  *
- * The fix ships the MetaCubeX/meta-rules-dat cn rule sets
- * (GPL-3.0, same licence as this repo) as assets and splices a direct
+ * The fix uses the MetaCubeX/meta-rules-dat cn rule sets
+ * (GPL-3.0, same licence as this repo) and splices a direct
  * block into `config.yaml` after the user's custom rules and before
  * the subscription's own rules, so user rules still win and domestic
  * traffic no longer depends on the subscription. The matching
  * rule-provider definitions are added on the Go side
- * (patchCnDirectProviders in native/config/process.go); the .mrs
- * files are extracted next to the profile's other providers by
- * [extractCnDirectAssets] before the core parses anything.
+ * (patchCnDirectProviders in native/config/process.go), which since
+ * 1.7.45 also extracts the .mrs files from the bundled
+ * BundleMRS.7z (geo/geosite/cn.mrs, geo/geoip/cn.mrs -- verified
+ * byte-identical to the copies that used to ship as assets) next
+ * to the profile's other providers before the core parses
+ * anything.
  *
  * Everything here is fail-soft: extraction or splicing trouble skips
  * the whole group and logs, it never blocks a profile load.
@@ -36,9 +38,7 @@ private const val CN_DIRECT_END = "# TuxunDL-CN-DIRECT-END"
 private const val CUSTOM_RULES_BEGIN = "# TuxunDL-CUSTOM-RULES-BEGIN"
 private const val CUSTOM_RULES_END = "# TuxunDL-CUSTOM-RULES-END"
 
-private const val ASSET_DIR = "cn-direct"
 private const val PROVIDER_DIR = "providers/tuxundl-cn"
-private val ASSET_FILES = listOf("geosite-cn.mrs", "geoip-cn.mrs")
 
 /**
  * Well-known mainland services, spelled out so a gap in the bundled
@@ -73,84 +73,24 @@ private val CN_DIRECT_RULES: List<String> =
     )
 
 /**
- * Copy the bundled .mrs files into [profileDir]/providers/tuxundl-cn/
- * where the Go-side provider definitions point. Returns true when
- * both files are in place; false (logged) means the caller must skip
- * rule injection too, because the rules reference these providers.
+ * Make sure the provider directory exists. The .mrs files
+ * themselves are extracted from BundleMRS.7z and validated on the
+ * Go side (ensureCnMrsFiles in native/config/process.go) before
+ * any parse; when that fails the Go side defines empty inline
+ * providers, so the spliced rules match nothing instead of
+ * breaking the profile load. Returns false only when the
+ * directory cannot be created, in which case the caller skips
+ * rule injection too.
  */
 fun extractCnDirectAssets(context: Context, profileDir: File): Boolean {
     return try {
         val dir = profileDir.resolve(PROVIDER_DIR)
         dir.mkdirs()
-        if (!dir.isDirectory) return false
-
-        for (name in ASSET_FILES) {
-            val target = dir.resolve(name)
-            val bytes = context.assets.open("$ASSET_DIR/$name").use { it.readBytes() }
-
-            // #19: size alone cannot tell a same-length corrupt
-            // file from a good one; only an intact copy (size +
-            // zstd magic + SHA-256 of the bundled bytes) is kept.
-            if (isIntactMrs(target, bytes)) continue
-
-            // Atomic write: a process death mid-write must leave
-            // either the old file or the new one, never a torn
-            // half that the size check would then bless.
-            val tmp = dir.resolve("$name.tmp")
-            tmp.writeBytes(bytes)
-            if (!isIntactMrs(tmp, bytes)) {
-                tmp.delete()
-                Log.w("Extract CN direct rule set $name: written copy is not intact")
-                return false
-            }
-            if (!tmp.renameTo(target)) {
-                target.delete()
-                if (!tmp.renameTo(target)) {
-                    tmp.delete()
-                    Log.w("Extract CN direct rule set $name: rename failed")
-                    return false
-                }
-            }
-            if (!isIntactMrs(target, bytes)) {
-                Log.w("Extract CN direct rule set $name: target is not intact")
-                return false
-            }
-        }
-
-        true
+        dir.isDirectory
     } catch (e: Exception) {
-        Log.w("Extract CN direct rule sets failed: $e", e)
+        Log.w("Prepare CN direct provider dir failed: $e", e)
         false
     }
-}
-
-/** zstd frame magic every bundled .mrs starts with. */
-private val MRS_MAGIC = byteArrayOf(0x28, 0xB5.toByte(), 0x2F, 0xFD.toByte())
-
-/**
- * True only when [file] is byte-for-byte the bundled asset:
- * same size, zstd magic up front, and matching SHA-256 (#19).
- * Anything else is treated as corrupt and rewritten.
- */
-private fun isIntactMrs(file: File, expected: ByteArray): Boolean {
-    if (!file.isFile || file.length() != expected.size.toLong())
-        return false
-
-    val actual = try {
-        file.readBytes()
-    } catch (e: Exception) {
-        return false
-    }
-
-    if (actual.size < MRS_MAGIC.size ||
-        !MRS_MAGIC.indices.all { actual[it] == MRS_MAGIC[it] }
-    ) return false
-
-    val digest = MessageDigest.getInstance("SHA-256")
-    return MessageDigest.isEqual(
-        digest.digest(actual),
-        digest.digest(expected),
-    )
 }
 
 /**
