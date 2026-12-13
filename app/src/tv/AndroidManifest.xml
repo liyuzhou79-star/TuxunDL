@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  TV flavour manifest (TV 1.0.0).
+
+  The main manifest is shared with the phone builds, so it declares
+  a few phone-only components. This overlay removes the ones that
+  can never work on a TV, instead of shipping dead entry points:
+
+  - TileService: the quick-settings tile. Android TV has no
+    quick-settings shade, so the tile can never be added or tapped.
+  - DialerReceiver: the dialer secret-code entry that un-hides the
+    launcher icon. A TV has no dialer, and the icon is never hidden
+    there (the Leanback entry is the way in).
+  - TuxunWidgetProvider: the home-screen widget. The Leanback
+    launcher has no app widgets.
+
+  Everything else stays: the main activity and its Leanback alias,
+  the VPN/core services and receivers (boot, schedule), the app
+  lock, the install-config link entry (a TV browser can still open
+  clash:// links), and ExternalControlActivity — it sits behind a
+  signature permission and is the target the dynamic-shortcut
+  registration points at, so removing it would buy nothing.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <application>
+        <!-- Quick-settings tile: no QS shade on Android TV. -->
+        <service
+            android:name=".TileService"
+            tools:node="remove" />
+
+        <!-- Dialer secret code: no dialer on Android TV. -->
+        <receiver
+            android:name=".DialerReceiver"
+            tools:node="remove" />
+
+        <!-- Home-screen widget: no widgets in the Leanback launcher. -->
+        <receiver
+            android:name=".TuxunWidgetProvider"
+            tools:node="remove" />
+    </application>
+</manifest>

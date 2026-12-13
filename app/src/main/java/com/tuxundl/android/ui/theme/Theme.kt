@@ -14,6 +14,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
+import com.tuxundl.android.BuildConfig
 import com.tuxundl.android.design.model.AnimationStyle
 import com.tuxundl.android.design.model.ThemePalette
 import com.tuxundl.android.ui.LocalAnimStyle
@@ -427,8 +428,18 @@ fun TuxunDLTheme(
     CompositionLocalProvider(LocalAnimStyle provides animStyle) {
         MaterialTheme(
             colorScheme = colorScheme,
-            typography = Typography,
-            content = content,
-        )
+            // TV 1.0.0: the TV build reads from across the room, so
+            // it gets the one-step-larger type scale; phones keep
+            // the original scale exactly.
+            typography = if (BuildConfig.IS_TV) TvTypography else Typography,
+        ) {
+            // TV 1.0.0: cap and centre the content column on TV /
+            // very wide windows from this one shared root, so no
+            // screen needs its own large-screen layout. On a
+            // phone-width window this is a pass-through.
+            TvContentWrapper {
+                content()
+            }
+        }
     }
 }
