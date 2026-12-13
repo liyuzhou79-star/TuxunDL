@@ -30,6 +30,7 @@ var processors = []processor{
 	patchProfile,
 	patchDns,
 	patchDnsAntiLeakPin,
+	patchSniffer,
 	patchTun,
 	patchListeners,
 	patchCnDirectProviders, // before patchProviders: its paths get rewritten like any provider's
@@ -74,7 +75,41 @@ func patchProfile(cfg *config.RawConfig, _ string) error {
 	return nil
 }
 
-func patchDns(cfg *config.RawConfig, _ string) error {
+// patchDns fills the DNS gaps that used to send domestic traffic
+// overseas in rule mode (1.7.49), on top of the long-standing
+// wholesale defaults for profiles with DNS off:
+//
+//   - enhanced-mode: a subscription that enables DNS but writes
+//     normal (or writes nothing, which mihomo defaults to
+//     redir-host) left connections without a domain for the CN
+//     rules to match, or dependent on the mapping table. Normal
+//     and unwritten both become fake-ip, merging the built-in
+//     fake-ip-filter defaults into whatever the profile carries.
+//     An explicitly written redir-host/fake-ip keeps the
+//     profile's choice, and an enhanced-mode the user set in the
+//     override is always respected. Telling "unwritten" from
+//     "explicit redir-host" takes the raw texts: the parsed
+//     struct holds redir-host for both (DefaultRawConfig), so
+//     config.yaml and the override JSON are checked for the key.
+//   - direct-nameserver: empty becomes domestic DoH (the same
+//     endpoints as the anti-leak preset), so a DIRECT connection
+//     resolves through a domestic resolver and lands on a
+//     domestic CDN address instead of whatever overseas
+//     nameserver the subscription carries. A profile value is
+//     never overwritten; Tor-armed loads already carry the Tor
+//     DoH list here, so they are untouched. CustomDns comments
+//     the profile's direct-nameserver out while custom DNS or
+//     anti-leak owns DNS -- filling it back does not fight
+//     anti-leak: respect-rules governs the plain nameserver
+//     dials (and patchDnsAntiLeakPin pins those to the MATCH
+//     proxy), while direct-nameserver only resolves for DIRECT
+//     egress, which is exactly the domestic-direct path.
+//   - nameserver-policy is deliberately not forced: anti-leak
+//     pinning does not cover policy servers, so a forced domestic
+//     policy would resolve domestic names direct under a switch
+//     that promises DNS through the proxy, and direct-nameserver
+//     already covers the direct-egress resolution that matters.
+func patchDns(cfg *config.RawConfig, profileDir string) error {
 	if !cfg.DNS.Enable {
 		cfg.DNS = config.DefaultRawConfig().DNS
 		cfg.DNS.Enable = true
@@ -82,8 +117,31 @@ func patchDns(cfg *config.RawConfig, _ string) error {
 		cfg.DNS.EnhancedMode = C.DNSFakeIP
 		cfg.DNS.FakeIPRange = defaultFakeIPRange
 		cfg.DNS.FakeIPFilter = defaultFakeIPFilter
+		cfg.DNS.DirectNameServer = defaultDirectNameServers
 
 		cfg.ClashForAndroid.AppendSystemDNS = true
+	} else {
+		if !overrideSetsDnsKey("enhanced-mode") &&
+			(cfg.DNS.EnhancedMode == C.DNSNormal ||
+				(cfg.DNS.EnhancedMode == C.DNSMapping &&
+					!profileWritesEnhancedMode(profileDir))) {
+			cfg.DNS.EnhancedMode = C.DNSFakeIP
+			if cfg.DNS.FakeIPRange == "" {
+				cfg.DNS.FakeIPRange = defaultFakeIPRange
+			}
+			// Merge, never overwrite. Only in blacklist mode:
+			// in whitelist mode extra entries would widen what
+			// gets a fake IP, and in rule mode the entries are
+			// rules, where a bare domain pattern would not parse.
+			if cfg.DNS.FakeIPFilterMode == C.FilterBlackList {
+				cfg.DNS.FakeIPFilter = mergeStringList(
+					cfg.DNS.FakeIPFilter, defaultFakeIPFilter)
+			}
+		}
+
+		if len(cfg.DNS.DirectNameServer) == 0 {
+			cfg.DNS.DirectNameServer = defaultDirectNameServers
+		}
 	}
 
 	if cfg.ClashForAndroid.AppendSystemDNS {
@@ -91,6 +149,168 @@ func patchDns(cfg *config.RawConfig, _ string) error {
 	}
 
 	return nil
+}
+
+// mergeStringList returns base with every entry of extra that is
+// not already present appended, order preserved.
+func mergeStringList(base, extra []string) []string {
+	seen := make(map[string]bool, len(base))
+	for _, entry := range base {
+		seen[entry] = true
+	}
+
+	merged := append([]string{}, base...)
+	for _, entry := range extra {
+		if !seen[entry] {
+			seen[entry] = true
+			merged = append(merged, entry)
+		}
+	}
+
+	return merged
+}
+
+// overrideSetsDnsKey reports whether either override slot carries
+// dns.<key> explicitly. The Kotlin model serialises with
+// encodeDefaults=false, so a key the user never touched is absent
+// rather than present-but-default.
+func overrideSetsDnsKey(key string) bool {
+	for _, slot := range []OverrideSlot{OverrideSlotPersist, OverrideSlotSession} {
+		var root struct {
+			DNS map[string]json.RawMessage `json:"dns"`
+		}
+		if err := json.NewDecoder(strings.NewReader(ReadOverride(slot))).Decode(&root); err != nil {
+			continue
+		}
+		if _, ok := root.DNS[key]; ok {
+			return true
+		}
+	}
+
+	return false
+}
+
+// profileConfigText reads the profile's config.yaml for the raw
+// key-presence checks below. "" on any trouble, which the callers
+// treat as "key not written" -- the safe direction for both
+// (fake-ip on, sniffer on) is the 1.7.49 default anyway, and an
+// unreadable config fails the load elsewhere.
+func profileConfigText(profileDir string) string {
+	data, err := os.ReadFile(P.Join(profileDir, "config.yaml"))
+	if err != nil {
+		return ""
+	}
+
+	return string(data)
+}
+
+// profileWritesEnhancedMode reports whether config.yaml mentions
+// enhanced-mode at all (block or flow style). A comment mentioning
+// it counts as written: keeping redir-host then is the safe side.
+func profileWritesEnhancedMode(profileDir string) bool {
+	return strings.Contains(profileConfigText(profileDir), "enhanced-mode")
+}
+
+// patchSniffer turns the sniffer on with mihomo's example defaults
+// when neither the profile nor the user configured it (1.7.49).
+// Without it, a pure-IP connection (an app with its own DoH or a
+// hardcoded address) carries no domain for the CN rules and falls
+// to the subscription MATCH; sniffing HTTP/TLS/QUIC restores the
+// domain so domestic destinations can still go direct. It only
+// restores names -- global/direct/Tor mode semantics are unchanged.
+//
+// An explicit enable:false, in the profile's sniffer section or in
+// either override slot, is respected. The parsed struct cannot
+// tell "unconfigured" from "only enable:false written"
+// (DefaultRawConfig seeds Enable=false with the other defaults),
+// so the raw texts are checked. Partial configuration without an
+// enable key (say only skip-domain) counts as unconfigured and is
+// kept: existing sniff entries and skip domains are merged with,
+// never overwritten. ForceDnsMapping/ParsePureIp/OverrideDest keep
+// their parsed values (mihomo defaults all true; an explicitly
+// written false stays false).
+func patchSniffer(cfg *config.RawConfig, profileDir string) error {
+	if cfg.Sniffer.Enable {
+		return nil
+	}
+	if snifferExplicitlyDisabled(profileDir) {
+		return nil
+	}
+
+	cfg.Sniffer.Enable = true
+
+	if len(cfg.Sniffer.Sniff) == 0 {
+		overrideDest := true
+		cfg.Sniffer.Sniff = map[string]config.RawSniffingConfig{
+			"HTTP": {
+				Ports:        []string{"80", "8080-8880"},
+				OverrideDest: &overrideDest,
+			},
+			"TLS":  {Ports: []string{"443", "8443"}},
+			"QUIC": {Ports: []string{"443", "8443"}},
+		}
+	}
+
+	cfg.Sniffer.SkipDomain = mergeStringList(
+		cfg.Sniffer.SkipDomain,
+		[]string{"Mijia Cloud", "+.push.apple.com"},
+	)
+
+	return nil
+}
+
+// snifferExplicitlyDisabled reports an explicit sniffer
+// enable:false in either override slot or in config.yaml's
+// top-level sniffer section (block or flow style). A comment
+// inside the section containing the same text also counts --
+// leaving the sniffer off is the safe side of that ambiguity.
+func snifferExplicitlyDisabled(profileDir string) bool {
+	for _, slot := range []OverrideSlot{OverrideSlotPersist, OverrideSlotSession} {
+		var root struct {
+			Sniffer struct {
+				Enable *bool `json:"enable"`
+			} `json:"sniffer"`
+		}
+		if err := json.NewDecoder(strings.NewReader(ReadOverride(slot))).Decode(&root); err != nil {
+			continue
+		}
+		if root.Sniffer.Enable != nil && !*root.Sniffer.Enable {
+			return true
+		}
+	}
+
+	inSniffer := false
+	for _, line := range strings.Split(profileConfigText(profileDir), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if !inSniffer {
+			if strings.HasPrefix(line, "sniffer:") ||
+				strings.HasPrefix(line, "\"sniffer\":") {
+				inSniffer = true
+				if snifferEnableFalse(trimmed) {
+					return true
+				}
+			}
+			continue
+		}
+
+		// The section ends at the next top-level key.
+		if line != "" && !strings.HasPrefix(line, " ") &&
+			!strings.HasPrefix(line, "\t") && !strings.HasPrefix(line, "#") {
+			break
+		}
+		if snifferEnableFalse(trimmed) {
+			return true
+		}
+	}
+
+	return false
+}
+
+func snifferEnableFalse(text string) bool {
+	compact := strings.ReplaceAll(text, " ", "")
+	compact = strings.ReplaceAll(compact, "\t", "")
+
+	return strings.Contains(compact, "enable:false")
 }
 
 // patchDnsAntiLeakPin keeps DNS server traffic out of the built-in
@@ -341,7 +561,102 @@ func patchCnDirectProviders(cfg *config.RawConfig, profileDir string) error {
 		}
 	}
 
+	injectCnDirectRulesFallback(cfg)
+
 	return nil
+}
+
+// cnDirectSuffixes mirrors CN_DIRECT_SUFFIXES in
+// service/.../util/CnDirect.kt entry for entry (119 suffixes,
+// 1.7.49) -- keep the two in step. The Kotlin side splices these
+// into config.yaml after the user's custom rules; this copy only
+// fires through injectCnDirectRulesFallback when that splice did
+// not happen.
+var cnDirectSuffixes = []string{
+	// Douyin / ByteDance
+	"douyin.com", "amemv.com", "snssdk.com", "byteimg.com",
+	"bytedance.com", "toutiao.com", "ixigua.com", "pstatp.com",
+	"iesdouyin.com", "douyinpic.com", "douyincdn.com", "douyinstatic.com",
+	"zjcdn.com", "bdurl.net", "volcanocdn.com", "bytecdn.cn",
+	"volcengine.com", "feishu.cn",
+	// Pinduoduo
+	"pinduoduo.com", "yangkeduo.com", "pddpic.com", "ykdimg.com",
+	// Tencent
+	"qq.com", "qpic.cn", "gtimg.com", "tenpay.com",
+	"myqcloud.com", "tencent.com", "tencentcloud.com",
+	// Alibaba
+	"taobao.com", "tmall.com", "alipay.com", "alicdn.com",
+	"aliyuncs.com", "alibaba.com", "aliyun.com", "1688.com",
+	"cainiao.com", "youku.com", "ele.me", "fliggy.com",
+	"goofish.com",
+	// Meituan
+	"meituan.com", "meituan.net", "dianping.com", "dpfile.com",
+	"sankuai.com",
+	// Kuaishou
+	"kuaishou.com", "gifshow.com", "kwaicdn.com", "ksapisrv.com",
+	// Bilibili
+	"bilibili.com", "bilivideo.com", "bilivideo.cn", "hdslb.com",
+	// JD
+	"jd.com", "360buyimg.com", "jdcloud.com",
+	// NetEase
+	"163.com", "126.com", "126.net", "127.net",
+	"netease.com",
+	// Baidu
+	"baidu.com", "bdstatic.com", "bcebos.com",
+	// Xiaohongshu
+	"xiaohongshu.com", "xhscdn.com",
+	// Everyday mainland apps
+	"weibo.com", "sina.com.cn", "zhihu.com", "iqiyi.com",
+	"douban.com", "amap.com", "ctrip.com", "trip.com",
+	"12306.cn", "didiglobal.com", "didistatic.com", "hellobike.com",
+	"dewu.com", "poizon.com", "vip.com", "suning.com",
+	"ly.com", "mafengwo.cn", "autohome.com.cn", "dongchedi.com",
+	"lianjia.com", "ke.com", "58.com", "zhipin.com",
+	"liepin.com", "zhaopin.com",
+	// Media / carriers / banks
+	"xuexi.cn", "cctv.com", "cntv.cn", "people.com.cn",
+	"xinhuanet.com", "10086.cn", "10010.com", "189.cn",
+	"chinamobile.com", "chinaunicom.com", "chinatelecom.com.cn", "icbc.com.cn",
+	"ccb.com", "abchina.com", "boc.cn", "bankcomm.com",
+	"unionpay.com", "95516.com",
+	// Device makers / dev
+	"mi.com", "xiaomi.com", "huawei.com", "vivo.com.cn",
+	"oppo.com", "csdn.net", "gitee.com",
+}
+
+// injectCnDirectRulesFallback prepends the CN direct block to the
+// parsed rules when the Kotlin splice is absent (1.7.49). The
+// splice is skipped wholesale for a non-empty flow-style
+// `rules: [...]` list -- and the user's custom rules are skipped
+// with it, so prepending here cannot jump ahead of a user rule
+// that actually made it into the config. It also covers the
+// provider-dir failure skip: the explicit suffix layer then still
+// routes domestic names direct even if both rule sets degraded to
+// the empty inline providers above. When the splice did happen
+// (the normal block-style path) the tuxundl-cn-domain rule is
+// already present and nothing is duplicated. The cn-ip rule
+// carries no no-resolve, same as the Kotlin block.
+func injectCnDirectRulesFallback(cfg *config.RawConfig) {
+	for _, rule := range cfg.Rule {
+		parts := strings.Split(rule, ",")
+		if len(parts) >= 2 &&
+			strings.TrimSpace(parts[0]) == "RULE-SET" &&
+			strings.TrimSpace(parts[1]) == "tuxundl-cn-domain" {
+			return
+		}
+	}
+
+	block := make([]string, 0, len(cnDirectSuffixes)+2)
+	for _, suffix := range cnDirectSuffixes {
+		block = append(block, "DOMAIN-SUFFIX,"+suffix+",DIRECT")
+	}
+	block = append(block,
+		"RULE-SET,tuxundl-cn-domain,DIRECT",
+		"RULE-SET,tuxundl-cn-ip,DIRECT",
+	)
+
+	cfg.Rule = append(block, cfg.Rule...)
+	log.Infoln("CN direct rules injected by core fallback (profile rules were not spliced)")
 }
 
 // maxCnMrsBundleFile caps one extracted .mrs file. The real CN

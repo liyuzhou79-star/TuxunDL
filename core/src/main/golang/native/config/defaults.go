@@ -38,4 +38,13 @@ var (
 		"WORKGROUP",
 	}
 	defaultFakeIPRange = "28.0.0.0/8"
+
+	// Domestic DoH for DIRECT-egress resolution (1.7.49), the
+	// same endpoints as the DNS anti-leak preset, so a domestic
+	// name that goes direct also resolves domestically and lands
+	// on a domestic CDN address.
+	defaultDirectNameServers = []string{
+		"https://dns.alidns.com/dns-query",
+		"https://doh.pub/dns-query",
+	}
 )

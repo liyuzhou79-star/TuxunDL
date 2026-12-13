@@ -42,34 +42,80 @@ private const val PROVIDER_DIR = "providers/tuxundl-cn"
 
 /**
  * Well-known mainland services, spelled out so a gap in the bundled
- * domain set can never send one of these overseas. The rule set below
- * covers the long tail; this list is the belt to its braces.
+ * domain set can never send one of these overseas (1.7.49: widened
+ * from 50 to 119 suffixes -- each vendor's main domains plus its
+ * CDN / image / video / payment domain families, checked against
+ * the geosite-cn upstream and the vendors' public main domains).
+ * The rule set below covers the long tail; this list is the belt
+ * to its braces, and it is also what survives if the rule set ever
+ * degrades to the empty inline providers. The Go side carries the
+ * same list for its flow-style fallback injection
+ * (cnDirectSuffixes in native/config/process.go) -- keep the two
+ * in step, entry for entry.
  */
 private val CN_DIRECT_SUFFIXES = listOf(
     // Douyin / ByteDance
     "douyin.com", "amemv.com", "snssdk.com", "byteimg.com",
     "bytedance.com", "toutiao.com", "ixigua.com", "pstatp.com",
+    "iesdouyin.com", "douyinpic.com", "douyincdn.com", "douyinstatic.com",
+    "zjcdn.com", "bdurl.net", "volcanocdn.com", "bytecdn.cn",
+    "volcengine.com", "feishu.cn",
+    // Pinduoduo
+    "pinduoduo.com", "yangkeduo.com", "pddpic.com", "ykdimg.com",
     // Tencent
-    "qq.com", "qpic.cn", "gtimg.com", "tenpay.com", "myqcloud.com",
+    "qq.com", "qpic.cn", "gtimg.com", "tenpay.com",
+    "myqcloud.com", "tencent.com", "tencentcloud.com",
     // Alibaba
-    "taobao.com", "tmall.com", "alipay.com", "alicdn.com", "aliyuncs.com",
-    // Baidu / NetEase / Bilibili
-    "baidu.com", "bdstatic.com", "163.com", "126.net", "netease.com",
-    "bilibili.com", "bilivideo.com", "bilivideo.cn",
+    "taobao.com", "tmall.com", "alipay.com", "alicdn.com",
+    "aliyuncs.com", "alibaba.com", "aliyun.com", "1688.com",
+    "cainiao.com", "youku.com", "ele.me", "fliggy.com",
+    "goofish.com",
+    // Meituan
+    "meituan.com", "meituan.net", "dianping.com", "dpfile.com",
+    "sankuai.com",
+    // Kuaishou
+    "kuaishou.com", "gifshow.com", "kwaicdn.com", "ksapisrv.com",
+    // Bilibili
+    "bilibili.com", "bilivideo.com", "bilivideo.cn", "hdslb.com",
+    // JD
+    "jd.com", "360buyimg.com", "jdcloud.com",
+    // NetEase
+    "163.com", "126.com", "126.net", "127.net",
+    "netease.com",
+    // Baidu
+    "baidu.com", "bdstatic.com", "bcebos.com",
+    // Xiaohongshu
+    "xiaohongshu.com", "xhscdn.com",
     // Everyday mainland apps
-    "jd.com", "xiaohongshu.com", "xhscdn.com", "weibo.com",
-    "sina.com.cn", "zhihu.com", "meituan.com", "dianping.com",
-    "pinduoduo.com", "kuaishou.com", "gifshow.com", "iqiyi.com",
-    "youku.com", "douban.com", "amap.com", "ctrip.com", "12306.cn",
+    "weibo.com", "sina.com.cn", "zhihu.com", "iqiyi.com",
+    "douban.com", "amap.com", "ctrip.com", "trip.com",
+    "12306.cn", "didiglobal.com", "didistatic.com", "hellobike.com",
+    "dewu.com", "poizon.com", "vip.com", "suning.com",
+    "ly.com", "mafengwo.cn", "autohome.com.cn", "dongchedi.com",
+    "lianjia.com", "ke.com", "58.com", "zhipin.com",
+    "liepin.com", "zhaopin.com",
+    // Media / carriers / banks
+    "xuexi.cn", "cctv.com", "cntv.cn", "people.com.cn",
+    "xinhuanet.com", "10086.cn", "10010.com", "189.cn",
+    "chinamobile.com", "chinaunicom.com", "chinatelecom.com.cn", "icbc.com.cn",
+    "ccb.com", "abchina.com", "boc.cn", "bankcomm.com",
+    "unionpay.com", "95516.com",
     // Device makers / dev
-    "mi.com", "xiaomi.com", "huawei.com", "vivo.com.cn", "oppo.com",
-    "csdn.net", "gitee.com",
+    "mi.com", "xiaomi.com", "huawei.com", "vivo.com.cn",
+    "oppo.com", "csdn.net", "gitee.com",
 )
 
 private val CN_DIRECT_RULES: List<String> =
     CN_DIRECT_SUFFIXES.map { "DOMAIN-SUFFIX,$it,DIRECT" } + listOf(
         "RULE-SET,tuxundl-cn-domain,DIRECT",
-        "RULE-SET,tuxundl-cn-ip,DIRECT,no-resolve",
+        // No no-resolve on the IP set (1.7.49): mihomo's own
+        // example leaves GEOIP,CN / cn_ip without it on purpose,
+        // so a domain connection that reaches this line triggers
+        // one resolution and goes direct when it lands on a
+        // mainland IP. With no-resolve, long-tail domestic CDN
+        // domains absent from geosite-cn fell through to the
+        // subscription MATCH and exited overseas.
+        "RULE-SET,tuxundl-cn-ip,DIRECT",
     )
 
 /**
@@ -103,7 +149,10 @@ fun extractCnDirectAssets(context: Context, profileDir: File): Boolean {
  * config never references a provider the core cannot load.
  *
  * Fail-soft like the custom-rules soft skip: flow-style `rules:` or
- * any IO trouble leaves the profile untouched and logs. The
+ * any IO trouble leaves the profile untouched and logs -- since
+ * 1.7.49 the Go side then injects the same block into the parsed
+ * rules (patchCnDirectProviders), so a flow-style profile no
+ * longer loses domestic direct routing altogether. The
  * outcome is also written to the status sidecar (#43) so the
  * settings page can show the skip instead of domestic traffic
  * silently falling back to the subscription's MATCH target.
@@ -165,7 +214,13 @@ fun injectCnDirectRules(context: Context, profileDir: File, assetsReady: Boolean
 }
 
 private fun stripCnDirectBlock(lines: MutableList<String>) {
-    stripMarkerBlocks(lines, CN_DIRECT_BEGIN, CN_DIRECT_END, CN_DIRECT_RULES.toSet())
+    // The pre-1.7.49 cn-ip line carried no-resolve; recognise it
+    // as ours so a residual old block (END marker lost) is swept
+    // whole instead of leaving that one rule behind.
+    stripMarkerBlocks(
+        lines, CN_DIRECT_BEGIN, CN_DIRECT_END,
+        CN_DIRECT_RULES.toSet() + "RULE-SET,tuxundl-cn-ip,DIRECT,no-resolve",
+    )
 }
 
 /**
