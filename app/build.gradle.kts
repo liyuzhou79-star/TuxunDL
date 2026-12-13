@@ -2,6 +2,8 @@ import java.net.URL
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
+import org.tukaani.xz.LZMA2Options
+import org.tukaani.xz.XZOutputStream
 
 plugins {
     kotlin("android")
@@ -9,6 +11,28 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+
+val geoDataCommit = "9c863de0decbc42a03b2e75fcb69b7cedb24487b"
+
+// Output file name -> (upstream file name, pinned SHA-256).
+val geoFiles = linkedMapOf(
+    "geoip.metadb" to (
+        "geoip.metadb" to
+            "479021c6933ab6e00f11a1dd0812e7272b3d63abac356f009cac0df5bc09ccc5"
+        ),
+    "geosite.dat" to (
+        "geosite.dat" to
+            "b4a0b15a3f66de28a7f8f6c7bc58e2009c2497b324e6ab853483613b286ce2b8"
+        ),
+    "ASN.mmdb" to (
+        "GeoLite2-ASN.mmdb" to
+            "e8cede591d160c88646a255db7f25da9088bbc9fcf8a3301425e375da07f462b"
+        ),
+    "BundleMRS.7z" to (
+        "BundleMRS.7z" to
+            "ebe43484a4b6fbc8f8d77553ef31a5e8c1aab34a306373d5465225c3eac281ff"
+        ),
+)
 
 android {
     buildFeatures {
@@ -35,6 +59,28 @@ android {
             "ru",
             "vi",
         )
+
+        // Pinned geo hashes for the first-launch decompression
+        // check (1.7.45), from the same table the download task
+        // verifies against -- one source of truth.
+        buildConfigField(
+            "String", "GEOIP_METADB_SHA256",
+            "\"${geoFiles.getValue("geoip.metadb").second}\""
+        )
+        buildConfigField(
+            "String", "GEOSITE_DAT_SHA256",
+            "\"${geoFiles.getValue("geosite.dat").second}\""
+        )
+        buildConfigField(
+            "String", "ASN_MMDB_SHA256",
+            "\"${geoFiles.getValue("ASN.mmdb").second}\""
+        )
+    }
+
+    androidResources {
+        // Geo data ships XZ-compressed (1.7.45); aapt DEFLATE on
+        // top would only burn build time and a few KB.
+        noCompress += "xz"
     }
 
     // The Play dependency-info blob is useless for a sideloaded
@@ -108,11 +154,14 @@ dependencies {
     // against them too -- flavor-limiting these to alpha/meta/
     // free breaks the tv compile until that code moves into a
     // phone-only source set. Same reason the three barcode
-    // stacks (quickie-bundled, mlkit-barcode, zxing in :design)
-    // are not consolidated in this batch.
+    // stacks (quickie-bundled, mlkit-barcode) are not
+    // consolidated in this batch. The old direct zxing
+    // dependency had no code references (QrDecode is ML Kit)
+    // and was dropped in 1.7.45.
     implementation(libs.quickie.bundled)
     implementation(libs.mlkit.barcode.scanning)
-    implementation(libs.zxing.core)
+    // Geo asset decompression on first launch (1.7.45).
+    implementation(libs.xz)
     implementation(libs.androidx.activity.ktx)
     implementation(libs.androidx.biometric)
 
@@ -146,7 +195,9 @@ tasks.getByName("clean", type = Delete::class) {
     delete(file("release"))
 }
 
-val geoFilesDownloadDir = "src/main/assets"
+val geoFilesDownloadDir =
+    layout.buildDirectory.dir("geo-download").get().asFile.path
+val geoAssetsDir = "src/main/assets"
 
 /*
  * Geo data (1.7.26, audit #175): pinned, verified downloads.
@@ -159,28 +210,14 @@ val geoFilesDownloadDir = "src/main/assets"
  * the build rather than shipping unverified data in a signed APK.
  * To update the geo data, bump the commit and all four hashes
  * together (hashes of the files as downloaded from that commit).
+ *
+ * Packaging (1.7.45): the three raw geo files ride in the APK
+ * XZ-compressed (<name>.xz assets, ~4.4 MB smaller than aapt's
+ * DEFLATE) and MainApplication decompresses them on first launch,
+ * verifying the decompressed SHA-256 against the pinned hashes
+ * below (handed over via BuildConfig). BundleMRS.7z is already
+ * LZMA2-compressed and ships as-is.
  */
-val geoDataCommit = "9c863de0decbc42a03b2e75fcb69b7cedb24487b"
-
-// Output file name -> (upstream file name, pinned SHA-256).
-val geoFiles = linkedMapOf(
-    "geoip.metadb" to (
-        "geoip.metadb" to
-            "479021c6933ab6e00f11a1dd0812e7272b3d63abac356f009cac0df5bc09ccc5"
-        ),
-    "geosite.dat" to (
-        "geosite.dat" to
-            "b4a0b15a3f66de28a7f8f6c7bc58e2009c2497b324e6ab853483613b286ce2b8"
-        ),
-    "ASN.mmdb" to (
-        "GeoLite2-ASN.mmdb" to
-            "e8cede591d160c88646a255db7f25da9088bbc9fcf8a3301425e375da07f462b"
-        ),
-    "BundleMRS.7z" to (
-        "BundleMRS.7z" to
-            "ebe43484a4b6fbc8f8d77553ef31a5e8c1aab34a306373d5465225c3eac281ff"
-        ),
-)
 
 fun sha256Hex(file: java.io.File): String {
     val digest = MessageDigest.getInstance("SHA-256")
@@ -260,26 +297,96 @@ task("downloadGeoFiles") {
     }
 }
 
+task("compressGeoFiles") {
+    dependsOn("downloadGeoFiles")
+    inputs.property(
+        "geoFileHashes",
+        geoFiles.entries.joinToString(",") { "${it.key}=${it.value.second}" },
+    )
+    inputs.files(geoFiles.keys.map { file("$geoFilesDownloadDir/$it") })
+    outputs.files(
+        geoFiles.keys.map {
+            file(
+                "$geoAssetsDir/" +
+                    if (it == "BundleMRS.7z") it else "$it.xz"
+            )
+        }
+    )
+
+    doLast {
+        geoFiles.keys.forEach { name ->
+            val source = file("$geoFilesDownloadDir/$name")
+
+            if (name == "BundleMRS.7z") {
+                val target = file("$geoAssetsDir/$name")
+                target.parentFile.mkdirs()
+                Files.copy(
+                    source.toPath(),
+                    target.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                )
+                println("$name copied to $target (${target.length()} bytes)")
+                return@forEach
+            }
+
+            val target = file("$geoAssetsDir/$name.xz")
+            target.parentFile.mkdirs()
+            val temp = file("$geoAssetsDir/$name.xz.tmp")
+
+            try {
+                val options = LZMA2Options(LZMA2Options.PRESET_MAX)
+                source.inputStream().use { input ->
+                    XZOutputStream(temp.outputStream(), options).use { output ->
+                        input.copyTo(output)
+                    }
+                }
+                Files.move(
+                    temp.toPath(),
+                    target.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                )
+                println(
+                    "$name compressed to $target " +
+                        "(${source.length()} -> ${target.length()} bytes)"
+                )
+            } finally {
+                temp.delete()
+            }
+        }
+    }
+}
+
 afterEvaluate {
-    val downloadGeoFilesTask = tasks["downloadGeoFiles"]
+    val compressGeoFilesTask = tasks["compressGeoFiles"]
 
     tasks.forEach {
-        // src/main/assets is downloadGeoFiles' declared output, so
-        // every task that reads the assets dir (merge*Assets, lint
-        // model writers, ...) needs the dependency declared on
-        // itself; Gradle's implicit-dependency validation rejects
-        // anything less. The task is up-to-date checkable, so
-        // depending on it from everywhere costs nothing once the
-        // pinned files are present and verified. clean must not
-        // depend on it (it deletes the geo files).
-        if (it.name != "downloadGeoFiles" && it.name != "clean") {
-            it.dependsOn(downloadGeoFilesTask)
+        // src/main/assets holds compressGeoFiles' declared
+        // outputs, so every task that reads the assets dir
+        // (merge*Assets, lint model writers, ...) needs the
+        // dependency declared on itself; Gradle's
+        // implicit-dependency validation rejects anything less.
+        // The task is up-to-date checkable, so depending on it
+        // from everywhere costs nothing once the pinned files
+        // are present and verified. clean must not depend on it
+        // (it deletes the geo assets).
+        if (it.name != "compressGeoFiles" &&
+            it.name != "downloadGeoFiles" &&
+            it.name != "clean"
+        ) {
+            it.dependsOn(compressGeoFilesTask)
         }
     }
 }
 
 tasks.getByName("clean", type = Delete::class) {
-    // Only the downloaded geo files; src/main/assets may hold
+    // Only the generated geo assets; src/main/assets may hold
     // committed assets that clean must not wipe (audit #175).
-    delete(geoFiles.keys.map { file("$geoFilesDownloadDir/$it") })
+    delete(
+        geoFiles.keys.map {
+            file(
+                "$geoAssetsDir/" +
+                    if (it == "BundleMRS.7z") it else "$it.xz"
+            )
+        }
+    )
 }

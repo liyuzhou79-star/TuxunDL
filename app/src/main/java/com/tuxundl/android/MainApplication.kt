@@ -19,7 +19,10 @@ import com.tuxundl.android.util.TrafficSampler
 import com.tuxundl.android.util.clashDir
 import java.io.File
 import java.io.FileOutputStream
+import java.io.InputStream
+import java.security.MessageDigest
 import java.util.Locale
+import org.tukaani.xz.XZInputStream
 
 @Suppress("unused")
 class MainApplication : Application() {
@@ -130,14 +133,20 @@ class MainApplication : Application() {
 
                 val updateDate =
                     packageManager.getPackageInfo(packageName, 0).lastUpdateTime
-                for (name in listOf(
-                    "geoip.metadb",
-                    "geosite.dat",
-                    "ASN.mmdb",
-                    "BundleMRS.7z",
-                )) {
+                // Sweep temp files a killed extraction left behind
+                // (own pid's are recreated below anyway). Only the
+                // UI process extracts since 1.7.44, so no other
+                // process can be writing these right now.
+                clashDir.listFiles()?.forEach { file ->
+                    if (file.name.startsWith(".") &&
+                        file.name.contains(".tmp-")
+                    ) {
+                        file.delete()
+                    }
+                }
+                for ((name, sha256) in GEO_FILES) {
                     currentFile = name
-                    extractGeoFile(name, updateDate)
+                    extractGeoFile(name, sha256, updateDate)
                 }
             } catch (t: Throwable) {
                 CrashLog.writeGuard(
@@ -152,14 +161,24 @@ class MainApplication : Application() {
     }
 
     /**
-     * Copy one Geo asset to [clashDir] via a temp file + rename
+     * Extract one Geo asset to [clashDir] via a temp file + rename
      * (#82). A target that already exists, is non-empty and is not
      * older than the last app update is left alone. The temp name
-     * carries the pid so the UI and :background processes extracting
-     * at the same time never write into each other's temp file;
-     * the rename itself replaces the target in one step.
+     * carries the pid so concurrent extractions never write into
+     * each other's temp file; the rename itself replaces the
+     * target in one step.
+     *
+     * Since 1.7.45 the three raw geo files ship XZ-compressed
+     * (<name>.xz assets, ~4.4 MB smaller in the APK) and are
+     * decompressed here; the decompressed bytes must hash to the
+     * pinned [sha256] (the same table the build downloads and
+     * verifies against) before the rename, so what lands in
+     * [clashDir] is byte-for-byte the pinned upstream file.
+     * BundleMRS.7z is already LZMA2-compressed, ships as-is and
+     * passes a null [sha256] (copied, size-checked only, as
+     * before).
      */
-    private fun extractGeoFile(name: String, updateDate: Long) {
+    private fun extractGeoFile(name: String, sha256: String?, updateDate: Long) {
         val target = File(clashDir, name)
         if (target.exists() && target.length() > 0L &&
             target.lastModified() >= updateDate
@@ -170,9 +189,19 @@ class MainApplication : Application() {
         val temp = File(clashDir, ".$name.tmp-${Process.myPid()}")
         try {
             temp.delete()
-            val copied = assets.open(name).use { input ->
+            val digest = sha256?.let { MessageDigest.getInstance("SHA-256") }
+            val copied = openGeoAsset(name, sha256).use { input ->
                 FileOutputStream(temp).use { output ->
-                    input.copyTo(output)
+                    val buffer = ByteArray(64 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        output.write(buffer, 0, read)
+                        digest?.update(buffer, 0, read)
+                        total += read
+                    }
+                    total
                 }
             }
             if (copied <= 0L || temp.length() != copied) {
@@ -180,6 +209,16 @@ class MainApplication : Application() {
                     "Geo copy size mismatch for $name: " +
                         "copied=$copied file=${temp.length()}",
                 )
+            }
+            if (digest != null) {
+                val actual = digest.digest()
+                    .joinToString("") { "%02x".format(it) }
+                if (actual != sha256) {
+                    throw IllegalStateException(
+                        "Geo SHA-256 mismatch for $name: " +
+                            "expected $sha256, got $actual",
+                    )
+                }
             }
             if (!temp.renameTo(target)) {
                 throw IllegalStateException("Geo rename failed for $name")
@@ -190,6 +229,21 @@ class MainApplication : Application() {
             temp.delete()
             throw t
         }
+    }
+
+    private fun openGeoAsset(name: String, sha256: String?): InputStream {
+        val raw = assets.open(if (sha256 == null) name else "$name.xz")
+        return if (sha256 == null) raw else XZInputStream(raw)
+    }
+
+    private companion object {
+        /** Geo asset name -> pinned SHA-256 (null = ship as-is). */
+        val GEO_FILES: List<Pair<String, String?>> = listOf(
+            "geoip.metadb" to BuildConfig.GEOIP_METADB_SHA256,
+            "geosite.dat" to BuildConfig.GEOSITE_DAT_SHA256,
+            "ASN.mmdb" to BuildConfig.ASN_MMDB_SHA256,
+            "BundleMRS.7z" to null,
+        )
     }
 
     fun finalize() {

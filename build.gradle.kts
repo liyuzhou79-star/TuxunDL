@@ -19,6 +19,9 @@ buildscript {
         classpath(libs.build.kotlin.serialization)
         classpath(libs.build.ksp)
         classpath(libs.build.golang)
+        // Geo asset compression at build time (1.7.45); the app
+        // module also depends on it at runtime for decompression.
+        classpath(libs.xz)
     }
 }
 
