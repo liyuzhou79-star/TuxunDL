@@ -22,6 +22,9 @@ import com.tuxundl.android.design.model.ThemePalette
  * killed; machine-written bookkeeping keys stay on apply().
  */
 class UiStore(context: Context) {
+    // Held only so the hideAppIcon default can ask PackageManager
+    // lazily (see below); applicationContext, never an Activity.
+    private val appContext = context.applicationContext
     private val preferences =
         context.getSharedPreferences(PREFERENCE_NAME, Context.MODE_PRIVATE)
     private val store = Store(preferences.asStoreProvider())
@@ -113,15 +116,31 @@ class UiStore(context: Context) {
         commit = true
     )
 
-    var hideAppIcon: Boolean by store.boolean(
-        key = "hide_app_icon",
-        defaultValue = context.packageManager.getComponentEnabledSetting(context.mainActivityAlias)
-            .let { state ->
-                state != PackageManager.COMPONENT_ENABLED_STATE_ENABLED &&
+    /**
+     * Whether the launcher icon is hidden. The stored value wins;
+     * only when the key was never written does the default ask
+     * PackageManager for the alias component state (1.7.44 perf:
+     * that Binder call used to run in every UiStore constructor,
+     * i.e. 10+ times per cold start, for a value almost always
+     * already stored). Write stays commit() like the other
+     * user-edited settings.
+     */
+    var hideAppIcon: Boolean
+        get() = if (preferences.contains(KEY_HIDE_APP_ICON)) {
+            preferences.getBoolean(KEY_HIDE_APP_ICON, false)
+        } else {
+            appContext.packageManager
+                .getComponentEnabledSetting(appContext.mainActivityAlias)
+                .let { state ->
+                    state != PackageManager.COMPONENT_ENABLED_STATE_ENABLED &&
                         state != PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
-            },
-            commit = true
-    )
+                }
+        }
+        set(value) {
+            preferences.edit(commit = true) {
+                putBoolean(KEY_HIDE_APP_ICON, value)
+            }
+        }
 
     var hideFromRecents: Boolean by store.boolean(
         key = "hide_from_recents",
@@ -651,6 +670,27 @@ class UiStore(context: Context) {
 
     companion object {
         private const val PREFERENCE_NAME = "ui"
+        private const val KEY_HIDE_APP_ICON = "hide_app_icon"
+
+        @Volatile
+        private var sharedInstance: UiStore? = null
+
+        /**
+         * Process-wide shared instance for the home screen
+         * (1.7.44 perf): the home composables each remembered
+         * their own UiStore, so one cold start constructed it
+         * 5+ times on the home page alone. Safe to share: the
+         * store is just delegates over the process-wide
+         * SharedPreferences singleton, holds no Activity (the
+         * application context only), and this file is
+         * UI-process-only by design (see class doc). Other
+         * screens keep constructing their own as before.
+         */
+        fun get(context: Context): UiStore =
+            sharedInstance ?: synchronized(this) {
+                sharedInstance ?: UiStore(context.applicationContext)
+                    .also { sharedInstance = it }
+            }
 
         /** 8898635 is the name of TuxunDL in T9. */
         const val DEFAULT_RECOVERY_CODE = "8898635"

@@ -161,8 +161,10 @@ import com.tuxundl.android.util.countryFlagEmoji
 import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.roundToInt
@@ -183,6 +185,16 @@ class MainUiState {
     var clashStarting by mutableStateOf(false)
 
     var mode by mutableStateOf(TunnelState.Mode.Rule)
+
+    /**
+     * Kill-switch blackhole (1.7.23 banner): mirrored from
+     * ServiceStore by MainActivity's fetch on IO (1.7.44 perf —
+     * composition used to read the cross-process store
+     * synchronously). The banner's own resume/broadcast refresh
+     * also lands here, off the main thread.
+     */
+    var killSwitchBlackhole by mutableStateOf(false)
+    var killSwitchReason by mutableStateOf("")
 
     /** Tor (1.7.3): whether this build carries Tor, and whether Tor mode is on. */
     var torAvailable by mutableStateOf(false)
@@ -377,7 +389,7 @@ fun MainScreen(
     // Drag pickup / drop buzzes go through the 1.2.5 haptics helper,
     // which honours the master switch and strength setting.
     val homeContext = LocalContext.current
-    val homeUiStore = remember { UiStore(homeContext) }
+    val homeUiStore = remember { UiStore.get(homeContext) }
 
     Scaffold(
         snackbarHost = { SnackbarHost(state.snackbarHostState) },
@@ -399,7 +411,7 @@ fun MainScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             KillSwitchBanner(
-                clashRunning = state.clashRunning,
+                state = state,
                 onRequest = onRequest,
             )
 
@@ -673,35 +685,35 @@ private fun LastUpdateCheckLine() {
  * themselves instead of only broadcasting to a service that
  * may not be listening; when the service is running it
  * clears them again on the stop/recover path, idempotently.
- * State re-reads ServiceStore on resume and on every
- * ACTION_KILL_SWITCH_CHANGED broadcast, so it never disagrees
- * with the service. It sits in the page scroll column above
- * the power circle and never blocks it.
+ * State lives in [MainUiState] (1.7.44 perf): MainActivity's
+ * fetch reads ServiceStore on IO, and the resume /
+ * ACTION_KILL_SWITCH_CHANGED refresh below does the same —
+ * composition itself never touches the cross-process store,
+ * so it never disagrees with the service and never blocks the
+ * first frame on it either. It sits in the page scroll column
+ * above the power circle and never blocks it.
  */
 @Composable
 private fun KillSwitchBanner(
-    clashRunning: Boolean,
+    state: MainUiState,
     onRequest: (MainDesign.Request) -> Unit,
 ) {
     val context = LocalContext.current
-    var blackhole by remember {
-        mutableStateOf(
-            runCatching { ServiceStore(context).killSwitchBlackhole }
-                .getOrDefault(false),
-        )
-    }
-    var reason by remember {
-        mutableStateOf(
-            runCatching { ServiceStore(context).killSwitchReason }
-                .getOrDefault(""),
-        )
-    }
+    val scope = rememberCoroutineScope()
+    val blackhole = state.killSwitchBlackhole
+    val reason = state.killSwitchReason
 
     fun refresh() {
-        runCatching {
-            val store = ServiceStore(context)
-            blackhole = store.killSwitchBlackhole
-            reason = store.killSwitchReason
+        scope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    val store = ServiceStore(context)
+                    store.killSwitchBlackhole to store.killSwitchReason
+                }
+            }.onSuccess { (flag, text) ->
+                state.killSwitchBlackhole = flag
+                state.killSwitchReason = text
+            }
         }
     }
 
@@ -714,6 +726,10 @@ private fun KillSwitchBanner(
             store.killSwitchBlackhole = false
             store.killSwitchReason = ""
         }
+        // Hide at once, like the old synchronous refresh did;
+        // the broadcast refresh then confirms from the store.
+        state.killSwitchBlackhole = false
+        state.killSwitchReason = ""
         context.sendBroadcastSelf(
             Intent(Intents.ACTION_KILL_SWITCH_CHANGED),
         )
@@ -827,7 +843,7 @@ private fun KillSwitchBanner(
                     }
                     Button(
                         onClick = {
-                            if (clashRunning) {
+                            if (state.clashRunning) {
                                 // Service is holding the blackhole
                                 // TUN: it reloads the config and
                                 // swaps the interface back.
@@ -989,7 +1005,7 @@ private fun PowerCircle(
     // a double-tap cannot send the stop broadcast twice.
     var lastCancelAt by remember { mutableStateOf(0L) }
     val powerContext = LocalContext.current
-    val powerUiStore = remember { UiStore(powerContext) }
+    val powerUiStore = remember { UiStore.get(powerContext) }
 
     // TV Beta: give the remote a starting point — when the home
     // screen appears, the D-pad focus lands on the power button.
@@ -1904,7 +1920,7 @@ private fun formatMinutesOfDay(minutes: Int): String =
 @Composable
 private fun SchedulePanel() {
     val context = LocalContext.current
-    val store = remember { UiStore(context) }
+    val store = remember { UiStore.get(context) }
 
     var expanded by rememberSaveable { mutableStateOf(false) }
     var timerEnabled by remember { mutableStateOf(store.scheduleEnabled) }
@@ -3171,7 +3187,7 @@ private fun TrafficMonitorCard(
             val windowMs = TRAFFIC_WINDOW_MS[windowIndex]
             var windowMenuOpen by remember { mutableStateOf(false) }
             val cardContext = LocalContext.current
-            val cardUiStore = remember { UiStore(cardContext) }
+            val cardUiStore = remember { UiStore.get(cardContext) }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -3706,7 +3722,7 @@ private fun daysUntilExpiry(expireMillis: Long): Long {
 private fun SubscriptionCard(state: MainUiState) {
     val style = animStyle()
     val context = LocalContext.current
-    val uiStore = remember { UiStore(context) }
+    val uiStore = remember { UiStore.get(context) }
 
     // Traffic alert quick setting (1.5.0): mirrors the exact UiStore
     // fields the settings page edits. #84: read UiStore directly on

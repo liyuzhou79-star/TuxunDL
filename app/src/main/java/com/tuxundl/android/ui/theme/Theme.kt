@@ -10,6 +10,7 @@ import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
@@ -398,20 +399,27 @@ fun TuxunDLTheme(
     animStyle: AnimationStyle = AnimationStyle.Spring,
     content: @Composable () -> Unit,
 ) {
-    val colorScheme = when {
-        // A custom seed colour beats everything else (presets and dynamic).
-        customSeed != null -> {
-            if (darkTheme) customDarkScheme(customSeed) else customLightScheme(customSeed)
+    // 1.7.44 perf: the scheme (custom-seed HSL derivation or the
+    // dynamic-colour read) was rebuilt on every recomposition of
+    // the theme root; remember it on exactly its inputs.
+    val context = LocalContext.current
+    val colorScheme = remember(
+        darkTheme, palette, dynamicColor, customSeed, context,
+    ) {
+        when {
+            // A custom seed colour beats everything else (presets and dynamic).
+            customSeed != null -> {
+                if (darkTheme) customDarkScheme(customSeed) else customLightScheme(customSeed)
+            }
+            // Dynamic (wallpaper) colour is kept for the default palette only;
+            // the named palettes always use their fixed schemes.
+            palette == ThemePalette.Default && dynamicColor &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
+                if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+            }
+            darkTheme -> darkSchemeOf(palette)
+            else -> lightSchemeOf(palette)
         }
-        // Dynamic (wallpaper) colour is kept for the default palette only;
-        // the named palettes always use their fixed schemes.
-        palette == ThemePalette.Default && dynamicColor &&
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-            val context = LocalContext.current
-            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-        }
-        darkTheme -> darkSchemeOf(palette)
-        else -> lightSchemeOf(palette)
     }
 
     // The animation style rides along with the theme so every screen

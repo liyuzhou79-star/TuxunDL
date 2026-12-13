@@ -1151,6 +1151,11 @@ object UpdateCheckCenter {
      * The current snapshot, hydrating from the persisted verdict
      * when this process has not checked yet. Returns an empty
      * snapshot when nothing was ever stored for [currentVersion].
+     * Hydration reads prefs and the notes file synchronously, so
+     * callers on the main thread must hop to IO first (1.7.44
+     * perf: MainActivity's startup path does); once hydrated,
+     * later calls — and the automatic [check] throttle below —
+     * reuse the in-memory snapshot and never re-read either.
      */
     fun peek(context: Context, currentVersion: String): UpdateCheckSnapshot {
         val current = _state.value
@@ -1195,7 +1200,28 @@ object UpdateCheckCenter {
         manual: Boolean,
     ): UpdateCheckResult {
         if (!manual) {
-            val stored = readStored(context, currentVersion)
+            // 1.7.44 perf: reuse the already-hydrated snapshot
+            // (peek at startup filled it, notes included) instead
+            // of reading prefs + the notes file a second time;
+            // only a cold process with no snapshot reads stored
+            // state, and that read runs on IO, never the caller's
+            // thread.
+            val current = _state.value
+            val currentResult = current.result
+            // A Failed verdict is never persisted, so it must not
+            // throttle either: only definitive verdicts replay.
+            if (currentResult != null &&
+                currentResult !is UpdateCheckResult.Failed &&
+                current.forVersion == currentVersion &&
+                System.currentTimeMillis() - current.checkedAtMillis <
+                AUTO_INTERVAL_MS
+            ) {
+                return currentResult
+            }
+
+            val stored = withContext(Dispatchers.IO) {
+                readStored(context, currentVersion)
+            }
 
             if (stored?.result != null &&
                 System.currentTimeMillis() - stored.checkedAtMillis <

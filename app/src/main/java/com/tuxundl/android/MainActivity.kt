@@ -32,6 +32,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.tuxundl.android.service.model.Profile
+import com.tuxundl.android.service.store.ServiceStore
 import com.tuxundl.android.tor.TorEntryProvider
 import com.tuxundl.android.ui.DisclaimerScreen
 import com.tuxundl.android.ui.HOME_BRICK_ALL_IDS
@@ -62,12 +63,16 @@ import com.tuxundl.android.core.bridge.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import com.tuxundl.android.design.R as DesignR
@@ -87,7 +92,6 @@ class MainActivity : BaseActivity<MainDesign>() {
     // store is owned by TrafficSampler, which feeds it; this activity
     // reads it for the week / lifetime views (refreshDailyState).
     private lateinit var dailyTraffic: DailyTrafficStore
-    private var dailyTickCount = 0
 
     // User-saved connection snapshots (filesDir/saved-connections.json).
     private lateinit var savedConnections: SavedConnectionStore
@@ -99,9 +103,16 @@ class MainActivity : BaseActivity<MainDesign>() {
     private var exitInfoKey: String? = null
     private var exitInfoJob: Job? = null
 
-    // Traffic-alert cadence: re-read the subscription every 30 ticks
-    // and re-evaluate whether the low-traffic notification should fire.
-    private var alertTickCount = 0
+    // 1.7.44 perf: fetch coalescing. A fetch already in flight
+    // absorbs further requests into one dirty flag and runs once
+    // more when it lands, instead of queueing a full serial
+    // re-query per event (cold start used to fetch twice: the
+    // initial call plus the queued ActivityStart). All touched
+    // on the main thread only.
+    private var fetchJob: Job? = null
+    private var fetchDirty = false
+    private var fetchStartedAt = 0L
+    private var lastFetchFinishedAt = 0L
 
     // 1.7.9 #24: a mode switch is in flight (the exit-Tor +
     // patch sequence now runs in its own coroutine). While one is
@@ -189,9 +200,14 @@ class MainActivity : BaseActivity<MainDesign>() {
             }
         }
 
-        fetch()
+        // 1.7.44 perf: fetch runs in its own coroutine (coalesced
+        // with the ActivityStart already queued behind it), the
+        // update check hops to IO itself, and the weekly backup
+        // no longer blocks the event loop from starting.
+        requestFetch()
         checkUpdateOnStartup()
-        maybeAutoBackup()
+        launch { maybeAutoBackup() }
+        startTrafficAlertJob()
 
         // Keep the 1.5.4 proxy schedule aligned whenever the app
         // opens: re-arm the next alarm, and reconcile the night
@@ -232,7 +248,7 @@ class MainActivity : BaseActivity<MainDesign>() {
                                 com.tuxundl.android.util.Haptics.Kind.Success,
                             )
                             resetSessionStats()
-                            fetch()
+                            requestFetch()
                             TuxunWidgetProvider.requestUpdate(this@MainActivity)
                         }
                         Event.ClashStop -> {
@@ -245,12 +261,18 @@ class MainActivity : BaseActivity<MainDesign>() {
                             )
                             resetSessionStats()
                             uiState.trafficSamples = emptyList()
-                            fetch()
+                            requestFetch()
                             TuxunWidgetProvider.requestUpdate(this@MainActivity)
                         }
-                        Event.ActivityStart,
+                        // Returning to the home page refreshes it,
+                        // debounced against a fetch that just ran
+                        // (the cold-start ActivityStart queued
+                        // behind the initial fetch is the same
+                        // refresh, not a second one).
+                        Event.ActivityStart -> requestFetch(debounce = true)
                         Event.ServiceRecreated,
-                        Event.ProfileLoaded, Event.ProfileChanged -> fetch()
+                        Event.ProfileLoaded, Event.ProfileChanged ->
+                            requestFetch()
                         else -> Unit
                     }
                     }.onFailure { e ->
@@ -568,7 +590,15 @@ class MainActivity : BaseActivity<MainDesign>() {
                         showOperationFailed(e)
                     }
                 }
-                if (clashRunning) {
+                // 1.7.44 perf (B6): the per-second UI sync only
+                // runs while the home page is actually started;
+                // under a sub-page it used to keep mirroring
+                // sampler state into a screen nobody could see.
+                // ActivityStart/ActivityStop events rebuild this
+                // select, so the clause follows visibility, and
+                // the traffic alert keeps its own low-frequency
+                // job (startTrafficAlertJob) either way.
+                if (clashRunning && activityStarted) {
                     ticker.onReceive {
                         // Per-second sync: keep the old numbers on
                         // failure instead of crashing or spamming
@@ -582,13 +612,48 @@ class MainActivity : BaseActivity<MainDesign>() {
         }
     }
 
-    private suspend fun fetch() {
+    /**
+     * Ask for a home-state refresh (1.7.44 perf). Requests that
+     * arrive while a fetch is running only mark it dirty — one
+     * extra pass runs when it lands, however many events piled
+     * up — and a debounced request (ActivityStart) that lands
+     * within [FETCH_DEBOUNCE_MS] of a fetch starting or finishing
+     * is the same refresh, not a new one. State-changing events
+     * (start/stop/profile) never debounce.
+     */
+    private fun requestFetch(debounce: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (fetchJob?.isActive == true) {
+            if (!debounce || now - fetchStartedAt >= FETCH_DEBOUNCE_MS) {
+                fetchDirty = true
+            }
+            return
+        }
+        if (debounce && now - lastFetchFinishedAt < FETCH_DEBOUNCE_MS) {
+            return
+        }
+        fetchJob = launch {
+            do {
+                fetchDirty = false
+                fetchStartedAt = System.currentTimeMillis()
+                fetchOnce()
+                lastFetchFinishedAt = System.currentTimeMillis()
+            } while (fetchDirty)
+        }
+    }
+
+    private suspend fun fetchOnce() {
         // #73: a remote failure keeps the old home state and
         // toasts instead of crashing the event loop.
         runCatching {
         uiState.clashRunning = clashRunning
         uiState.runningSince = uiStore.runningSince
-        uiStore.widgetRunning = clashRunning
+        // 1.7.44 perf: prefs writes only when the value moved —
+        // every fetch used to rewrite the widget keys (and the
+        // alert bookkeeping below) even when nothing changed.
+        if (uiStore.widgetRunning != clashRunning) {
+            uiStore.widgetRunning = clashRunning
+        }
 
         if (!clashRunning) {
             uiState.connectedMillis = 0L
@@ -602,35 +667,93 @@ class MainActivity : BaseActivity<MainDesign>() {
         uiState.cardOrder = parseCardOrder(uiStore.homeCardOrder)
         uiState.brickOrder = parseBrickOrder(uiStore.brickOrder)
 
-        val state = withClash {
-            queryTunnelState()
+        // 1.7.44 perf: the independent remote queries run in
+        // parallel instead of five serial Binder round-trips
+        // (tunnel state, providers, active profile, current
+        // node), and the kill-switch flags are read on IO here
+        // instead of synchronously in composition. UI state is
+        // only written once every query has landed, so a
+        // failure still keeps the old home state whole.
+        coroutineScope {
+            val stateDeferred = async { withClash { queryTunnelState() } }
+            val providersDeferred = async { withClash { queryProviders() } }
+            val profileDeferred = async { withProfile { queryActive() } }
+            val killSwitchDeferred = async(Dispatchers.IO) {
+                runCatching {
+                    val store = ServiceStore(this@MainActivity)
+                    store.killSwitchBlackhole to store.killSwitchReason
+                }.getOrDefault(false to "")
+            }
+            val nodeDeferred = async { queryCurrentNode() }
+
+            val state = stateDeferred.await()
+            val providers = providersDeferred.await()
+            val profile = profileDeferred.await()
+            val (blackhole, blackholeReason) = killSwitchDeferred.await()
+            applyCurrentNode(nodeDeferred.await())
+
+            uiState.mode = state.mode
+            uiState.hasProviders = providers.isNotEmpty()
+            uiState.killSwitchBlackhole = blackhole
+            uiState.killSwitchReason = blackholeReason
+
+            val torEntry = TorEntryProvider.create()
+            uiState.torAvailable = torEntry.available
+            uiState.torActive = torEntry.available && torEntry.isActive(this@MainActivity)
+
+            uiState.profileName = profile?.name
+            uiState.subUpload = profile?.upload ?: 0L
+            uiState.subDownload = profile?.download ?: 0L
+            uiState.subTotal = profile?.total ?: 0L
+            uiState.subExpire = profile?.expire ?: 0L
         }
-        val providers = withClash {
-            queryProviders()
-        }
-
-        uiState.mode = state.mode
-        uiState.hasProviders = providers.isNotEmpty()
-
-        val torEntry = TorEntryProvider.create()
-        uiState.torAvailable = torEntry.available
-        uiState.torActive = torEntry.available && torEntry.isActive(this)
-
-        val profile = withProfile { queryActive() }
-        uiState.profileName = profile?.name
-        uiState.subUpload = profile?.upload ?: 0L
-        uiState.subDownload = profile?.download ?: 0L
-        uiState.subTotal = profile?.total ?: 0L
-        uiState.subExpire = profile?.expire ?: 0L
 
         evaluateTrafficAlert()
-
-        fetchCurrentNode()
 
         refreshExitInfo()
         }.onFailure { e ->
             if (e is CancellationException) throw e
             showOperationFailed(e)
+        }
+    }
+
+    /**
+     * Low-frequency cadence split out of the per-second ticker
+     * (1.7.44 perf, B6): the traffic alert re-reads the
+     * subscription every 30 s and the week/lifetime views every
+     * 60 s, both only while the tunnel runs — exactly the old
+     * tick counts — but now independent of whether the home
+     * page is started, so gating the ticker never silences the
+     * alert while a sub-page is open.
+     */
+    private fun startTrafficAlertJob() {
+        launch {
+            var cycle = 0
+            while (isActive) {
+                delay(30_000)
+                if (!clashRunning) continue
+                cycle++
+                runCatching {
+                    val profile = withProfile { queryActive() }
+
+                    if (profile != null) {
+                        uiState.profileName = profile.name
+                        uiState.subUpload = profile.upload
+                        uiState.subDownload = profile.download
+                        uiState.subTotal = profile.total
+                        uiState.subExpire = profile.expire
+                    }
+
+                    evaluateTrafficAlert()
+                }.onFailure { e ->
+                    if (e is CancellationException) throw e
+                }
+                if (cycle % 2 == 0) {
+                    runCatching { refreshDailyState() }.onFailure { e ->
+                        if (e is CancellationException) throw e
+                    }
+                }
+            }
         }
     }
 
@@ -681,7 +804,11 @@ class MainActivity : BaseActivity<MainDesign>() {
      * for the home screen's node tile.
      */
     private suspend fun fetchCurrentNode() {
-        val result = runCatching {
+        applyCurrentNode(queryCurrentNode())
+    }
+
+    private suspend fun queryCurrentNode(): Triple<String, String, Int>? {
+        return runCatching {
             withClash {
                 var found: Triple<String, String, Int>? = null
 
@@ -702,11 +829,16 @@ class MainActivity : BaseActivity<MainDesign>() {
         }.onFailure { e ->
             if (e is CancellationException) throw e
         }.getOrNull()
+    }
 
+    private fun applyCurrentNode(result: Triple<String, String, Int>?) {
         uiState.mainGroupName = result?.first
         uiState.currentNodeName = result?.second
         uiState.currentNodeDelay = result?.third ?: -1
-        uiStore.widgetNodeName = result?.second ?: ""
+        val nodeName = result?.second ?: ""
+        if (uiStore.widgetNodeName != nodeName) {
+            uiStore.widgetNodeName = nodeName
+        }
     }
 
     /**
@@ -727,13 +859,21 @@ class MainActivity : BaseActivity<MainDesign>() {
 
         launch {
             runCatching {
-                val current = packageManager
-                    .getPackageInfo(packageName, 0).versionName
-                    ?: return@runCatching
+                // 1.7.44 perf: peek hydrates from prefs + the
+                // notes file; that read belongs on IO, not the
+                // main thread's first frames. The automatic
+                // check then reuses this snapshot instead of
+                // reading both a second time.
+                val (current, snapshot) = withContext(Dispatchers.IO) {
+                    val version = packageManager
+                        .getPackageInfo(packageName, 0).versionName
+                        ?: return@withContext null
+                    version to UpdateCheckCenter.peek(
+                        this@MainActivity, version,
+                    )
+                } ?: return@runCatching
 
-                applyUpdateSnapshot(
-                    UpdateCheckCenter.peek(this@MainActivity, current),
-                )
+                applyUpdateSnapshot(snapshot)
                 UpdateCheckCenter.check(
                     this@MainActivity,
                     current,
@@ -823,6 +963,12 @@ class MainActivity : BaseActivity<MainDesign>() {
         // store to read — leave the zero snapshot alone and let the
         // traffic views show their empty state.
         if (!TrafficSampler.isDailyStoreReady()) return
+        // The sampler may finish initialising after main() looked
+        // (its init no longer blocks startup); bind on first use
+        // instead of touching the lateinit unbound.
+        if (!::dailyTraffic.isInitialized) {
+            dailyTraffic = TrafficSampler.dailyStore
+        }
         // The store is fed by TrafficSampler on its own thread;
         // reads take the same lock as its writes.
         synchronized(dailyTraffic) {
@@ -870,10 +1016,14 @@ class MainActivity : BaseActivity<MainDesign>() {
         val total = uiState.subTotal
         if (total <= 0L) return
 
-        if (total > uiStore.trafficAlertLastTotal) {
+        if (total > uiStore.trafficAlertLastTotal &&
+            uiStore.trafficAlertNotified
+        ) {
             uiStore.trafficAlertNotified = false
         }
-        uiStore.trafficAlertLastTotal = total
+        if (uiStore.trafficAlertLastTotal != total) {
+            uiStore.trafficAlertLastTotal = total
+        }
 
         val remaining = total - (uiState.subUpload + uiState.subDownload)
         val thresholdBytes =
@@ -884,7 +1034,9 @@ class MainActivity : BaseActivity<MainDesign>() {
                 uiStore.trafficAlertNotified = true
                 postTrafficAlert(remaining)
             }
-        } else if (remaining > thresholdBytes * 12 / 10) {
+        } else if (remaining > thresholdBytes * 12 / 10 &&
+            uiStore.trafficAlertNotified
+        ) {
             uiStore.trafficAlertNotified = false
         }
     }
@@ -999,8 +1151,7 @@ class MainActivity : BaseActivity<MainDesign>() {
      * Per-second UI sync while the tunnel runs (1.5.3): mirror the
      * TrafficSampler's latest snapshot into the UI state — the same
      * recorded points feed the rates, both charts and the totals, so
-     * the numbers can never disagree — and run the cadences that are
-     * UI concerns (the traffic alert, the week view). The sampling
+     * the numbers can never disagree. The sampling
      * itself no longer happens here: the sampler ticks at application
      * scope, so the recording continues while this activity is in the
      * background or destroyed. The delay probe moved there too
@@ -1034,29 +1185,10 @@ class MainActivity : BaseActivity<MainDesign>() {
         // the per-second sync catches it through the lookup key.
         refreshExitInfo()
 
-        // Traffic alert: refresh the subscription figures every
-        // 30 seconds, then re-evaluate (cheap local Binder reads).
-        alertTickCount++
-        if (alertTickCount % 30 == 0) {
-            val profile = withProfile { queryActive() }
-
-            if (profile != null) {
-                uiState.profileName = profile.name
-                uiState.subUpload = profile.upload
-                uiState.subDownload = profile.download
-                uiState.subTotal = profile.total
-                uiState.subExpire = profile.expire
-            }
-
-            evaluateTrafficAlert()
-        }
-
-        // Week / lifetime views re-read the sampler's store once a
-        // minute (the sampler itself persists it on the same cadence).
-        dailyTickCount++
-        if (dailyTickCount % 60 == 0) {
-            refreshDailyState()
-        }
+        // The 30 s traffic-alert and 60 s daily-view cadences
+        // live in startTrafficAlertJob (1.7.44 perf, B6) so they
+        // keep running while this per-second sync is gated off
+        // under a sub-page.
     }
 
     private suspend fun startClash() {
@@ -1325,8 +1457,25 @@ class MainActivity : BaseActivity<MainDesign>() {
     }
 
     private fun setupShortcuts() {
+        // 1.7.44 perf: dynamic shortcuts only change with the
+        // app version (labels/icons), the language, or the
+        // hidden-icon flag; when none of those moved since the
+        // last setup, skip rebuilding and re-registering them
+        // on every onCreate.
+        val hidden = uiStore.hideAppIcon
+        val marker = listOf(
+            BuildConfig.VERSION_NAME,
+            BuildConfig.VERSION_CODE.toString(),
+            uiStore.appLanguage,
+            Locale.getDefault().toLanguageTag(),
+            hidden.toString(),
+        ).joinToString("|")
+        val prefs = getPreferences(MODE_PRIVATE)
+        if (prefs.getString(KEY_SHORTCUTS_MARKER, null) == marker) return
+        prefs.edit().putString(KEY_SHORTCUTS_MARKER, marker).apply()
+
         // Skip dynamic shortcut setup when the app icon is hidden.
-        if (uiStore.hideAppIcon) return
+        if (hidden) return
 
         val flags = Intent.FLAG_ACTIVITY_NEW_TASK or
             Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS or
@@ -1380,6 +1529,12 @@ class MainActivity : BaseActivity<MainDesign>() {
         /** Activity-private flag: notification permission already asked. */
         private const val KEY_NOTIFICATION_PERMISSION_REQUESTED =
             "notification_permission_requested"
+
+        /** Marker of the last dynamic-shortcut setup (1.7.44 perf). */
+        private const val KEY_SHORTCUTS_MARKER = "shortcuts_marker"
+
+        /** ActivityStart refreshes this close to a fetch merge into it. */
+        private const val FETCH_DEBOUNCE_MS = 500L
 
         /** All orderable home cards, in their default display order. */
         private val HOME_CARD_KEYS =
