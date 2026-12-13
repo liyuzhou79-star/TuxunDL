@@ -1403,6 +1403,11 @@ class MainActivity : BaseActivity<MainDesign>() {
         var paletteState by mutableStateOf(uiStore.themePalette)
 
         setContent {
+            // Splash overlay sits OUTSIDE TuxunDLTheme so the TV
+            // content wrapper (840dp column) cannot shrink it:
+            // the entry animation is full-screen on every form
+            // factor, main UI loads underneath in parallel.
+            Box(modifier = Modifier.fillMaxSize()) {
             TuxunDLTheme(darkTheme = darkTheme, palette = paletteState, customSeed = customSeedColor(uiStore), animStyle = uiStore.animationStyle) {
                 Box(modifier = Modifier.fillMaxSize()) {
                 Surface(color = MaterialTheme.colorScheme.background) {
@@ -1442,17 +1447,18 @@ class MainActivity : BaseActivity<MainDesign>() {
                     }
                 }
 
-                var splashVisible by remember {
-                    mutableStateOf(playSplashEntry)
                 }
-                if (splashVisible) {
-                    SplashEntryOverlay(
-                        style = splashStyle,
-                        onReveal = { splashBars?.restore() },
-                        onFinished = { splashVisible = false },
-                    )
-                }
-                }
+            }
+            var splashVisible by remember {
+                mutableStateOf(playSplashEntry)
+            }
+            if (splashVisible) {
+                SplashEntryOverlay(
+                    style = splashStyle,
+                    onReveal = { splashBars?.restore() },
+                    onFinished = { splashVisible = false },
+                )
+            }
             }
         }
 
