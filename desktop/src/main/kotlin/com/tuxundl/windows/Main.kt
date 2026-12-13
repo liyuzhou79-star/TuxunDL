@@ -1556,6 +1556,11 @@ private fun HomePage(
     // Connection state lives in CoreBridge (Compose state), so this
     // page and the tray menu never disagree about it.
     val connected = CoreBridge.running
+    // Core up but traffic not going through it (Linux system
+    // proxy could not be set automatically): Compose state in
+    // CoreBridge, so this banner appears when the warning is
+    // set and disappears when it is cleared.
+    val startWarning = CoreBridge.lastStartWarning
     var busy by remember { mutableStateOf(false) }
     var statusNote by remember { mutableStateOf(orphanNote) }
     // Routing mode (rule / global / direct), edited right here under
@@ -1625,6 +1630,25 @@ private fun HomePage(
                             }
                         }
                         .padding(horizontal = 14.dp, vertical = 8.dp),
+                )
+            }
+            Spacer(Modifier.height(16.dp))
+        }
+
+        if (startWarning != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xFF3A2A1E))
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = startWarning,
+                    color = Color(0xFFF0D9B5),
+                    fontSize = 13.sp,
+                    modifier = Modifier.weight(1f),
                 )
             }
             Spacer(Modifier.height(16.dp))
