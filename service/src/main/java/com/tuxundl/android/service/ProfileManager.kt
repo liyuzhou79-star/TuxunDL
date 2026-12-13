@@ -4,6 +4,7 @@ import android.content.Context
 import com.tuxundl.android.common.log.Log
 import com.tuxundl.android.service.data.AgeKeyStore
 import com.tuxundl.android.service.data.Database
+import com.tuxundl.android.service.data.Imported
 import com.tuxundl.android.service.data.ImportedDao
 import com.tuxundl.android.service.data.Pending
 import com.tuxundl.android.service.data.PendingDao
@@ -271,11 +272,21 @@ class ProfileManager(private val context: Context) : IProfileManager,
     }
 
     override suspend fun queryAll(): List<Profile> {
-        val uuids = withContext(Dispatchers.IO) {
-            (ImportedDao().queryAllUUIDs() + PendingDao().queryAllUUIDs()).distinct()
+        // Two batch queries instead of 2N+2 single-row queries.
+        // Order matches the old distinct(imported + pending)
+        // walk: imported rows in createdAt order first, then
+        // pending-only rows in createdAt order.
+        val (importedRows, pendingRows) = withContext(Dispatchers.IO) {
+            ImportedDao().queryAll() to PendingDao().queryAll()
         }
+        val importedByUuid = importedRows.associateBy { it.uuid }
+        val pendingByUuid = pendingRows.associateBy { it.uuid }
+        val uuids = (importedRows.map { it.uuid } +
+            pendingRows.map { it.uuid }).distinct()
 
-        return uuids.mapNotNull { resolveProfile(it) }
+        return uuids.mapNotNull {
+            resolveProfile(it, importedByUuid[it], pendingByUuid[it])
+        }
     }
 
     override suspend fun queryActive(): Profile? {
@@ -292,9 +303,18 @@ class ProfileManager(private val context: Context) : IProfileManager,
         ProfileProcessor.active(context, profile.uuid)
     }
 
-    private suspend fun resolveProfile(uuid: UUID): Profile? {
-        val imported = ImportedDao().queryByUUID(uuid)
-        val pending = PendingDao().queryByUUID(uuid)
+    private suspend fun resolveProfile(uuid: UUID): Profile? =
+        resolveProfile(
+            uuid,
+            ImportedDao().queryByUUID(uuid),
+            PendingDao().queryByUUID(uuid),
+        )
+
+    private fun resolveProfile(
+        uuid: UUID,
+        imported: Imported?,
+        pending: Pending?,
+    ): Profile? {
 
         val active = store.activeProfile
         val name = pending?.name ?: imported?.name ?: return null

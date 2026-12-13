@@ -12,6 +12,12 @@ interface ImportedDao {
     @Query("SELECT uuid FROM imported ORDER BY createdAt")
     suspend fun queryAllUUIDs(): List<UUID>
 
+    // Batch read for rescheduleAll/queryAll: one query for every
+    // row instead of queryAllUUIDs + one queryByUUID per profile
+    // (N+1 on the :background cold-start path).
+    @Query("SELECT * FROM imported ORDER BY createdAt")
+    suspend fun queryAll(): List<Imported>
+
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insert(imported: Imported): Long
 

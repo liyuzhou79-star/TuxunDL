@@ -5,6 +5,7 @@ import android.view.ViewGroup
 import androidx.recyclerview.widget.RecyclerView
 import com.tuxundl.android.design.databinding.AdapterAppBinding
 import com.tuxundl.android.design.model.AppInfo
+import com.tuxundl.android.design.util.AppIconCache
 import com.tuxundl.android.design.util.layoutInflater
 import com.tuxundl.android.design.util.root
 
@@ -31,6 +32,10 @@ class AppAdapter(
         val current = apps[position]
 
         holder.binding.app = current
+        // Row-lazy icon (bounded LruCache); AppInfo no longer
+        // carries every installed app's Drawable.
+        holder.binding.iconView.background =
+            AppIconCache.load(context.packageManager, current.packageName)
         holder.binding.selected = current.packageName in selected
         holder.binding.root.setOnClickListener {
             if (holder.binding.selected) {

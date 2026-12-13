@@ -18,6 +18,10 @@ interface PendingDao {
     @Query("SELECT uuid FROM pending ORDER BY createdAt")
     suspend fun queryAllUUIDs(): List<UUID>
 
+    // Batch read for ProfileManager.queryAll (see ImportedDao).
+    @Query("SELECT * FROM pending ORDER BY createdAt")
+    suspend fun queryAll(): List<Pending>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(pending: Pending)
 

@@ -55,8 +55,22 @@ class ProfileWorker : BaseService() {
         foreground()
 
         launch {
-            delay(TimeUnit.SECONDS.toMillis(10))
-
+            // Drain watchdog. It used to sleep 10 s before its
+            // first check, holding the foreground service (and its
+            // notification) long after the work was done. Now it
+            // checks immediately and then once a second while the
+            // queue is empty. The 1 s poll is load-bearing, not
+            // just a cadence: this coroutine runs on
+            // Dispatchers.Default and can start before
+            // onStartCommand has recorded the first job/startId
+            // (lastStartId == 0, queue empty) — stopping then
+            // would strand the service, which is what the old
+            // 10 s sleep papered over. Polling also covers a
+            // newer command racing stopSelf: stopSelf(startId)
+            // is a no-op when a newer startId exists, and the
+            // next poll drains that command's job instead of
+            // stranding the service in the foreground. When
+            // stopSelf does take, onDestroy cancels this scope.
             while (true) {
                 val job = synchronized(jobsLock) { jobs.removeFirstOrNull() }
 
@@ -65,19 +79,12 @@ class ProfileWorker : BaseService() {
                     continue
                 }
 
-                // Queue drained: stop only if no newer start
-                // command has arrived since. stopSelf(startId) is
-                // a no-op when a newer startId exists, and the
-                // re-check below keeps this watchdog alive to drain
-                // that newer command's job instead of stranding the
-                // service in the foreground.
                 val drainedStartId = synchronized(jobsLock) { lastStartId }
-                stopSelf(drainedStartId)
-
-                val newerArrived = synchronized(jobsLock) {
-                    lastStartId != drainedStartId || jobs.isNotEmpty()
+                if (drainedStartId != 0) {
+                    stopSelf(drainedStartId)
                 }
-                if (!newerArrived) break
+
+                delay(TimeUnit.SECONDS.toMillis(1))
             }
         }
     }
@@ -107,9 +114,11 @@ class ProfileWorker : BaseService() {
                 }
             }
             Intents.ACTION_PROFILE_SCHEDULE_UPDATES -> launch {
+                // No trailing delay: rescheduleAll arms every
+                // alarm synchronously before returning, so the
+                // old 30 s sleep only held the foreground
+                // service open doing nothing.
                 ProfileReceiver.rescheduleAll(service)
-
-                delay(TimeUnit.SECONDS.toMillis(30))
             }
             else -> null
         }

@@ -15,6 +15,52 @@ android {
         compose = true
     }
 
+    defaultConfig {
+        // Only the languages the app actually ships (values,
+        // values-zh, values-zh-rTW, values-zh-rHK in design/
+        // service, values-ja-rJP, values-ko-rKR, values-ru,
+        // values-vi). Without this, library AARs drag in their
+        // full locale sets (~0.9 MB of arsc). Qualifier form is
+        // the aapt2 one: language, plus -r<REGION> when the
+        // shipped folder carries a region — zh-rTW/zh-rHK must
+        // be listed in full or the Traditional/Hong Kong strings
+        // would be stripped and fall back to Simplified.
+        resConfigs(
+            "en",
+            "zh",
+            "zh-rTW",
+            "zh-rHK",
+            "ja-rJP",
+            "ko-rKR",
+            "ru",
+            "vi",
+        )
+    }
+
+    // The Play dependency-info blob is useless for a sideloaded
+    // APK; keep it out (~9.6 KB).
+    dependenciesInfo {
+        includeInApk = false
+    }
+
+    packaging {
+        resources {
+            // Six identical Apache-2.0 texts ride in under
+            // META-INF/androidx/**/LICENSE.txt (10,175 B each,
+            // ~3.6 KB compressed). Keep the annotation copy and
+            // drop the other five (~17.8 KB). Exact paths, so a
+            // future dependency change cannot silently drop the
+            // last copy.
+            excludes += listOf(
+                "META-INF/androidx/collection/collection-ktx/LICENSE.txt",
+                "META-INF/androidx/collection/collection/LICENSE.txt",
+                "META-INF/androidx/lifecycle/lifecycle-common-java8/LICENSE.txt",
+                "META-INF/androidx/lifecycle/lifecycle-common/LICENSE.txt",
+                "META-INF/androidx/room/room-common/LICENSE.txt",
+            )
+        }
+    }
+
     // Tor (1.7.3): the Tor engine and page live in src/tor and are
     // compiled into the phone flavours (alpha, meta) only — code,
     // assets and the tor native binary alike. The TV flavour gets

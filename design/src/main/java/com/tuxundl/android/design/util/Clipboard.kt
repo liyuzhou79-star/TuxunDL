@@ -64,16 +64,36 @@ fun copySensitive(context: Context, text: String, label: String = "text"): Boole
     }
     clipboard.setPrimaryClip(clip)
 
+    // The newest copy governs: cancel any pending clear from an
+    // earlier copy instead of letting its timer fire and stand
+    // down on the generation check. This also covers a plain
+    // (switch-off) copy replacing a sensitive one — the old timer
+    // must not clear the new clip just because the text matches.
+    synchronized(clearLock) {
+        pendingClear?.let { (handler, runnable) ->
+            handler.removeCallbacks(runnable)
+        }
+        pendingClear = null
+    }
+
     if (!autoClear) return false
 
     val generation = copyGeneration.incrementAndGet()
     val appContext = context.applicationContext
-    Handler(Looper.getMainLooper()).postDelayed(
-        { clearIfUnchanged(appContext, text, generation) },
-        CLEAR_DELAY_MS,
-    )
+    val handler = Handler(Looper.getMainLooper())
+    val runnable = Runnable { clearIfUnchanged(appContext, text, generation) }
+    synchronized(clearLock) {
+        pendingClear = handler to runnable
+    }
+    handler.postDelayed(runnable, CLEAR_DELAY_MS)
     return true
 }
+
+/** Guards [pendingClear]; copies can arrive from any thread. */
+private val clearLock = Any()
+
+/** The one scheduled auto-clear, so the next copy can cancel it. */
+private var pendingClear: Pair<Handler, Runnable>? = null
 
 /** Fixed window (1.7.24): 60 seconds, deliberately not a setting. */
 private const val CLEAR_DELAY_MS = 60_000L

@@ -82,7 +82,11 @@ class ClashManager(private val context: Context) : IClashManager,
     private suspend fun torEgressWatchdog() {
         val heartbeat = File(context.filesDir, "tor/heartbeat")
         while (isActive) {
-            delay(5_000)
+            // 10 s poll against the 20 s staleness threshold and
+            // 8 s heartbeat: a live Tor's heartbeat is at most
+            // ~8 s old at any check, so this cannot false-trip,
+            // and a dead one is still caught within ~30 s.
+            delay(10_000)
             try {
                 val override = Clash.queryOverride(Clash.OverrideSlot.Session)
                 val tor = override.tor

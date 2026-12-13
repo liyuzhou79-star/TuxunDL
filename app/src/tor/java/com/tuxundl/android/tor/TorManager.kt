@@ -317,8 +317,8 @@ object TorManager {
     private var expectedExit = false
 
     // ---- heartbeat -------------------------------------------------
-    // While tor runs, a fresh timestamp lands in filesDir/tor/
-    // heartbeat every few seconds. The service process watches it
+    // While tor runs, the mtime of filesDir/tor/heartbeat is
+    // refreshed every 8 seconds. The service process watches it
     // whenever the tunnel exits through Tor: if this process dies,
     // the heartbeat goes stale and the service disarms Tor egress
     // on its own (see ClashManager's watchdog).
@@ -366,9 +366,26 @@ object TorManager {
                     if (proc == null || isProcessAlive(proc)) {
                         try {
                             file.parentFile?.mkdirs()
-                            // Plain epoch millis: the service-process
-                            // watchdog parses exactly this format.
-                            file.writeText(System.currentTimeMillis().toString())
+                            // Mtime only: the service-process
+                            // watchdog (ClashManager) checks
+                            // exists() + lastModified() against a
+                            // 20 s threshold and never reads the
+                            // content, so a beat is just a touch.
+                            // 8 s beats stay well inside that
+                            // threshold even if one beat is missed.
+                            // Fall back to writing the timestamp
+                            // if the touch does not take.
+                            if (!file.exists()) {
+                                file.createNewFile()
+                            }
+                            if (!file.setLastModified(
+                                    System.currentTimeMillis()
+                                )
+                            ) {
+                                file.writeText(
+                                    System.currentTimeMillis().toString()
+                                )
+                            }
                         } catch (_: Exception) {
                             // Best effort: a missed beat only matters if
                             // every beat is missed.
@@ -378,7 +395,7 @@ object TorManager {
                     // notices the ownership move promptly instead
                     // of writing over the new session's beats.
                     var slept = 0L
-                    while (slept < 4_000 && heartbeatOwner == sid) {
+                    while (slept < 8_000 && heartbeatOwner == sid) {
                         Thread.sleep(500)
                         slept += 500
                     }

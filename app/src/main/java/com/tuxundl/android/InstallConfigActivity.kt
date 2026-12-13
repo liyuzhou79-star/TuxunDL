@@ -38,6 +38,7 @@ import com.tuxundl.android.util.AppLockManager
 import com.tuxundl.android.util.withProfile
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import java.util.Locale
 import com.tuxundl.android.design.R as DesignR
@@ -73,6 +74,15 @@ class InstallConfigActivity : ComponentActivity(), CoroutineScope by MainScope()
             config.setLocales(LocaleList(locale))
         }
         return base.createConfigurationContext(config)
+    }
+
+    override fun onDestroy() {
+        // The delegated MainScope outlives the activity unless
+        // cancelled: a confirm tap's create/patch work must not
+        // keep running (and then start PropertiesActivity) after
+        // the dialog activity is gone.
+        cancel()
+        super.onDestroy()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

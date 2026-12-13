@@ -32,12 +32,15 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.res.painterResource
@@ -49,6 +52,9 @@ import com.tuxundl.android.design.AccessControlDesign
 import com.tuxundl.android.design.model.AppInfo
 import com.tuxundl.android.design.model.AppInfoSort
 import com.tuxundl.android.design.store.UiStore
+import com.tuxundl.android.design.util.AppIconCache
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.tuxundl.android.service.model.AccessControlMode
 import com.tuxundl.android.design.R as DesignR
 
@@ -365,8 +371,8 @@ fun AccessControlScreen(
                     .fillMaxWidth(),
             ) {
                 when {
-                    // First load reads every installed app's label and
-                    // icon, which takes a moment on app-heavy phones;
+                    // First load reads every installed app's label,
+                    // which takes a moment on app-heavy phones;
                     // say so instead of showing a blank page.
                     !state.loaded -> {
                         CircularProgressIndicator(
@@ -434,15 +440,42 @@ fun AccessControlScreen(
                                 state.selectionTick++
                             },
                         )
-                        Image(
-                            bitmap = remember(app.packageName) {
-                                app.icon.toBitmap(96, 96).asImageBitmap()
-                            },
-                            contentDescription = null,
+                        // Row-lazy icon: AppInfo no longer holds
+                        // every installed app's Drawable. Cache hits
+                        // paint immediately; a miss loads on IO into
+                        // the bounded LruCache and the 40.dp slot
+                        // stays reserved meanwhile, so rows do not
+                        // shift. Final look is unchanged.
+                        val iconContext = LocalContext.current
+                        var iconBitmap by remember(app.packageName) {
+                            mutableStateOf<ImageBitmap?>(
+                                AppIconCache.peek(app.packageName)
+                                    ?.toBitmap(96, 96)?.asImageBitmap()
+                            )
+                        }
+                        LaunchedEffect(app.packageName) {
+                            if (iconBitmap == null) {
+                                iconBitmap = withContext(Dispatchers.IO) {
+                                    AppIconCache.load(
+                                        iconContext.packageManager,
+                                        app.packageName,
+                                    )?.toBitmap(96, 96)?.asImageBitmap()
+                                }
+                            }
+                        }
+                        Box(
                             modifier = Modifier
                                 .padding(horizontal = 12.dp)
                                 .size(40.dp),
-                        )
+                        ) {
+                            iconBitmap?.let { bitmap ->
+                                Image(
+                                    bitmap = bitmap,
+                                    contentDescription = null,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                        }
                         Column {
                             Text(
                                 text = app.label,

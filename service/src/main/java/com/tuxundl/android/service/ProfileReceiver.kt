@@ -120,8 +120,8 @@ class ProfileReceiver : BroadcastReceiver() {
 
             Log.i("Reschedule all profiles update")
 
-            ImportedDao().queryAllUUIDs()
-                .mapNotNull { ImportedDao().queryByUUID(it) }
+            // One batch query; alarm semantics unchanged.
+            ImportedDao().queryAll()
                 .filter { it.type != Profile.Type.File }
                 .forEach { scheduleNext(context, it) }
         }
