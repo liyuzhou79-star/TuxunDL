@@ -61,15 +61,20 @@ internal interface Win32WinInet : Library {
  * while connected. The snapshot is also persisted in the data dir,
  * so a crashed run's snapshot can still be restored after restart.
  *
- * macOS: the per-service proxy of the current network service
- * (usually Wi-Fi), driven through `networksetup`. No sudo is
- * needed for an admin account — networksetup writes the user's own
- * SystemConfiguration preferences — but a non-admin account cannot
- * change it, and then [enable] fails honestly instead of pretending.
- * [isSupported] is false when no usable network service is found.
- * [enable] snapshots each proxy's enabled state and server/port
- * plus the autoconfig URL/state (#37); [disable] restores them,
- * with the same changed-by-somebody-else refusal as Windows.
+ * macOS: the per-service proxy of the network service that
+ * actually carries traffic (the first enabled service in service
+ * order holding an IP address), driven through `networksetup`.
+ * No sudo is needed for an admin account — networksetup writes
+ * the user's own SystemConfiguration preferences — but a
+ * non-admin account cannot change it, and then [enable] fails
+ * honestly instead of pretending. [isSupported] is false when no
+ * usable network service is found. [enable] snapshots each
+ * proxy's enabled state and server/port plus the autoconfig
+ * URL/state, the FTP proxy and auto proxy discovery (#37),
+ * persists the snapshot in the data dir like GNOME, and verifies
+ * the write by reading it back; [disable] restores entry by
+ * entry, leaving entries somebody else changed exactly as they
+ * are instead of restoring over them.
  */
 object SystemProxy {
 
@@ -173,13 +178,24 @@ object SystemProxy {
     /** macOS autoconfig proxy as `-getautoproxyurl` reports it. */
     private data class MacAutoconfig(val enabled: Boolean, val url: String)
 
-    /** macOS snapshot (#37); autoconfig null when unreadable. */
+    /**
+     * macOS snapshot (#37): the service, the three main proxies,
+     * the autoconfig URL/state, the FTP proxy and auto proxy
+     * discovery. The autoconfig is non-null — [enableMac] refuses
+     * to enable over one it cannot read — while the FTP proxy and
+     * discovery are null when they were unreadable and are then
+     * left alone (see [enableMac] for why they differ). Also
+     * persisted in the data dir, like the GNOME snapshot, so a
+     * crashed run's snapshot can still be restored after restart.
+     */
     private data class MacSnapshot(
         val service: String,
         val web: MacProxy,
         val secure: MacProxy,
         val socks: MacProxy,
-        val autoconfig: MacAutoconfig?,
+        val autoconfig: MacAutoconfig,
+        val ftp: MacProxy?,
+        val autodiscovery: Boolean?,
     )
 
     @Volatile
@@ -212,9 +228,13 @@ object SystemProxy {
     @Volatile
     private var macService: String? = null
 
-    /** True once the macOS service lookup has run (hit or miss). */
+    /**
+     * When the macOS service probe last ran (epoch millis). A
+     * cached success stands until [enableMac] re-probes; a cached
+     * failure only stands for the probe TTL, like GNOME's.
+     */
     @Volatile
-    private var macServiceLookedUp = false
+    private var macServiceCheckedAt: Long = 0L
 
     /**
      * Whether this machine's system proxy can be switched from here
@@ -440,9 +460,42 @@ object SystemProxy {
             return false
         }
         if (isMac) {
-            val service = macNetworkService() ?: return false
-            val web = networksetupGetProxy(service, "-getwebproxy") ?: return false
-            return web.enabled && isLoopbackHost(web.server) && web.port == port
+            // A snapshot persisted by a crashed run carries the
+            // service and port that run enabled; load it so the
+            // widened check below can recognise that leftover
+            // after a restart, even if the network (and with it
+            // the current service) has changed since.
+            if (macSnapshot == null) loadPersistedMacSnapshot()
+            // Candidate ports: the one passed in, the one this
+            // process enabled, and the one the app last started
+            // with — the user may have changed the mixed port
+            // since the leftover was written, and it still points
+            // at the old one. Any of web/secure/SOCKS enabled on
+            // loopback at a candidate port is a leftover.
+            val candidatePorts = mutableSetOf(port)
+            macEnabledPort?.let { candidatePorts += it }
+            lastStartedMixedPort()?.let { candidatePorts += it }
+            val services = mutableListOf<String>()
+            macSnapshot?.service?.let { services += it }
+            macNetworkService()?.let { current ->
+                if (current !in services) services += current
+            }
+            for (service in services) {
+                for (command in listOf(
+                    "-getwebproxy",
+                    "-getsecurewebproxy",
+                    "-getsocksfirewallproxy",
+                )) {
+                    val proxy = networksetupGetProxy(service, command)
+                        ?: continue
+                    if (proxy.enabled && isLoopbackHost(proxy.server) &&
+                        proxy.port in candidatePorts
+                    ) {
+                        return true
+                    }
+                }
+            }
+            return false
         }
         return false
     }
@@ -1331,47 +1384,208 @@ object SystemProxy {
 
     // ---- macOS (networksetup) ----
 
-    /** One proxy entry as `networksetup -get<kind>proxy` reports it. */
-    private data class MacProxy(val enabled: Boolean, val server: String, val port: Int)
+    /** Absolute path: never resolve networksetup through PATH. */
+    private const val NETWORKSETUP = "/usr/sbin/networksetup"
+
+    /** How long a failed macOS service probe stays cached. */
+    private const val MAC_PROBE_FAILURE_TTL_MS = 30_000L
 
     /**
-     * The network service whose proxy this app manages: "Wi-Fi"
-     * when present, otherwise the first enabled service from
-     * `networksetup -listallnetworkservices` (disabled services are
-     * marked with a leading asterisk and skipped). Cached after the
-     * first lookup; null when networksetup answers nothing usable.
+     * One proxy entry as `networksetup -get<kind>proxy` reports
+     * it. [authenticated] is only the on/off switch of the
+     * "Authenticated Proxy Enabled" line; the credentials
+     * themselves are never read or stored, exactly like the GNOME
+     * authentication switch.
      */
-    private fun macNetworkService(): String? {
-        if (macServiceLookedUp) return macService
-        macServiceLookedUp = true
-        macService = runCatching {
-            val (ok, output) = runHelperCapture(
-                listOf("networksetup", "-listallnetworkservices"),
-            ) ?: return@runCatching null
-            if (!ok) return@runCatching null
-            val services = output.lineSequence()
-                .map { it.trim() }
-                .filter { it.isNotEmpty() && !it.startsWith("An asterisk") }
-                .filter { !it.startsWith("*") }
-                .toList()
-            services.firstOrNull { it == "Wi-Fi" } ?: services.firstOrNull()
-        }.getOrNull()
-        return macService
+    private data class MacProxy(
+        val enabled: Boolean,
+        val server: String,
+        val port: Int,
+        val authenticated: Boolean = false,
+    )
+
+    /**
+     * Outcome of [restoreMacSnapshot]: [ok] is true only when
+     * every entry ended up restored (or already held the saved
+     * values); [retainSnapshot] says the snapshot must be kept
+     * for a retry because an entry could not be read or written.
+     * An entry somebody else changed makes [ok] false but does
+     * not retain the snapshot — their values win for good, while
+     * the entries that were still ours were restored around it.
+     */
+    private data class MacRestoreResult(
+        val ok: Boolean,
+        val retainSnapshot: Boolean,
+    )
+
+    /** One proxy entry's restore decision, made before any write. */
+    private data class MacProxyRestoreItem(
+        val name: String,
+        val setCommand: String,
+        val stateCommand: String,
+        val saved: MacProxy,
+        val restore: Boolean,
+    )
+
+    /**
+     * Enabled network services in
+     * `networksetup -listnetworkserviceorder` order — the order
+     * macOS itself prefers them in. The first output line is the
+     * asterisk legend and is skipped by position, never matched
+     * by its (localisable) text. Service lines look like
+     * "(1) Wi-Fi" followed by a "(Hardware Port: ..., Device:
+     * ...)" line; a disabled service carries an asterisk marker
+     * and is skipped. Null when the query fails or names no
+     * enabled service.
+     */
+    private fun macNetworkServiceList(): List<String>? = runCatching {
+        val (ok, output) = runHelperCapture(
+            listOf(NETWORKSETUP, "-listnetworkserviceorder"),
+        ) ?: return@runCatching null
+        if (!ok) return@runCatching null
+        val serviceLine = Regex("""^\s*(\*)?\s*\((\d+|\*)\)\s+(.+?)\s*$""")
+        val services = output.lineSequence()
+            .drop(1)
+            .mapNotNull { line ->
+                val match = serviceLine.matchEntire(line)
+                    ?: return@mapNotNull null
+                val disabled = match.groupValues[1] == "*" ||
+                    match.groupValues[2] == "*" ||
+                    match.groupValues[3].startsWith("*")
+                if (disabled) {
+                    null
+                } else {
+                    match.groupValues[3].trim().takeIf { it.isNotEmpty() }
+                }
+            }
+            .toList()
+        services.takeIf { it.isNotEmpty() }
+    }.getOrNull()
+
+    /**
+     * True when `networksetup -getinfo` shows the service holding
+     * an IPv4 address — the sign it is the interface traffic
+     * actually leaves through. "IP address: none" (or no such
+     * line) means the service is enabled but not connected.
+     */
+    private fun macServiceHasIp(service: String): Boolean = runCatching {
+        val (ok, output) = runHelperCapture(
+            listOf(NETWORKSETUP, "-getinfo", service),
+        ) ?: return@runCatching false
+        if (!ok) return@runCatching false
+        output.lineSequence().any { line ->
+            val parts = line.split(":", limit = 2)
+            parts.size == 2 && parts[0].trim() == "IP address" &&
+                parts[1].trim().let { address ->
+                    address.isNotEmpty() &&
+                        !address.equals("none", ignoreCase = true) &&
+                        address != "(null)"
+                }
+        }
+    }.getOrDefault(false)
+
+    /**
+     * The network service whose proxy this app manages: the first
+     * enabled service in service order that actually holds an IP
+     * address, so a wired/dock/USB connection is proxied instead
+     * of an idle Wi-Fi service; when none holds an address, the
+     * first enabled service. A success is cached; a failure only
+     * for [MAC_PROBE_FAILURE_TTL_MS] (the GNOME probe pattern),
+     * so a transient networksetup failure does not disable the
+     * proxy until restart. [enableMac] passes [forceRefresh] so
+     * the choice is re-probed against the live service list and
+     * addresses before every fresh connection — a cached service
+     * that was removed, or that no longer carries the traffic,
+     * is never written to blind.
+     */
+    private fun macNetworkService(forceRefresh: Boolean = false): String? {
+        if (!forceRefresh) {
+            macService?.let { return it }
+            if (macServiceCheckedAt != 0L &&
+                System.currentTimeMillis() - macServiceCheckedAt <
+                MAC_PROBE_FAILURE_TTL_MS
+            ) {
+                return null
+            }
+        }
+        val services = macNetworkServiceList()
+        val chosen = services?.let { list ->
+            list.firstOrNull { service -> macServiceHasIp(service) }
+                ?: list.firstOrNull()
+        }
+        macService = chosen
+        macServiceCheckedAt = System.currentTimeMillis()
+        return chosen
     }
 
     private fun enableMac(port: Int): Boolean {
-        val service = macNetworkService() ?: return false
-        // #37: snapshot each proxy's enabled state and server/port
-        // plus the autoconfig URL/state before overwriting them,
-        // once per connection. If a proxy entry cannot even be
-        // read there is nothing honest to restore later, so fail
-        // before writing anything; an unreadable autoconfig only
-        // means it is left alone, and that is logged.
-        if (macSnapshot == null) {
-            val web = networksetupGetProxy(service, "-getwebproxy")
-            val secure = networksetupGetProxy(service, "-getsecurewebproxy")
-            val socks = networksetupGetProxy(service, "-getsocksfirewallproxy")
-            if (web == null || secure == null || socks == null) {
+        // A snapshot persisted by a crashed run is resumed as-is:
+        // it still holds the user's true values, which a fresh
+        // snapshot of the leftover could never recover.
+        if (macSnapshot == null) loadPersistedMacSnapshot()
+        var service: String? = null
+        val resumed = macSnapshot
+        if (resumed != null) {
+            // The snapshot's service is the one to write to, but
+            // only while it still exists; writing to a removed
+            // service would fail halfway and strand the snapshot.
+            val services = macNetworkServiceList()
+            if (services == null) {
+                log(
+                    "SystemProxy: could not list the macOS " +
+                        "network services, so the system proxy " +
+                        "was not changed.",
+                )
+                return false
+            }
+            if (resumed.service !in services) {
+                // The service the snapshot belongs to is gone
+                // (removed, or its adapter unplugged): its proxy
+                // settings went with it, so there is nothing to
+                // restore into and keeping the snapshot would
+                // block every later enable. Drop it and fall
+                // through to a fresh probe and snapshot.
+                log(
+                    "SystemProxy: the saved macOS network " +
+                        "service '${resumed.service}' no longer " +
+                        "exists, so its proxy snapshot was " +
+                        "dropped and the current service will " +
+                        "be snapshotted afresh.",
+                )
+                clearMacSnapshot()
+            } else {
+                service = resumed.service
+            }
+        }
+        if (service == null) {
+            val chosen = macNetworkService(forceRefresh = true)
+                ?: return false
+            // #37: snapshot each proxy's enabled state and
+            // server/port, the autoconfig URL/state, the FTP
+            // proxy and auto proxy discovery before overwriting
+            // anything, once per connection. The three main
+            // proxies and the autoconfig must all be readable: an
+            // explicit autoconfig (PAC) can keep deciding where
+            // traffic goes even with manual proxies set, so
+            // enabling blind over an unreadable one could report
+            // "connected" while traffic follows the PAC. The FTP
+            // proxy (FTP-scheme traffic only) and auto proxy
+            // discovery (a fallback that only supplies a PAC
+            // when none is configured) cannot silently reroute
+            // the general traffic this switch manages, so an
+            // unreadable one is logged, snapshotted as null and
+            // left alone instead of blocking the whole enable;
+            // restoring skips null entries.
+            val web = networksetupGetProxy(chosen, "-getwebproxy")
+            val secure = networksetupGetProxy(chosen, "-getsecurewebproxy")
+            val socks = networksetupGetProxy(
+                chosen,
+                "-getsocksfirewallproxy",
+            )
+            val autoconfig = networksetupGetAutoconfig(chosen)
+            if (web == null || secure == null || socks == null ||
+                autoconfig == null
+            ) {
                 log(
                     "SystemProxy: could not read the current " +
                         "macOS proxy settings, so the system proxy " +
@@ -1379,45 +1593,134 @@ object SystemProxy {
                 )
                 return false
             }
-            val autoconfig = networksetupGetAutoconfig(service)
-            if (autoconfig == null) {
+            val ftp = networksetupGetProxy(chosen, "-getftpproxy")
+            if (ftp == null) {
                 log(
-                    "SystemProxy: the macOS autoconfig proxy " +
-                        "could not be read, so it will be left " +
-                        "exactly as it is.",
+                    "SystemProxy: the macOS FTP proxy could not " +
+                        "be read, so it will be left exactly as " +
+                        "it is while connected.",
                 )
             }
-            // A leftover from a crashed run already points the web
-            // proxy at our port: its true original state died with
-            // that crash, so snapshot it as off (server/port kept
-            // as read — restoring them switched off is harmless)
-            // instead of mistaking the leftover for the user's own
-            // setup. The other entries are snapshotted as read.
-            val webSnapshot = if (web.enabled && isLoopbackHost(web.server) &&
-                web.port == port
-            ) {
-                web.copy(enabled = false)
-            } else {
-                web
+            val autodiscovery = networksetupGetAutodiscovery(chosen)
+            if (autodiscovery == null) {
+                log(
+                    "SystemProxy: macOS auto proxy discovery " +
+                        "could not be read, so it will be left " +
+                        "exactly as it is while connected.",
+                )
             }
-            macSnapshot = MacSnapshot(service, webSnapshot, secure, socks, autoconfig)
+            // A leftover from a crashed run may already point any
+            // of the three proxies at this app — the port about
+            // to be enabled, the port this process enabled
+            // before, or the port the app last started with. Its
+            // true original state died with that crash, so each
+            // such entry is snapshotted as off (server/port kept
+            // as read — restoring them switched off is harmless)
+            // instead of mistaking the leftover for the user's
+            // own setup and "restoring" a dead proxy on
+            // disconnect. The autoconfig cannot be faked the
+            // same way: this app only ever switches it off and
+            // never writes its URL, so "off with a loopback URL"
+            // is indistinguishable from a PAC the user turned
+            // off themselves, and faking it on would resurrect
+            // their PAC. A crashed run's autoconfig state is
+            // recovered from the persisted snapshot instead.
+            val candidatePorts = mutableSetOf(port)
+            macEnabledPort?.let { candidatePorts += it }
+            lastStartedMixedPort()?.let { candidatePorts += it }
+            fun fakeResidual(proxy: MacProxy): MacProxy =
+                if (proxy.enabled && isLoopbackHost(proxy.server) &&
+                    proxy.port in candidatePorts
+                ) {
+                    proxy.copy(enabled = false, authenticated = false)
+                } else {
+                    proxy
+                }
+            macSnapshot = MacSnapshot(
+                service = chosen,
+                web = fakeResidual(web),
+                secure = fakeResidual(secure),
+                socks = fakeResidual(socks),
+                autoconfig = autoconfig,
+                ftp = ftp,
+                autodiscovery = autodiscovery,
+            )
+            service = chosen
         }
+        val activeService = service
+        val activeSnapshot = macSnapshot ?: return false
         macEnabledPort = port
+        // Persist before overwriting anything, so even a crash
+        // midway through the writes below leaves a snapshot the
+        // next run can restore from.
+        persistMacSnapshot()
         var ok = true
-        // Hosts and ports first; the on-switches flip last, so
-        // nothing ever sees a half-written proxy configuration.
-        // An enabled autoconfig is switched off while connected —
-        // otherwise it, not this app, decides where traffic goes —
-        // and restored by disableMac().
-        ok = networksetup("-setwebproxy", service, "127.0.0.1", port.toString()) && ok
-        ok = networksetup("-setsecurewebproxy", service, "127.0.0.1", port.toString()) && ok
-        ok = networksetup("-setsocksfirewallproxy", service, "127.0.0.1", port.toString()) && ok
-        if (macSnapshot?.autoconfig?.enabled == true) {
-            ok = networksetup("-setautoproxystate", service, "off") && ok
+        // Switches off first, then servers/ports, then the
+        // switches back on: nothing ever sees a half-written
+        // proxy configuration pointing at a stale server. An
+        // enabled autoconfig, FTP proxy and auto proxy discovery
+        // are switched off while connected — otherwise they, not
+        // this app, decide where (some) traffic goes — and
+        // restored by disableMac().
+        ok = networksetup(
+            "-setwebproxystate", activeService, "off",
+        ) && ok
+        ok = networksetup(
+            "-setsecurewebproxystate", activeService, "off",
+        ) && ok
+        ok = networksetup(
+            "-setsocksfirewallproxystate", activeService, "off",
+        ) && ok
+        if (activeSnapshot.autoconfig.enabled) {
+            ok = networksetup(
+                "-setautoproxystate", activeService, "off",
+            ) && ok
         }
-        ok = networksetup("-setwebproxystate", service, "on") && ok
-        ok = networksetup("-setsecurewebproxystate", service, "on") && ok
-        ok = networksetup("-setsocksfirewallproxystate", service, "on") && ok
+        if (activeSnapshot.ftp?.enabled == true) {
+            ok = networksetup(
+                "-setftpproxystate", activeService, "off",
+            ) && ok
+        }
+        if (activeSnapshot.autodiscovery == true) {
+            ok = networksetup(
+                "-setproxyautodiscovery", activeService, "off",
+            ) && ok
+        }
+        ok = networksetup(
+            "-setwebproxy", activeService, "127.0.0.1", port.toString(),
+        ) && ok
+        ok = networksetup(
+            "-setsecurewebproxy", activeService, "127.0.0.1",
+            port.toString(),
+        ) && ok
+        ok = networksetup(
+            "-setsocksfirewallproxy", activeService, "127.0.0.1",
+            port.toString(),
+        ) && ok
+        ok = networksetup(
+            "-setwebproxystate", activeService, "on",
+        ) && ok
+        ok = networksetup(
+            "-setsecurewebproxystate", activeService, "on",
+        ) && ok
+        ok = networksetup(
+            "-setsocksfirewallproxystate", activeService, "on",
+        ) && ok
+        if (ok && !macVerifyEnabled(activeService, port)) {
+            // networksetup reported success but the read-back
+            // does not hold what was written (a non-admin account
+            // can fail this way): treat it as a failed enable
+            // and roll back rather than reporting "connected"
+            // over a proxy that is not actually set.
+            log(
+                "SystemProxy: enabling the macOS proxy did not " +
+                    "take effect (the read-back does not show " +
+                    "all three proxies enabled on loopback at " +
+                    "the enabled port), so it is being rolled " +
+                    "back.",
+            )
+            ok = false
+        }
         if (ok) {
             macEnabledByUs = true
             macRestorePending = false
@@ -1425,10 +1728,16 @@ object SystemProxy {
         }
         // Half-written state: put the snapshot back before
         // reporting failure, with the same snapshot fate as
-        // Windows (#35).
-        if (restoreMacSnapshot()) {
-            macSnapshot = null
-            macEnabledPort = null
+        // Windows (#35) — a restore that finished (even if it
+        // had to leave an entry somebody else changed) drops
+        // the snapshot so a retry re-snapshots; a restore that
+        // could not read or write an entry keeps it for
+        // disable() to retry and says so in the log.
+        val rollback = restoreMacSnapshot(force = true)
+        if (!rollback.retainSnapshot) {
+            clearMacSnapshot()
+            macEnabledByUs = false
+            macRestorePending = false
         } else {
             log(
                 "SystemProxy: enabling the macOS proxy failed " +
@@ -1442,190 +1751,777 @@ object SystemProxy {
     }
 
     /**
-     * #18-style check for macOS: true when all three proxies still
-     * hold what [enableMac] wrote — enabled, on loopback, at the
-     * enabled port.
+     * Read-back check after [enableMac]: true when all three
+     * proxies hold what was written — enabled, on loopback, at
+     * [port].
      */
-    private fun macStillOurs(service: String): Boolean {
-        val port = macEnabledPort ?: return false
-        return listOf("-getwebproxy", "-getsecurewebproxy", "-getsocksfirewallproxy")
+    private fun macVerifyEnabled(service: String, port: Int): Boolean =
+        listOf("-getwebproxy", "-getsecurewebproxy", "-getsocksfirewallproxy")
             .all { command ->
                 val proxy = networksetupGetProxy(service, command)
                 proxy != null && proxy.enabled &&
                     isLoopbackHost(proxy.server) && proxy.port == port
             }
+
+    /**
+     * True when some part of the current configuration still
+     * holds the state [enableMac] left behind — one of the three
+     * proxies pointing at this app, or an autoconfig / FTP /
+     * discovery switch still off that the snapshot remembers as
+     * on. Used to tell a resumed snapshot that still has
+     * something to restore from a stale one the user already
+     * dealt with by hand. An unreadable entry counts as still
+     * ours: dropping the snapshot on a transient read failure
+     * would lose the saved values for good.
+     */
+    private fun macSnapshotStillOurs(snapshot: MacSnapshot): Boolean {
+        val service = snapshot.service
+        val candidatePorts = mutableSetOf<Int>()
+        macEnabledPort?.let { candidatePorts += it }
+        candidatePorts += SettingsStore.mixedPort()
+        lastStartedMixedPort()?.let { candidatePorts += it }
+        for (command in listOf(
+            "-getwebproxy",
+            "-getsecurewebproxy",
+            "-getsocksfirewallproxy",
+        )) {
+            val proxy = networksetupGetProxy(service, command)
+                ?: return true
+            if (proxy.enabled && isLoopbackHost(proxy.server) &&
+                proxy.port in candidatePorts
+            ) {
+                return true
+            }
+        }
+        if (snapshot.autoconfig.enabled) {
+            val current = networksetupGetAutoconfig(service)
+                ?: return true
+            if (!current.enabled &&
+                current.url == snapshot.autoconfig.url
+            ) {
+                return true
+            }
+        }
+        val ftp = snapshot.ftp
+        if (ftp != null && ftp.enabled) {
+            val current = networksetupGetProxy(service, "-getftpproxy")
+                ?: return true
+            if (!current.enabled && current.server == ftp.server &&
+                current.port == ftp.port
+            ) {
+                return true
+            }
+        }
+        if (snapshot.autodiscovery == true) {
+            val current = networksetupGetAutodiscovery(service)
+                ?: return true
+            if (!current) return true
+        }
+        return false
     }
 
     /**
-     * Write the macOS snapshot back: server/port first, then each
-     * entry's on/off state, then the autoconfig URL/state. An
-     * entry whose saved server is empty cannot be written back
-     * through networksetup; its state is still restored and the
-     * gap is logged, never invented. The autoconfig is restored
-     * only when its current state is still the one this app left
-     * (off, if it was switched off; the saved state otherwise) —
-     * if the user changed it while connected, theirs wins and
-     * that is logged. True when every attempted write succeeded.
+     * Write the macOS snapshot back, entry by entry (#37 + #18):
+     * an entry still holding what [enableMac] left is restored,
+     * an entry already holding the saved values needs nothing,
+     * and an entry somebody else changed while connected is left
+     * exactly as it is and logged — never restored over, and
+     * never a reason to abandon the other entries. The
+     * autoconfig is compared by URL as well as state: a changed
+     * URL is theirs and is not overwritten. An entry that cannot
+     * be read keeps the snapshot for a retry (unless [force] —
+     * the enable rollback / pending-restore path, where the
+     * half-written state is ours and restoring blind beats
+     * leaving it). Writes go switches-off first, then
+     * servers/ports, then each entry's target state, so nothing
+     * sees a half-restored configuration switched on.
+     *
+     * An entry whose saved server is empty (or port not
+     * positive) is cleared with `-set<kind>proxy service "" 0`;
+     * whether networksetup accepts that spelling is unverified
+     * on real hardware, so a refusal is logged and reported as
+     * failure, never as success — but it does not pin the
+     * snapshot forever, since retrying the same refused command
+     * cannot succeed and the entry's switch is already restored.
+     * An entry saved with authenticated proxy on gets its
+     * server/port written back without credentials (they were
+     * never read, so they cannot be written); the authentication
+     * switch itself therefore stays off and that is logged for
+     * the user to re-enable — writing the server back still
+     * beats leaving the entry switched on at this app's dead
+     * loopback port. The exact authenticated semantics of
+     * networksetup remain to be verified on a real Mac.
      */
-    private fun restoreMacSnapshot(): Boolean {
-        val snapshot = macSnapshot ?: return false
+    private fun restoreMacSnapshot(force: Boolean): MacRestoreResult {
+        val snapshot = macSnapshot
+            ?: return MacRestoreResult(ok = false, retainSnapshot = false)
         val service = snapshot.service
         var ok = true
-        fun restore(command: String, stateCommand: String, saved: MacProxy) {
-            if (saved.server.isNotEmpty() && saved.port > 0) {
-                ok = networksetup(
-                    command, service, saved.server, saved.port.toString(),
-                ) && ok
+        var retain = false
+
+        fun write(vararg args: String): Boolean {
+            val success = networksetup(*args)
+            if (!success) retain = true
+            return success
+        }
+
+        fun decideProxy(
+            name: String,
+            getCommand: String,
+            setCommand: String,
+            stateCommand: String,
+            saved: MacProxy,
+            isOurs: (MacProxy) -> Boolean,
+        ): MacProxyRestoreItem {
+            val current = networksetupGetProxy(service, getCommand)
+            var restore = false
+            if (current == null) {
+                if (force) {
+                    log(
+                        "SystemProxy: the macOS $name proxy " +
+                            "could not be read during restore; " +
+                            "the saved values are being written " +
+                            "back anyway.",
+                    )
+                    restore = true
+                } else {
+                    log(
+                        "SystemProxy: the macOS $name proxy " +
+                            "could not be read, so it was not " +
+                            "restored and the snapshot is kept " +
+                            "for a later retry.",
+                    )
+                    ok = false
+                    retain = true
+                }
+            } else if (current == saved) {
+                restore = false
+            } else if (force || isOurs(current)) {
+                restore = true
             } else {
                 log(
-                    "SystemProxy: the saved macOS $command server " +
-                        "was empty, so only its on/off state was " +
-                        "restored.",
+                    "SystemProxy: the macOS $name proxy was " +
+                        "changed while connected, so it was left " +
+                        "as it is instead of restoring the " +
+                        "snapshot over it.",
                 )
+                ok = false
             }
-            ok = networksetup(
-                stateCommand, service, if (saved.enabled) "on" else "off",
+            return MacProxyRestoreItem(
+                name = name,
+                setCommand = setCommand,
+                stateCommand = stateCommand,
+                saved = saved,
+                restore = restore,
+            )
+        }
+
+        fun mainProxyIsOurs(saved: MacProxy): (MacProxy) -> Boolean =
+            { current ->
+                val enabledPort = macEnabledPort
+                // Still what enableMac wrote (on or already
+                // switched off by a partial restore), or already
+                // carrying the saved server/port with only the
+                // switch left to finish.
+                (enabledPort != null && isLoopbackHost(current.server) &&
+                    current.port == enabledPort) ||
+                    (current.server == saved.server &&
+                        current.port == saved.port)
+            }
+
+        val items = mutableListOf<MacProxyRestoreItem>()
+        items += decideProxy(
+            name = "web",
+            getCommand = "-getwebproxy",
+            setCommand = "-setwebproxy",
+            stateCommand = "-setwebproxystate",
+            saved = snapshot.web,
+            isOurs = mainProxyIsOurs(snapshot.web),
+        )
+        items += decideProxy(
+            name = "secure web",
+            getCommand = "-getsecurewebproxy",
+            setCommand = "-setsecurewebproxy",
+            stateCommand = "-setsecurewebproxystate",
+            saved = snapshot.secure,
+            isOurs = mainProxyIsOurs(snapshot.secure),
+        )
+        items += decideProxy(
+            name = "SOCKS",
+            getCommand = "-getsocksfirewallproxy",
+            setCommand = "-setsocksfirewallproxy",
+            stateCommand = "-setsocksfirewallproxystate",
+            saved = snapshot.socks,
+            isOurs = mainProxyIsOurs(snapshot.socks),
+        )
+        val savedFtp = snapshot.ftp
+        if (savedFtp != null) {
+            // enableMac only switched the FTP proxy off (when it
+            // was on) and never rewrote its server, so "ours" is
+            // exactly that: saved on, now off, saved server/port
+            // still standing. A saved-off FTP proxy the user
+            // switched on while connected is theirs, not ours.
+            items += decideProxy(
+                name = "FTP",
+                getCommand = "-getftpproxy",
+                setCommand = "-setftpproxy",
+                stateCommand = "-setftpproxystate",
+                saved = savedFtp,
+                isOurs = { current ->
+                    savedFtp.enabled && !current.enabled &&
+                        current.server == savedFtp.server &&
+                        current.port == savedFtp.port
+                },
+            )
+        }
+
+        var restoreAutoconfig = false
+        val savedAutoconfig = snapshot.autoconfig
+        val currentAutoconfig = networksetupGetAutoconfig(service)
+        if (currentAutoconfig == null) {
+            if (force) {
+                log(
+                    "SystemProxy: the macOS autoconfig proxy " +
+                        "could not be read during restore; the " +
+                        "saved values are being written back " +
+                        "anyway.",
+                )
+                restoreAutoconfig = true
+            } else {
+                log(
+                    "SystemProxy: the macOS autoconfig proxy " +
+                        "could not be read, so it was not " +
+                        "restored and the snapshot is kept for " +
+                        "a later retry.",
+                )
+                ok = false
+                retain = true
+            }
+        } else if (currentAutoconfig.url != savedAutoconfig.url) {
+            log(
+                "SystemProxy: the macOS autoconfig URL was " +
+                    "changed while connected, so it was left as " +
+                    "it is instead of restoring the snapshot " +
+                    "over it.",
+            )
+            ok = false
+        } else if (currentAutoconfig == savedAutoconfig) {
+            restoreAutoconfig = false
+        } else if (savedAutoconfig.enabled && !currentAutoconfig.enabled) {
+            restoreAutoconfig = true
+        } else {
+            log(
+                "SystemProxy: the macOS autoconfig proxy was " +
+                    "changed while connected, so it was left as " +
+                    "it is instead of restoring the snapshot " +
+                    "over it.",
+            )
+            ok = false
+        }
+
+        var restoreDiscovery = false
+        val savedDiscovery = snapshot.autodiscovery
+        if (savedDiscovery != null) {
+            val currentDiscovery = networksetupGetAutodiscovery(service)
+            if (currentDiscovery == null) {
+                if (force) {
+                    log(
+                        "SystemProxy: macOS auto proxy discovery " +
+                            "could not be read during restore; " +
+                            "the saved state is being written " +
+                            "back anyway.",
+                    )
+                    restoreDiscovery = true
+                } else {
+                    log(
+                        "SystemProxy: macOS auto proxy discovery " +
+                            "could not be read, so it was not " +
+                            "restored and the snapshot is kept " +
+                            "for a later retry.",
+                    )
+                    ok = false
+                    retain = true
+                }
+            } else if (currentDiscovery == savedDiscovery) {
+                restoreDiscovery = false
+            } else if (savedDiscovery && !currentDiscovery) {
+                restoreDiscovery = true
+            } else {
+                log(
+                    "SystemProxy: macOS auto proxy discovery was " +
+                        "changed while connected, so it was left " +
+                        "as it is instead of restoring the " +
+                        "snapshot over it.",
+                )
+                ok = false
+            }
+        }
+
+        // Phase 1: every switch that is about to be restored
+        // goes off first.
+        for (item in items) {
+            if (item.restore) {
+                ok = write(item.stateCommand, service, "off") && ok
+            }
+        }
+        if (restoreAutoconfig) {
+            ok = write("-setautoproxystate", service, "off") && ok
+        }
+        if (restoreDiscovery) {
+            ok = write("-setproxyautodiscovery", service, "off") && ok
+        }
+        // Phase 2: servers/ports (and the autoconfig URL, which
+        // only differs from the current one when it could not be
+        // read — a changed URL was already left alone above).
+        for (item in items) {
+            if (!item.restore) continue
+            val saved = item.saved
+            if (saved.server.isNotEmpty() && saved.port > 0) {
+                if (saved.authenticated) {
+                    log(
+                        "SystemProxy: the saved macOS ${item.name} " +
+                            "proxy used authentication; its " +
+                            "server and port were restored, but " +
+                            "the authentication switch could not " +
+                            "be (the credentials were never read) " +
+                            "and may need re-enabling by hand.",
+                    )
+                }
+                ok = write(
+                    item.setCommand, service, saved.server,
+                    saved.port.toString(),
+                ) && ok
+            } else {
+                val cleared = networksetup(
+                    item.setCommand, service, "", "0",
+                )
+                if (!cleared) {
+                    log(
+                        "SystemProxy: clearing the saved empty " +
+                            "macOS ${item.name} proxy server was " +
+                            "refused; only its on/off state was " +
+                            "restored.",
+                    )
+                    ok = false
+                }
+            }
+        }
+        if (restoreAutoconfig && savedAutoconfig.url.isNotEmpty()) {
+            ok = write(
+                "-setautoproxyurl", service, savedAutoconfig.url,
             ) && ok
         }
-        restore("-setwebproxy", "-setwebproxystate", snapshot.web)
-        restore("-setsecurewebproxy", "-setsecurewebproxystate", snapshot.secure)
-        restore(
-            "-setsocksfirewallproxy", "-setsocksfirewallproxystate", snapshot.socks,
-        )
-        val autoconfig = snapshot.autoconfig
-        if (autoconfig != null) {
-            val current = networksetupGetAutoconfig(service)
-            // What enableMac left behind: off when the saved state
-            // was on (it switched it off), the saved state when it
-            // was already off.
-            val leftByUs = if (autoconfig.enabled) false else autoconfig.enabled
-            if (current != null && current.enabled != leftByUs) {
-                log(
-                    "SystemProxy: the macOS autoconfig proxy was " +
-                        "changed while connected, so it was left " +
-                        "as it is instead of restoring the snapshot.",
-                )
-            } else {
-                if (autoconfig.url.isNotEmpty()) {
-                    ok = networksetup(
-                        "-setautoproxyurl", service, autoconfig.url,
-                    ) && ok
-                }
-                ok = networksetup(
-                    "-setautoproxystate", service,
-                    if (autoconfig.enabled) "on" else "off",
+        // Phase 3: each entry's saved on/off state.
+        for (item in items) {
+            if (item.restore) {
+                ok = write(
+                    item.stateCommand, service,
+                    if (item.saved.enabled) "on" else "off",
                 ) && ok
             }
         }
-        return ok
+        if (restoreAutoconfig) {
+            ok = write(
+                "-setautoproxystate", service,
+                if (savedAutoconfig.enabled) "on" else "off",
+            ) && ok
+        }
+        if (restoreDiscovery && savedDiscovery != null) {
+            ok = write(
+                "-setproxyautodiscovery", service,
+                if (savedDiscovery) "on" else "off",
+            ) && ok
+        }
+        return MacRestoreResult(ok = ok, retainSnapshot = retain)
     }
 
     private fun disableMac(): Boolean {
-        val service = macNetworkService() ?: return false
-        // Only switch off what is ours: enabled by this process, or
-        // a web proxy still pointing at this app's port (the
-        // leftover of a crashed run). A proxy the user configured
-        // for something else is never touched; when nothing is ours
-        // the off state already holds, which counts as success.
-        val ours = macEnabledByUs || macRestorePending ||
-            pointsAtAppPort(SettingsStore.mixedPort())
-        if (!ours) return true
-        if (macSnapshot != null) {
-            // #37 + #18: restore the snapshot, but never over a
-            // proxy somebody else changed while connected. A
-            // pending restore skips the check: that state is our
-            // own half-write, not theirs.
-            if (!macRestorePending && !macStillOurs(service)) {
-                log(
-                    "SystemProxy: the macOS proxy was changed " +
-                        "while connected (web/secure/socks no " +
-                        "longer match what this app wrote), so the " +
-                        "saved proxy was left untouched instead of " +
-                        "restoring the snapshot.",
-                )
-                macEnabledByUs = false
-                macSnapshot = null
-                macEnabledPort = null
-                return false
-            }
-            val ok = restoreMacSnapshot()
-            if (ok) {
-                macEnabledByUs = false
-                macRestorePending = false
-                macSnapshot = null
-                macEnabledPort = null
-            } else {
-                log(
-                    "SystemProxy: restoring the saved macOS " +
-                        "proxy failed; the snapshot is kept so a " +
-                        "later disable() can retry.",
-                )
-                macRestorePending = true
-            }
+        // A snapshot persisted by a crashed run is resumed here,
+        // so cleanup after a restart restores the user's own
+        // values instead of just switching the proxies off.
+        if (macSnapshot == null) loadPersistedMacSnapshot()
+        val snapshot = macSnapshot
+        if (snapshot == null) {
+            // No snapshot anywhere: only switch off what is ours
+            // — enabled by this process, or a proxy still
+            // pointing at this app's port (the leftover of a
+            // crashed run from before snapshots were persisted).
+            // A proxy the user configured for something else is
+            // never touched; when nothing is ours the off state
+            // already holds, which counts as success. There are
+            // no user values to restore, so the three proxies go
+            // off and their server/port stand.
+            val service = macNetworkService() ?: return false
+            val ours = macEnabledByUs || macRestorePending ||
+                pointsAtAppPort(SettingsStore.mixedPort())
+            if (!ours) return true
+            var ok = true
+            ok = networksetup("-setwebproxystate", service, "off") && ok
+            ok = networksetup(
+                "-setsecurewebproxystate", service, "off",
+            ) && ok
+            ok = networksetup(
+                "-setsocksfirewallproxystate", service, "off",
+            ) && ok
+            if (ok) macEnabledByUs = false
             return ok
         }
-        // No snapshot (a leftover cleaned up after a restart):
-        // there are no user values to restore, so switch the three
-        // proxies off and leave their server/port standing, exactly
-        // as before snapshots existed.
-        var ok = true
-        ok = networksetup("-setwebproxystate", service, "off") && ok
-        ok = networksetup("-setsecurewebproxystate", service, "off") && ok
-        ok = networksetup("-setsocksfirewallproxystate", service, "off") && ok
-        if (ok) macEnabledByUs = false
-        return ok
+        val services = macNetworkServiceList()
+        if (services != null && snapshot.service !in services) {
+            // The service is gone and its proxy settings went
+            // with it; there is nothing left to restore into.
+            log(
+                "SystemProxy: the saved macOS network service " +
+                    "'${snapshot.service}' no longer exists, so " +
+                    "its proxy snapshot was dropped without " +
+                    "changing anything.",
+            )
+            clearMacSnapshot()
+            macEnabledByUs = false
+            macRestorePending = false
+            return true
+        }
+        if (!macEnabledByUs && !macRestorePending &&
+            !macSnapshotStillOurs(snapshot)
+        ) {
+            // A resumed snapshot whose configuration no longer
+            // holds anything this app left: the user already
+            // dealt with the leftover by hand, so the snapshot
+            // is stale. Dropping it keeps a later enable() from
+            // resurrecting values the user moved on from.
+            log(
+                "SystemProxy: the saved macOS proxy snapshot " +
+                    "no longer matches the current proxy, so it " +
+                    "was dropped without changing anything.",
+            )
+            clearMacSnapshot()
+            return true
+        }
+        // Restore entry by entry; a pending restore forces it —
+        // that state is our own half-write, not theirs.
+        val result = restoreMacSnapshot(force = macRestorePending)
+        if (result.retainSnapshot) {
+            log(
+                "SystemProxy: restoring the saved macOS proxy " +
+                    "did not finish; the snapshot is kept so a " +
+                    "later disable() can retry.",
+            )
+            macRestorePending = true
+            return false
+        }
+        clearMacSnapshot()
+        macEnabledByUs = false
+        macRestorePending = false
+        if (!result.ok) {
+            log(
+                "SystemProxy: part of the macOS proxy was left " +
+                    "as it was found (changed while connected, " +
+                    "or an empty saved server could not be " +
+                    "cleared); everything still belonging to " +
+                    "this app was restored.",
+            )
+        }
+        return result.ok
+    }
+
+    // ---- macOS snapshot persistence ----
+
+    /** Where the macOS snapshot survives a crash, in the data dir. */
+    private val macSnapshotFile: File
+        get() = File(CoreBridge.workDir, "mac-proxy-snapshot.json")
+
+    /**
+     * Persist the in-memory snapshot (with the enabled port) so
+     * the next run can restore the user's values after a crash,
+     * following the GNOME pattern: owner-only (0600) even though
+     * it holds no credentials — it is still the user's proxy
+     * setup. Best effort: a failed write is logged and the
+     * in-memory snapshot keeps working for this process.
+     */
+    private fun persistMacSnapshot() {
+        val snapshot = macSnapshot ?: return
+        fun proxyJson(proxy: MacProxy) = buildJsonObject {
+            put("enabled", proxy.enabled)
+            put("server", proxy.server)
+            put("port", proxy.port)
+            put("authenticated", proxy.authenticated)
+        }
+        val text = buildJsonObject {
+            put("service", snapshot.service)
+            put("web", proxyJson(snapshot.web))
+            put("secure", proxyJson(snapshot.secure))
+            put("socks", proxyJson(snapshot.socks))
+            put(
+                "autoconfig",
+                buildJsonObject {
+                    put("enabled", snapshot.autoconfig.enabled)
+                    put("url", snapshot.autoconfig.url)
+                },
+            )
+            snapshot.ftp?.let { ftp -> put("ftp", proxyJson(ftp)) }
+            snapshot.autodiscovery?.let { discovery ->
+                put("autodiscovery", discovery)
+            }
+            macEnabledPort?.let { enabledPort ->
+                put("enabledPort", enabledPort)
+            }
+        }.toString()
+        val ok = runCatching {
+            CoreBridge.workDir.mkdirs()
+            val tmp = File(CoreBridge.workDir, "mac-proxy-snapshot.json.tmp")
+            if (!tmp.exists()) tmp.createNewFile()
+            restrictToOwner(tmp)
+            tmp.writeText(text)
+            runCatching {
+                Files.move(
+                    tmp.toPath(), macSnapshotFile.toPath(),
+                    StandardCopyOption.ATOMIC_MOVE,
+                    StandardCopyOption.REPLACE_EXISTING,
+                )
+            }.recoverCatching {
+                Files.move(
+                    tmp.toPath(), macSnapshotFile.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                )
+            }.getOrThrow()
+            restrictToOwner(macSnapshotFile)
+            true
+        }.getOrDefault(false)
+        if (!ok) {
+            log(
+                "SystemProxy: could not persist the macOS proxy " +
+                    "snapshot; it is kept in memory only, so a " +
+                    "crash would lose the saved proxy values.",
+            )
+        }
     }
 
     /**
-     * Parse `networksetup -getautoproxyurl`, whose lines look like
-     * "URL: http://example.com/proxy.pac" and "Enabled: Yes".
-     * Null when the query itself fails.
+     * Resume a snapshot persisted by an earlier run into memory.
+     * A file that does not parse, or whose fields fail validation,
+     * is unusable: it is logged and deleted so it cannot block
+     * or mislead later runs. The FTP proxy and auto proxy
+     * discovery may be absent (they were unreadable when the
+     * snapshot was taken); everything else must be present.
+     */
+    private fun loadPersistedMacSnapshot() {
+        if (!isMac || macSnapshot != null) return
+        val file = macSnapshotFile
+        if (!file.exists()) return
+        val loaded = runCatching {
+            val values = Json.parseToJsonElement(file.readText()).jsonObject
+            fun boolField(
+                obj: kotlinx.serialization.json.JsonObject,
+                name: String,
+            ): Boolean? =
+                obj[name]?.jsonPrimitive?.contentOrNull
+                    ?.toBooleanStrictOrNull()
+            fun proxyField(name: String): MacProxy? {
+                val obj = values[name]?.jsonObject ?: return null
+                val enabled = boolField(obj, "enabled") ?: return null
+                val server = obj["server"]?.jsonPrimitive?.contentOrNull
+                    ?: return null
+                val port = obj["port"]?.jsonPrimitive?.intOrNull
+                    ?.takeIf { it in 0..65535 } ?: return null
+                val authenticated = boolField(obj, "authenticated")
+                    ?: return null
+                return MacProxy(
+                    enabled = enabled,
+                    server = server,
+                    port = port,
+                    authenticated = authenticated,
+                )
+            }
+            val service = values["service"]?.jsonPrimitive?.contentOrNull
+                ?.takeIf { it.isNotEmpty() }
+                ?: return@runCatching null
+            val autoconfigObj = values["autoconfig"]?.jsonObject
+                ?: return@runCatching null
+            val autoconfig = MacAutoconfig(
+                enabled = boolField(autoconfigObj, "enabled")
+                    ?: return@runCatching null,
+                url = autoconfigObj["url"]?.jsonPrimitive?.contentOrNull
+                    ?: return@runCatching null,
+            )
+            // Present-but-invalid optional entries fail the whole
+            // file; absent ones stay null.
+            val ftp = if (values.containsKey("ftp")) {
+                proxyField("ftp") ?: return@runCatching null
+            } else {
+                null
+            }
+            val autodiscovery = if (values.containsKey("autodiscovery")) {
+                boolField(values, "autodiscovery")
+                    ?: return@runCatching null
+            } else {
+                null
+            }
+            val snapshot = MacSnapshot(
+                service = service,
+                web = proxyField("web") ?: return@runCatching null,
+                secure = proxyField("secure") ?: return@runCatching null,
+                socks = proxyField("socks") ?: return@runCatching null,
+                autoconfig = autoconfig,
+                ftp = ftp,
+                autodiscovery = autodiscovery,
+            )
+            val enabledPort = values["enabledPort"]
+                ?.jsonPrimitive?.intOrNull
+                ?.takeIf { it in 1..65535 }
+            snapshot to enabledPort
+        }.getOrNull()
+        if (loaded == null) {
+            log(
+                "SystemProxy: the persisted macOS proxy snapshot " +
+                    "was unreadable, so it was deleted; the saved " +
+                    "proxy values in it could not be recovered.",
+            )
+            runCatching { file.delete() }
+            return
+        }
+        macSnapshot = loaded.first
+        if (macEnabledPort == null) macEnabledPort = loaded.second
+        log(
+            "SystemProxy: resumed the macOS proxy snapshot saved " +
+                "by an earlier run; disconnecting will restore " +
+                "the proxy values from before that run connected.",
+        )
+    }
+
+    /** Drop the snapshot from memory and disk (restored or stale). */
+    private fun clearMacSnapshot() {
+        macSnapshot = null
+        macEnabledPort = null
+        val file = macSnapshotFile
+        if (file.exists() &&
+            !runCatching { file.delete() }.getOrDefault(false)
+        ) {
+            log(
+                "SystemProxy: could not delete the persisted " +
+                    "macOS proxy snapshot; it will be checked " +
+                    "against the current proxy on the next run " +
+                    "and dropped if it no longer matches.",
+            )
+        }
+    }
+
+    /**
+     * Parse `networksetup -getautoproxyurl`, whose lines look
+     * like "URL: http://example.com/proxy.pac" and "Enabled:
+     * Yes". Null when the query fails or either key line is
+     * missing or malformed — a partial answer must not be
+     * mistaken for "autoconfig off with no URL".
      */
     private fun networksetupGetAutoconfig(service: String): MacAutoconfig? =
         runCatching {
             val (ok, output) = runHelperCapture(
-                listOf("networksetup", "-getautoproxyurl", service),
+                listOf(NETWORKSETUP, "-getautoproxyurl", service),
             ) ?: return@runCatching null
             if (!ok) return@runCatching null
-            var enabled = false
-            var url = ""
+            var enabled: Boolean? = null
+            var url: String? = null
             for (line in output.lineSequence()) {
                 val parts = line.split(":", limit = 2)
                 if (parts.size != 2) continue
                 when (parts[0].trim()) {
-                    "Enabled" -> enabled = parts[1].trim() == "Yes"
+                    "Enabled" -> enabled = when (parts[1].trim()) {
+                        "Yes" -> true
+                        "No" -> false
+                        else -> return@runCatching null
+                    }
                     "URL" -> url = parts[1].trim()
+                        .takeIf { it != "(null)" } ?: ""
                 }
             }
-            MacAutoconfig(enabled, url)
+            val enabledValue = enabled ?: return@runCatching null
+            val urlValue = url ?: return@runCatching null
+            MacAutoconfig(enabledValue, urlValue)
         }.getOrNull()
 
     /**
-     * Parse one `networksetup -get<kind>proxy` answer, whose lines
-     * look like "Enabled: Yes", "Server: 127.0.0.1", "Port: 7890".
-     * Null when the query itself fails.
+     * Parse `networksetup -getproxyautodiscovery`, which answers
+     * "Auto Proxy Discovery: On" (or Off). Null when the query
+     * fails or the answer carries no recognisable state line.
+     */
+    private fun networksetupGetAutodiscovery(service: String): Boolean? =
+        runCatching {
+            val (ok, output) = runHelperCapture(
+                listOf(NETWORKSETUP, "-getproxyautodiscovery", service),
+            ) ?: return@runCatching null
+            if (!ok) return@runCatching null
+            var discovery: Boolean? = null
+            for (line in output.lineSequence()) {
+                val parts = line.split(":", limit = 2)
+                if (parts.size != 2) continue
+                when (parts[0].trim()) {
+                    "Auto Proxy Discovery" -> discovery =
+                        when (parts[1].trim()) {
+                            "On", "Yes" -> true
+                            "Off", "No" -> false
+                            else -> return@runCatching null
+                        }
+                    "Enabled" -> discovery = when (parts[1].trim()) {
+                        "Yes", "On" -> true
+                        "No", "Off" -> false
+                        else -> return@runCatching null
+                    }
+                }
+            }
+            discovery
+        }.getOrNull()
+
+    /**
+     * Parse one `networksetup -get<kind>proxy` answer, whose
+     * lines look like "Enabled: Yes", "Server: 127.0.0.1",
+     * "Port: 7890", "Authenticated Proxy Enabled: 0". Null when
+     * the query fails or any of the Enabled/Server/Port lines is
+     * missing or malformed — inventing defaults for a partial
+     * answer would snapshot a configuration the user never had.
+     * The authenticated line is optional (older macOS may not
+     * print it) and accepts both the numeric and Yes/No
+     * spellings.
      */
     private fun networksetupGetProxy(service: String, command: String): MacProxy? =
         runCatching {
             val (ok, output) = runHelperCapture(
-                listOf("networksetup", command, service),
+                listOf(NETWORKSETUP, command, service),
             ) ?: return@runCatching null
             if (!ok) return@runCatching null
-            var enabled = false
-            var server = ""
-            var port = -1
+            var enabled: Boolean? = null
+            var server: String? = null
+            var port: Int? = null
+            var authenticated = false
             for (line in output.lineSequence()) {
                 val parts = line.split(":", limit = 2)
                 if (parts.size != 2) continue
                 when (parts[0].trim()) {
-                    "Enabled" -> enabled = parts[1].trim() == "Yes"
+                    "Enabled" -> enabled = when (parts[1].trim()) {
+                        "Yes" -> true
+                        "No" -> false
+                        else -> return@runCatching null
+                    }
                     "Server" -> server = parts[1].trim()
-                    "Port" -> port = parts[1].trim().toIntOrNull() ?: -1
+                        .takeIf { it != "(null)" } ?: ""
+                    "Port" -> port = parts[1].trim().toIntOrNull()
+                        ?: return@runCatching null
+                    "Authenticated Proxy Enabled" -> authenticated =
+                        when (parts[1].trim()) {
+                            "1", "Yes", "true" -> true
+                            else -> false
+                        }
                 }
             }
-            MacProxy(enabled, server, port)
+            val enabledValue = enabled ?: return@runCatching null
+            val serverValue = server ?: return@runCatching null
+            val portValue = port ?: return@runCatching null
+            MacProxy(
+                enabled = enabledValue,
+                server = serverValue,
+                port = portValue,
+                authenticated = authenticated,
+            )
         }.getOrNull()
 
     private fun networksetup(vararg args: String): Boolean =
-        runHelperDiscard(listOf("networksetup") + args)
+        runHelperDiscard(listOf(NETWORKSETUP) + args)
 }
