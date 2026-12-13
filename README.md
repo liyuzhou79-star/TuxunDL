@@ -12,10 +12,10 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/liyuzhou79-star/TuxunDL/releases/tag/v1.7.40"><img src="https://img.shields.io/badge/Android-1.7.40-3DDC84" alt="Android 1.7.40"></a>
+  <a href="https://github.com/liyuzhou79-star/TuxunDL/releases/tag/v1.7.43"><img src="https://img.shields.io/badge/Android-1.7.43-3DDC84" alt="Android 1.7.43"></a>
   <a href="https://github.com/liyuzhou79-star/TuxunDL/releases/tag/win-v1.6.23"><img src="https://img.shields.io/badge/Windows-1.6.23-0078D6" alt="Windows 1.6.23"></a>
-  <a href="https://github.com/liyuzhou79-star/TuxunDL/releases/tag/linux-v1.1.2"><img src="https://img.shields.io/badge/Linux-1.1.2-FCC624" alt="Linux 1.1.2"></a>
-  <a href="https://github.com/liyuzhou79-star/TuxunDL/releases/tag/mac-v1.0.2"><img src="https://img.shields.io/badge/macOS-1.0.2-555555" alt="Mac 1.0.2"></a>
+  <a href="https://github.com/liyuzhou79-star/TuxunDL/releases/tag/linux-v1.1.3"><img src="https://img.shields.io/badge/Linux-1.1.3-FCC624" alt="Linux 1.1.3"></a>
+  <a href="https://github.com/liyuzhou79-star/TuxunDL/releases/tag/mac-v1.0.3"><img src="https://img.shields.io/badge/macOS-1.0.3-555555" alt="Mac 1.0.3"></a>
   <a href="https://github.com/liyuzhou79-star/TuxunDL/releases"><img src="https://img.shields.io/github/downloads/liyuzhou79-star/TuxunDL/total" alt="Downloads"></a>
   <a href="https://github.com/liyuzhou79-star/TuxunDL/actions/workflows/build-debug.yaml"><img src="https://img.shields.io/github/actions/workflow/status/liyuzhou79-star/TuxunDL/build-debug.yaml?branch=main&label=build" alt="Build status"></a>
   <img src="https://img.shields.io/badge/Android-5.0%2B-3DDC84" alt="Android 5.0+">
@@ -69,10 +69,10 @@ Android 版界面以 Kotlin + Jetpack Compose + Material 3 打造，吉祥物是
 
 **各平台当前最新版本（直达发布页）：**
 
-- Android：[1.7.40](https://github.com/liyuzhou79-star/TuxunDL/releases/tag/v1.7.40)
+- Android：[1.7.43](https://github.com/liyuzhou79-star/TuxunDL/releases/tag/v1.7.43)
 - Windows：[1.6.23](https://github.com/liyuzhou79-star/TuxunDL/releases/tag/win-v1.6.23)
-- Linux：[1.1.2](https://github.com/liyuzhou79-star/TuxunDL/releases/tag/linux-v1.1.2)
-- Mac：[1.0.2](https://github.com/liyuzhou79-star/TuxunDL/releases/tag/mac-v1.0.2)
+- Linux：[1.1.3](https://github.com/liyuzhou79-star/TuxunDL/releases/tag/linux-v1.1.3)
+- Mac：[1.0.3](https://github.com/liyuzhou79-star/TuxunDL/releases/tag/mac-v1.0.3)
 - Android TV：[0.1.0 Beta](https://github.com/liyuzhou79-star/TuxunDL/releases/tag/tv-v0.1.0-beta)（预发布）
 
 ### Android
@@ -83,6 +83,8 @@ Android 版界面以 Kotlin + Jetpack Compose + Material 3 打造，吉祥物是
 | 老机型版 | `tuxundl-<版本>-free-armeabi-v7a.apk` | `com.tuxundl.android` | 32 位旧机型 |
 
 两个包功能完全相同、包名相同，只是处理器架构不同，按你的手机选一个装即可。
+
+> ⚠️ **从 1.7.40 或更早版本升级请注意**：不要直接升到 1.7.43——请先升到 1.7.41 或 1.7.42，打开一次 App（订阅 Age 密钥和洋葱路由桥接会自动搬到新存储），再升最新版。从旧版直升的话，还没搬过的 Age 密钥和桥接会读不出来；已经在 1.7.41/1.7.42 打开过 App 的、全新安装的不受影响。
 
 App 内置检查更新（设置页手动检查，或有新版时打开 App 全屏提醒），会按你的版本自动挑选对应的安装包。所有版本都用同一把固定签名钥匙签署，可直接覆盖安装。
 

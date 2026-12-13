@@ -12,10 +12,10 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/liyuzhou79-star/TuxunDL/releases/tag/v1.7.40"><img src="https://img.shields.io/badge/Android-1.7.40-3DDC84" alt="Android 1.7.40"></a>
+  <a href="https://github.com/liyuzhou79-star/TuxunDL/releases/tag/v1.7.43"><img src="https://img.shields.io/badge/Android-1.7.43-3DDC84" alt="Android 1.7.43"></a>
   <a href="https://github.com/liyuzhou79-star/TuxunDL/releases/tag/win-v1.6.23"><img src="https://img.shields.io/badge/Windows-1.6.23-0078D6" alt="Windows 1.6.23"></a>
-  <a href="https://github.com/liyuzhou79-star/TuxunDL/releases/tag/linux-v1.1.2"><img src="https://img.shields.io/badge/Linux-1.1.2-FCC624" alt="Linux 1.1.2"></a>
-  <a href="https://github.com/liyuzhou79-star/TuxunDL/releases/tag/mac-v1.0.2"><img src="https://img.shields.io/badge/macOS-1.0.2-555555" alt="Mac 1.0.2"></a>
+  <a href="https://github.com/liyuzhou79-star/TuxunDL/releases/tag/linux-v1.1.3"><img src="https://img.shields.io/badge/Linux-1.1.3-FCC624" alt="Linux 1.1.3"></a>
+  <a href="https://github.com/liyuzhou79-star/TuxunDL/releases/tag/mac-v1.0.3"><img src="https://img.shields.io/badge/macOS-1.0.3-555555" alt="Mac 1.0.3"></a>
   <a href="https://github.com/liyuzhou79-star/TuxunDL/releases"><img src="https://img.shields.io/github/downloads/liyuzhou79-star/TuxunDL/total" alt="Downloads"></a>
   <a href="https://github.com/liyuzhou79-star/TuxunDL/actions/workflows/build-debug.yaml"><img src="https://img.shields.io/github/actions/workflow/status/liyuzhou79-star/TuxunDL/build-debug.yaml?branch=main&label=build" alt="Build status"></a>
   <img src="https://img.shields.io/badge/Android-5.0%2B-3DDC84" alt="Android 5.0+">
@@ -69,10 +69,10 @@ Go to [Releases](https://github.com/liyuzhou79-star/TuxunDL/releases) and open t
 
 **Latest version of each platform (direct links to the release pages):**
 
-- Android: [1.7.40](https://github.com/liyuzhou79-star/TuxunDL/releases/tag/v1.7.40)
+- Android: [1.7.43](https://github.com/liyuzhou79-star/TuxunDL/releases/tag/v1.7.43)
 - Windows: [1.6.23](https://github.com/liyuzhou79-star/TuxunDL/releases/tag/win-v1.6.23)
-- Linux: [1.1.2](https://github.com/liyuzhou79-star/TuxunDL/releases/tag/linux-v1.1.2)
-- Mac: [1.0.2](https://github.com/liyuzhou79-star/TuxunDL/releases/tag/mac-v1.0.2)
+- Linux: [1.1.3](https://github.com/liyuzhou79-star/TuxunDL/releases/tag/linux-v1.1.3)
+- Mac: [1.0.3](https://github.com/liyuzhou79-star/TuxunDL/releases/tag/mac-v1.0.3)
 - Android TV: [0.1.0 Beta](https://github.com/liyuzhou79-star/TuxunDL/releases/tag/tv-v0.1.0-beta) (prerelease)
 
 ### Android
@@ -83,6 +83,8 @@ Go to [Releases](https://github.com/liyuzhou79-star/TuxunDL/releases) and open t
 | Legacy | `tuxundl-<version>-free-armeabi-v7a.apk` | `com.tuxundl.android` | 32-bit older devices |
 
 Both packages are feature-identical with the same package name; they differ only in CPU architecture. Install the one that matches your phone.
+
+> ⚠️ **Upgrading from 1.7.40 or earlier?** Do not jump straight to 1.7.43 — first update to 1.7.41 or 1.7.42 and open the app once (your subscription Age keys and Tor bridges move to the new storage automatically), then update to the latest. Jumping straight from an old version leaves un-migrated Age keys and bridges unreadable. If you have already opened 1.7.41/1.7.42, or this is a fresh install, you are fine.
 
 The app has a built-in update check (manual check in Settings, or a full-screen prompt when a new version is available) and picks the right installer for your edition automatically. All versions are signed with the same fixed signing key, so upgrades install directly over the old version.
 
@@ -110,9 +112,11 @@ Shares the same desktop codebase as the Windows edition (independent version num
 
 | File | For |
 | --- | --- |
-| `TuxunDL-<version>.dmg` | macOS, Apple Silicon (M-series chips), 64-bit (DMG disk image) |
+| `TuxunDL-<version>-arm64.dmg` | macOS 11 or later, Apple Silicon (M-series chips), 64-bit (DMG disk image) |
 
-Shares the same desktop codebase as the Windows / Linux editions (independent version numbers, starting at 1.0.0), with the mihomo core bundled. System proxy is configured through `networksetup` (for the active network service, usually Wi-Fi; an administrator account is required); TUN mode is not supported yet. The Mac edition checks only `mac-v` Mac releases for updates. The app is unsigned and not notarized, so on first launch right-click → Open to bypass Gatekeeper; Intel Macs are not supported yet.
+Shares the same desktop codebase as the Windows / Linux editions (independent version numbers, starting at 1.0.0), with the mihomo core bundled. System proxy is configured through `networksetup` (for the active network service, usually Wi-Fi; an administrator account is required); TUN mode is not supported yet. The Mac edition checks only `mac-v` Mac releases for updates. Intel Macs are not supported yet.
+
+**First launch (unsigned and not notarized — one manual approval):** open the DMG and drag `TuxunDL.app` into Applications. Since macOS 15, right-click → Open no longer bypasses Gatekeeper. Instead: double-click the app once and let macOS block it, then open **System Settings → Privacy & Security**, find the blocked-app notice under Security, and click **Open Anyway** (the button stays available for about an hour after the block; if it is gone, double-click the app again). After this one approval, double-clicking works normally. Alternatively, run `xattr -dr com.apple.quarantine /Applications/TuxunDL.app` in Terminal to clear the quarantine flag. On macOS 14 and earlier, the old right-click → Open still works.
 
 ## Features
 
@@ -178,7 +182,7 @@ Shares the same desktop codebase as the Windows / Linux editions (independent ve
 
 - The same desktop program as the Windows edition, with the same features: big round start button, subscription management, grouped nodes with latency tests, Rules and Logs pages, first-run guide, changeable data directory
 - System proxy is configured automatically through `networksetup`; autostart uses a LaunchAgent; the default data directory is `~/Library/Application Support/tuxundl`
-- Apple Silicon only for now; unsigned and not notarized, so on first launch right-click → Open to allow it
+- Apple Silicon only for now (macOS 11 or later); unsigned and not notarized, so first launch needs one manual approval: on macOS 15+, double-click once to get blocked, then **System Settings → Privacy & Security → Open Anyway** (valid for about an hour), or run `xattr -dr com.apple.quarantine /Applications/TuxunDL.app`; right-click → Open only works on macOS 14 and earlier
 - TUN mode is not supported yet — please use system-proxy mode
 - Update checks only follow Mac releases (`mac-v` tags)
 
