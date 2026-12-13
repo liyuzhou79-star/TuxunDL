@@ -9,6 +9,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -22,6 +23,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -37,6 +39,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
@@ -44,6 +47,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import com.tuxundl.android.BuildConfig
 import com.tuxundl.android.R
 import com.tuxundl.android.design.store.UiStore
 import com.tuxundl.android.util.AppLock
@@ -105,6 +109,21 @@ fun AppLockScreen(
     var password by remember { mutableStateOf("") }
     var patternReset by remember { mutableStateOf(0) }
 
+    // TV pattern fallback: dot-by-dot selection for a pattern
+    // lock carried onto a television, where dragging is
+    // impossible. Same dots, same order, same secret encoding —
+    // nobody with an existing pattern lock is locked out.
+    var patternDots by remember { mutableStateOf<List<Int>>(emptyList()) }
+
+    // TV initial focus: land the D-pad on the first pattern dot /
+    // PIN key so the remote starts on the pad, not nowhere.
+    val padFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        if (BuildConfig.IS_TV && type != AppLock.TYPE_PASSWORD) {
+            runCatching { padFocusRequester.requestFocus() }
+        }
+    }
+
     val shake = remember { Animatable(0f) }
 
     LaunchedEffect(errorTick) {
@@ -144,6 +163,7 @@ fun AppLockScreen(
             error = false
             pin = ""
             password = ""
+            patternDots = emptyList()
             patternReset++
         }
     }
@@ -325,6 +345,69 @@ fun AppLockScreen(
             ) {
                 when (type) {
                     AppLock.TYPE_PATTERN -> {
+                        if (BuildConfig.IS_TV) {
+                            RemotePatternPad(
+                                selected = patternDots,
+                                onDot = { dot ->
+                                    if (!coolingDown) {
+                                        val next = patternSelectionWithLeap(
+                                            patternDots,
+                                            dot,
+                                        )
+                                        if (next != patternDots) {
+                                            patternDots = next
+                                            Haptics.buzz(
+                                                context,
+                                                uiStore,
+                                                Haptics.Kind.Tap,
+                                            )
+                                        }
+                                    }
+                                },
+                                error = error,
+                                enabled = !coolingDown,
+                                firstDotFocusRequester = padFocusRequester,
+                            )
+                            Row(
+                                horizontalArrangement =
+                                    Arrangement.spacedBy(12.dp),
+                                verticalAlignment =
+                                    Alignment.CenterVertically,
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        if (patternDots.isNotEmpty()) {
+                                            patternDots =
+                                                patternDots.dropLast(1)
+                                        }
+                                    },
+                                    enabled = !coolingDown &&
+                                        patternDots.isNotEmpty(),
+                                ) {
+                                    Text(text = "⌫")
+                                }
+                                Button(
+                                    onClick = {
+                                        if (patternDots.size >= 4) {
+                                            trySecret(
+                                                patternDots
+                                                    .joinToString(","),
+                                            )
+                                        } else {
+                                            fail(countFailure = false)
+                                        }
+                                    },
+                                    enabled = !coolingDown &&
+                                        patternDots.size >= 4,
+                                ) {
+                                    Text(
+                                        text = stringResource(
+                                            R.string.app_lock_unlock,
+                                        ),
+                                    )
+                                }
+                            }
+                        } else {
                         PatternPad(
                             onPatternComplete = { dots ->
                                 if (coolingDown) return@PatternPad
@@ -344,6 +427,7 @@ fun AppLockScreen(
                             enabled = !coolingDown,
                             modifier = Modifier.widthIn(max = 300.dp).fillMaxWidth(),
                         )
+                        }
                     }
 
                     AppLock.TYPE_PASSWORD -> {
@@ -378,6 +462,7 @@ fun AppLockScreen(
                         PinDots(count = pin.length, error = error)
                         PinPad(
                             enabled = !coolingDown,
+                            firstKeyFocusRequester = padFocusRequester,
                             onDigit = { digit ->
                                 if (pin.length >= 6 || error || coolingDown) {
                                     return@PinPad

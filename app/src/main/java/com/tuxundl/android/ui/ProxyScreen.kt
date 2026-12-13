@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -54,6 +55,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -62,6 +64,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.tuxundl.android.BuildConfig
 import com.tuxundl.android.R
 import com.tuxundl.android.core.model.Proxy
 import com.tuxundl.android.core.model.ProxySort
@@ -174,13 +177,27 @@ fun ProxyScreen(
         }
     }
 
+    // TV initial focus: land the D-pad on the mode selector (the
+    // first operable control on the page) so a remote user starts
+    // somewhere visible instead of nowhere. Phones never request
+    // it, so touch entry is unchanged.
+    val modeFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        if (BuildConfig.IS_TV) {
+            runCatching { modeFocusRequester.requestFocus() }
+        }
+    }
+
     Scaffold(
         snackbarHost = { SnackbarHost(state.snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = { Text(text = stringResource(DesignR.string.proxy)) },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.tvFocusBorder(CircleShape),
+                    ) {
                         Icon(
                             painter = painterResource(DesignR.drawable.ic_baseline_arrow_back),
                             contentDescription = stringResource(R.string.a11y_back),
@@ -211,6 +228,7 @@ fun ProxyScreen(
             ModeSelector(
                 mode = state.mode,
                 onModeChange = { onRequest(ProxyDesign.Request.PatchMode(it)) },
+                initialFocusRequester = modeFocusRequester,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 12.dp),
@@ -377,7 +395,10 @@ private fun ProxyOverflowMenu(
     var showCustomSourceDialog by remember { mutableStateOf(false) }
 
     Box {
-        IconButton(onClick = { expanded = true }) {
+        IconButton(
+            onClick = { expanded = true },
+            modifier = Modifier.tvFocusBorder(CircleShape),
+        ) {
             Icon(
                 painter = painterResource(DesignR.drawable.ic_baseline_more_vert),
                 contentDescription = stringResource(DesignR.string.more),
@@ -628,6 +649,7 @@ private fun ModeSelector(
     mode: TunnelState.Mode?,
     onModeChange: (TunnelState.Mode) -> Unit,
     modifier: Modifier = Modifier,
+    initialFocusRequester: FocusRequester? = null,
 ) {
     // #83 consistency: a Script effective mode gets its own
     // segment so it shows as selected instead of matching nothing.
@@ -658,6 +680,7 @@ private fun ModeSelector(
         selectedIndex = mode?.let { modes.indexOf(it) } ?: -1,
         onSelect = { onModeChange(modes[it]) },
         modifier = modifier,
+        initialFocusRequester = initialFocusRequester,
     )
 }
 
@@ -743,6 +766,15 @@ private fun GroupCard(
                         ),
                     )
                     .background(headerBackground)
+                    // Remote focus ring (TV): the header uses
+                    // indication = null, so without this a D-pad
+                    // user cannot see the group title is focused.
+                    .tvFocusBorder(
+                        RoundedCornerShape(
+                            topStart = TuxunCardCorner,
+                            topEnd = TuxunCardCorner,
+                        ),
+                    )
                     .clickable(
                         interactionSource = headerInteraction,
                         indication = null,
@@ -800,7 +832,10 @@ private fun GroupCard(
                                 .size(24.dp),
                         )
                     } else {
-                        IconButton(onClick = onUrlTest) {
+                        IconButton(
+                            onClick = onUrlTest,
+                            modifier = Modifier.tvFocusBorder(CircleShape),
+                        ) {
                             Icon(
                                 painter = painterResource(DesignR.drawable.ic_baseline_flash_on),
                                 contentDescription = stringResource(DesignR.string.delay_test),
@@ -815,7 +850,12 @@ private fun GroupCard(
                 // groups can be switched, and the button steps aside
                 // while a group test is already running.
                 if (group.selectable && !group.urlTesting) {
-                    TextButton(onClick = onPickFastest) {
+                    TextButton(
+                        onClick = onPickFastest,
+                        modifier = Modifier.tvFocusBorder(
+                            RoundedCornerShape(20.dp),
+                        ),
+                    ) {
                         Text(
                             text = stringResource(R.string.proxy_pick_fastest),
                             style = MaterialTheme.typography.labelLarge,
@@ -953,6 +993,9 @@ private fun ProxyRow(
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .background(rowBaseColor)
+            // Remote focus ring (TV): indication = null below
+            // would otherwise hide the D-pad focus entirely.
+            .tvFocusBorder(RoundedCornerShape(12.dp))
             .clickable(
                 enabled = enabled,
                 interactionSource = rowInteraction,
@@ -993,7 +1036,9 @@ private fun ProxyRow(
         }
         IconButton(
             onClick = onToggleFavorite,
-            modifier = Modifier.size(36.dp),
+            modifier = Modifier
+                .size(36.dp)
+                .tvFocusBorder(CircleShape),
         ) {
             Icon(
                 painter = painterResource(
@@ -1056,6 +1101,10 @@ private fun DelayCell(
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(8.dp))
+            // Remote focus ring (TV) for the single-node test
+            // target; group rows have no click target, so the
+            // ring simply never appears there.
+            .tvFocusBorder(RoundedCornerShape(8.dp))
             .then(
                 if (proxy.isGroup) {
                     Modifier

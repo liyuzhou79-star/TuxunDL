@@ -12,7 +12,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -31,16 +33,20 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.tuxundl.android.BuildConfig
 import com.tuxundl.android.R
 import com.tuxundl.android.design.ProfilesDesign
 import com.tuxundl.android.design.util.toBytesString
@@ -105,13 +111,23 @@ fun ProfilesScreen(
     onFetchDirectOnce: () -> Unit = {},
     onFetchOfflineDismiss: () -> Unit = {},
 ) {
+    // TV initial focus: the first profile card when the list is
+    // already loaded, otherwise the add button (the one control
+    // that always exists). Requested once at entry, TV only, so
+    // touch entry on phones is unchanged.
+    val firstCardFocusRequester = remember { FocusRequester() }
+    val fabFocusRequester = remember { FocusRequester() }
+
     Scaffold(
         snackbarHost = { SnackbarHost(state.snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = { Text(text = stringResource(DesignR.string.profiles)) },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.tvFocusBorder(CircleShape),
+                    ) {
                         Icon(
                             painter = painterResource(DesignR.drawable.ic_baseline_arrow_back),
                             contentDescription = stringResource(R.string.a11y_back),
@@ -132,6 +148,7 @@ fun ProfilesScreen(
                                     state.allUpdating = true
                                     onRequest(ProfilesDesign.Request.UpdateAll)
                                 },
+                                modifier = Modifier.tvFocusBorder(CircleShape),
                             ) {
                                 Icon(
                                     painter = painterResource(DesignR.drawable.ic_baseline_sync),
@@ -148,7 +165,10 @@ fun ProfilesScreen(
             FloatingActionButton(
                 onClick = { onRequest(ProfilesDesign.Request.Create) },
                 interactionSource = fabInteraction,
-                modifier = Modifier.tuxunPressScale(fabInteraction, pressedScale = 0.92f),
+                modifier = Modifier
+                    .focusRequester(fabFocusRequester)
+                    .tvFocusBorder(RoundedCornerShape(16.dp))
+                    .tuxunPressScale(fabInteraction, pressedScale = 0.92f),
             ) {
                 Icon(
                     painter = painterResource(DesignR.drawable.ic_baseline_add),
@@ -163,6 +183,17 @@ fun ProfilesScreen(
         val orderedProfiles = remember(state.profiles, state.pinnedUuids) {
             state.profiles.sortedBy { profile ->
                 if (profile.uuid.toString() in state.pinnedUuids) 0 else 1
+            }
+        }
+        LaunchedEffect(Unit) {
+            if (BuildConfig.IS_TV) {
+                runCatching {
+                    if (orderedProfiles.isNotEmpty()) {
+                        firstCardFocusRequester.requestFocus()
+                    } else {
+                        fabFocusRequester.requestFocus()
+                    }
+                }
             }
         }
         OverscrollLazyColumn(
@@ -210,14 +241,27 @@ fun ProfilesScreen(
                     }
                 }
             }
-            items(orderedProfiles, key = { it.uuid }) { profile ->
+            itemsIndexed(
+                orderedProfiles,
+                key = { _, profile -> profile.uuid },
+            ) { index, profile ->
                 val itemStyle = LocalAnimStyle.current
                 ProfileCard(
-                    modifier = Modifier.animateItem(
-                        fadeInSpec = tuxunFadeSpec(itemStyle, entering = true),
-                        placementSpec = tuxunPlacementSpec(itemStyle),
-                        fadeOutSpec = tuxunFadeSpec(itemStyle, entering = false),
-                    ),
+                    modifier = Modifier
+                        .then(
+                            if (index == 0) {
+                                Modifier.focusRequester(
+                                    firstCardFocusRequester,
+                                )
+                            } else {
+                                Modifier
+                            },
+                        )
+                        .animateItem(
+                            fadeInSpec = tuxunFadeSpec(itemStyle, entering = true),
+                            placementSpec = tuxunPlacementSpec(itemStyle),
+                            fadeOutSpec = tuxunFadeSpec(itemStyle, entering = false),
+                        ),
                     profile = profile,
                     now = state.now,
                     updating = profile.uuid in state.updatingUuids,
@@ -294,7 +338,9 @@ private fun ProfileCard(
             ) {
                 IconButton(
                     onClick = { onTrafficChart(profile) },
-                    modifier = Modifier.size(48.dp),
+                    modifier = Modifier
+                        .size(48.dp)
+                        .tvFocusBorder(CircleShape),
                 ) {
                     Icon(
                         painter = painterResource(DesignR.drawable.ic_baseline_show_chart),
@@ -303,7 +349,9 @@ private fun ProfileCard(
                         modifier = Modifier.size(24.dp),
                     )
                 }
-                RadioButton(selected = profile.active, onClick = onClick)
+                // Null handler: the card owns the click, so a
+                // remote stops on the card once, not card + radio.
+                RadioButton(selected = profile.active, onClick = null)
             }
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -422,7 +470,10 @@ private fun ProfileCard(
                         .size(24.dp),
                 )
             } else {
-                IconButton(onClick = onMenu) {
+                IconButton(
+                    onClick = onMenu,
+                    modifier = Modifier.tvFocusBorder(CircleShape),
+                ) {
                     Icon(
                         painter = painterResource(DesignR.drawable.ic_baseline_more_vert),
                         contentDescription = stringResource(DesignR.string.more),
@@ -495,7 +546,8 @@ private fun MenuItem(
         onClick = onClick,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 8.dp),
+            .padding(horizontal = 8.dp)
+            .tvFocusBorder(RoundedCornerShape(12.dp)),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),

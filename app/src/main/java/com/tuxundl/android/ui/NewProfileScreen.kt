@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -23,6 +24,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -30,6 +32,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -79,6 +83,16 @@ fun NewProfileScreen(
     val externals = state.providers
         .filterIsInstance<ProfileProvider.External>()
 
+    // TV initial focus: the subscription URL field is the first
+    // operable control on the page; land the D-pad there at entry
+    // (TV only — phones never steal focus on entry).
+    val urlFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        if (BuildConfig.IS_TV) {
+            runCatching { urlFocusRequester.requestFocus() }
+        }
+    }
+
     Scaffold(
         snackbarHost = { SnackbarHost(state.snackbarHostState) },
         topBar = {
@@ -114,7 +128,9 @@ fun NewProfileScreen(
                             value = url,
                             onValueChange = { url = it },
                             label = stringResource(R.string.onboarding_sub_url),
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(urlFocusRequester),
                         )
                         OutlinedTextField(
                             value = name,
@@ -156,7 +172,10 @@ fun NewProfileScreen(
                     ),
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
-                        if (qrProvider != null) {
+                        // TV: no QR scan entry — a television has
+                        // no camera to point at a code, same gate
+                        // as the album row below.
+                        if (!BuildConfig.IS_TV && qrProvider != null) {
                             ImportEntryRow(
                                 icon = qrProvider.icon,
                                 title = qrProvider.name,
@@ -167,13 +186,7 @@ fun NewProfileScreen(
                                     )
                                 },
                             )
-                            // Divider only when a row follows: on
-                            // TV the album row below is hidden, so
-                            // the file row is the next one (and it
-                            // brings no divider of its own there).
-                            if (!BuildConfig.IS_TV || fileProvider != null) {
-                                ImportDivider()
-                            }
+                            ImportDivider()
                         }
                         // TV Beta: album row hidden — its ML Kit
                         // decoder needs Google Play services to
@@ -252,6 +265,7 @@ private fun ImportEntryRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .tvFocusBorder(RoundedCornerShape(12.dp))
             .clickable { onClick() }
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -290,6 +304,7 @@ private fun ImportEntryRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .tvFocusBorder(RoundedCornerShape(12.dp))
             .clickable { onClick() }
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -326,6 +341,7 @@ private fun ProviderCard(
     TuxunCard(
         modifier = modifier
             .fillMaxWidth()
+            .tvFocusBorder(RoundedCornerShape(TuxunCardCorner))
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = { onLongClick() },

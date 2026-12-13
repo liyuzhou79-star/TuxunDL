@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -42,6 +43,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
@@ -234,6 +237,14 @@ fun SettingsScreen(
     val screenContext = LocalContext.current
     val screenScope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
+    // TV initial focus: the first entry card (Network) is where
+    // the D-pad starts; requested once at entry, TV only.
+    val firstEntryFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        if (BuildConfig.IS_TV) {
+            runCatching { firstEntryFocusRequester.requestFocus() }
+        }
+    }
     val dnsOnMessage = stringResource(R.string.privacy_next_connection)
     val dnsOffMessage = stringResource(
         R.string.privacy_dns_anti_leak_restored,
@@ -294,6 +305,7 @@ fun SettingsScreen(
             SettingsEntryCard(
                 icon = DesignR.drawable.ic_baseline_dns,
                 title = stringResource(DesignR.string.network),
+                modifier = Modifier.focusRequester(firstEntryFocusRequester),
                 onClick = { onRequest(SettingsDesign.Request.StartNetwork) },
             )
             SettingsEntryCard(
@@ -414,7 +426,11 @@ fun SettingsScreen(
             // on any other device the row simply does not exist.
             // 1.7.21: expands/collapses instead of jumping the list.
             AnimatedVisibility(
-                visible = state.appLockEnabled &&
+                // TV: no biometric entry at all — televisions
+                // have no fingerprint/face hardware to offer,
+                // whatever the availability probe reports.
+                visible = !BuildConfig.IS_TV &&
+                    state.appLockEnabled &&
                     state.biometricAvailable,
                 enter = expandVertically() + fadeIn(),
                 exit = shrinkVertically() + fadeOut(),
@@ -510,6 +526,9 @@ fun SettingsScreen(
                 },
                 onClick = { showThresholdDialog = true },
             )
+            // TV: no haptics entries — a television has no
+            // vibration motor to tune.
+            if (!BuildConfig.IS_TV) {
             SettingsSwitchCard(
                 icon = DesignR.drawable.ic_baseline_swap_vert,
                 title = stringResource(R.string.haptics),
@@ -536,6 +555,7 @@ fun SettingsScreen(
                 },
                 onClick = { showHapticsDialog = true },
             )
+            }
 
             SettingsSectionTitle(
                 text = stringResource(R.string.settings_group_data),
@@ -969,11 +989,13 @@ private fun LanguageOptionRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .tvFocusBorder(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
             .padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        RadioButton(selected = selected, onClick = onClick)
+        // Null handler: the row owns the click (one D-pad stop).
+        RadioButton(selected = selected, onClick = null)
         Text(
             text = label,
             style = MaterialTheme.typography.bodyLarge,

@@ -26,6 +26,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
@@ -238,6 +240,9 @@ fun PinPad(
     onBackspace: () -> Unit,
     enabled: Boolean = true,
     modifier: Modifier = Modifier,
+    // TV initial focus: when given, the "1" key carries this
+    // requester so the lock screen can land the D-pad on the pad.
+    firstKeyFocusRequester: FocusRequester? = null,
 ) {
     Column(
         modifier = modifier.alpha(if (enabled) 1f else 0.4f),
@@ -251,7 +256,17 @@ fun PinPad(
         ).forEach { row ->
             Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
                 row.forEach { digit ->
-                    PinKey(label = digit.toString(), enabled = enabled) {
+                    PinKey(
+                        label = digit.toString(),
+                        enabled = enabled,
+                        modifier = if (digit == 1 &&
+                            firstKeyFocusRequester != null
+                        ) {
+                            Modifier.focusRequester(firstKeyFocusRequester)
+                        } else {
+                            Modifier
+                        },
+                    ) {
                         onDigit(digit)
                     }
                 }
@@ -269,13 +284,18 @@ fun PinPad(
 private fun PinKey(
     label: String,
     enabled: Boolean = true,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     Box(
-        modifier = Modifier
+        modifier = modifier
             .size(62.dp)
             .clip(CircleShape)
             .background(MaterialTheme.colorScheme.surfaceVariant)
+            // Remote focus ring (TV): the D-pad position on the
+            // PIN pad must be unmistakable from the sofa; focus
+            // never happens under touch input.
+            .tvFocusBorder(CircleShape, width = 3.dp)
             .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -283,5 +303,115 @@ private fun PinKey(
             text = label,
             style = MaterialTheme.typography.titleLarge,
         )
+    }
+}
+
+/**
+ * Adds [dot] to a pattern selection with the same leap rule as
+ * [PatternPad]: jumping straight over an unvisited middle dot
+ * (row, column or diagonal) selects it first. Already-selected
+ * dots are ignored — a pattern never revisits a dot.
+ */
+fun patternSelectionWithLeap(selected: List<Int>, dot: Int): List<Int> {
+    if (dot in selected) return selected
+    val last = selected.lastOrNull() ?: return listOf(dot)
+    val dRow = abs(dot / 3 - last / 3)
+    val dCol = abs(dot % 3 - last % 3)
+    if ((dRow == 2 && dCol == 0) || (dRow == 0 && dCol == 2) ||
+        (dRow == 2 && dCol == 2)
+    ) {
+        val middle = ((dot / 3 + last / 3) / 2) * 3 +
+            (dot % 3 + last % 3) / 2
+        if (middle !in selected) {
+            return selected + middle + dot
+        }
+    }
+    return selected + dot
+}
+
+/**
+ * Remote-operable pattern pad (TV): the same 3x3 dots as
+ * [PatternPad], but each dot is a focusable click target, so a
+ * D-pad user walks the pattern dot by dot and confirms with OK
+ * instead of dragging. The chosen order is shown as a number in
+ * each selected dot. The caller owns the selection and the
+ * submit/clear buttons; the secret encoding is unchanged
+ * (dot indices in order), so a pattern set by dragging on a
+ * phone opens here dot by dot, and vice versa.
+ */
+@Composable
+fun RemotePatternPad(
+    selected: List<Int>,
+    onDot: (Int) -> Unit,
+    error: Boolean,
+    enabled: Boolean = true,
+    firstDotFocusRequester: FocusRequester? = null,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier.alpha(if (enabled) 1f else 0.4f),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        for (row in 0 until 3) {
+            Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                for (col in 0 until 3) {
+                    val index = row * 3 + col
+                    val order = selected.indexOf(index)
+                    val isSelected = order >= 0
+                    Box(
+                        modifier = Modifier
+                            .size(72.dp)
+                            .then(
+                                if (index == 0 &&
+                                    firstDotFocusRequester != null
+                                ) {
+                                    Modifier.focusRequester(
+                                        firstDotFocusRequester,
+                                    )
+                                } else {
+                                    Modifier
+                                },
+                            )
+                            .clip(CircleShape)
+                            .background(
+                                when {
+                                    isSelected && error ->
+                                        MaterialTheme.colorScheme.errorContainer
+                                    isSelected ->
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    else ->
+                                        MaterialTheme.colorScheme.surfaceVariant
+                                },
+                            )
+                            .tvFocusBorder(CircleShape, width = 3.dp)
+                            .clickable(enabled = enabled) { onDot(index) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (isSelected) {
+                            Text(
+                                text = (order + 1).toString(),
+                                style = MaterialTheme.typography.titleLarge,
+                                color = if (error) {
+                                    MaterialTheme.colorScheme.onErrorContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                },
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(12.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        MaterialTheme.colorScheme
+                                            .onSurfaceVariant,
+                                    ),
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }

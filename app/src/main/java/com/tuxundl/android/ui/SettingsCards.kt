@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -50,6 +51,10 @@ internal fun SettingsEntryCard(
     summary: String? = null,
     trailing: @Composable (() -> Unit)? = null,
     enabled: Boolean = true,
+    // Lets a page attach a TV initial-focus requester to its
+    // first entry; the clickable TuxunCard below already draws
+    // the remote focus border while focused.
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     val content: @Composable () -> Unit = {
@@ -85,11 +90,11 @@ internal fun SettingsEntryCard(
         }
     }
     if (enabled) {
-        TuxunCard(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
+        TuxunCard(onClick = onClick, modifier = modifier.fillMaxWidth()) {
             content()
         }
     } else {
-        TuxunCard(modifier = Modifier.fillMaxWidth()) {
+        TuxunCard(modifier = modifier.fillMaxWidth()) {
             content()
         }
     }
@@ -109,6 +114,9 @@ internal fun SettingsSwitchCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                // Remote focus ring (TV), matching the entry
+                // cards; never appears under touch input.
+                .tvFocusBorder(RoundedCornerShape(TuxunCardCorner))
                 // The whole row toggles, not just the switch itself
                 // (1.7.21); a disabled row does not respond at all.
                 // toggleable(Role.Switch): TalkBack stops once and

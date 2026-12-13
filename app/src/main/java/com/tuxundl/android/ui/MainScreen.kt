@@ -2493,7 +2493,16 @@ private fun DraggableHomeItem(
                         interactionSource = pressInteraction,
                         indication = null,
                         onClick = { onClick?.invoke() },
-                        onLongClick = onEnterEditMode,
+                        // TV: long-press never enters edit mode —
+                        // drag reordering needs a finger, and a
+                        // remote user who landed in edit mode
+                        // could not drag anything back. The brick
+                        // stays a plain click target.
+                        onLongClick = if (BuildConfig.IS_TV) {
+                            null
+                        } else {
+                            onEnterEditMode
+                        },
                     )
                 } else {
                     Modifier

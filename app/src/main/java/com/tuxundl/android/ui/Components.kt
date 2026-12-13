@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
@@ -51,6 +52,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
@@ -94,7 +97,10 @@ fun SubTopBar(
     TopAppBar(
         title = { Text(text = title) },
         navigationIcon = {
-            IconButton(onClick = onBack) {
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier.tvFocusBorder(CircleShape),
+            ) {
                 Icon(
                     painter = painterResource(DesignR.drawable.ic_baseline_arrow_back),
                     contentDescription = stringResource(R.string.a11y_back),
@@ -218,6 +224,10 @@ fun SwitchRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            // Remote focus ring (TV): ripple alone is too faint to
+            // follow from across the room; focus never happens
+            // under touch input, so phones see no change.
+            .tvFocusBorder(RoundedCornerShape(12.dp))
             // Whole row is the switch for TalkBack (Role.Switch +
             // on/off state); ripple kept so touch feedback is unchanged.
             .toggleable(
@@ -270,6 +280,7 @@ fun ValueRow(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .tvFocusBorder(RoundedCornerShape(12.dp))
             .clickable(enabled = enabled) { onClick() }
             .padding(horizontal = 16.dp, vertical = 12.dp),
     ) {
@@ -339,6 +350,7 @@ fun SelectRow(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .tvFocusBorder(RoundedCornerShape(12.dp))
                                 .clickable {
                                     show = false
                                     onSelect(index)
@@ -346,12 +358,12 @@ fun SelectRow(
                                 .padding(vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            // Null handler: the row owns the click,
+                            // so a remote stops once per option
+                            // instead of twice (row + radio).
                             RadioButton(
                                 selected = index == selectedIndex,
-                                onClick = {
-                                    show = false
-                                    onSelect(index)
-                                },
+                                onClick = null,
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(text = text, style = MaterialTheme.typography.bodyLarge)
@@ -841,6 +853,10 @@ fun TuxunSegmentedRow(
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    // TV initial focus: when given, the selected segment (or the
+    // first, while nothing is selected yet) carries this requester
+    // so the page can land the D-pad focus on it at entry.
+    initialFocusRequester: FocusRequester? = null,
 ) {
     val style = LocalAnimStyle.current
     val context = LocalContext.current
@@ -947,6 +963,17 @@ fun TuxunSegmentedRow(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
+                        .then(
+                            if (initialFocusRequester != null &&
+                                index == selectedIndex.coerceAtLeast(0)
+                            ) {
+                                Modifier.focusRequester(
+                                    initialFocusRequester,
+                                )
+                            } else {
+                                Modifier
+                            },
+                        )
                         .clip(RoundedCornerShape(20.dp))
                         // Visible outline while a remote / D-pad
                         // focus sits on this segment (TV Beta);

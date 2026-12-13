@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -51,6 +52,7 @@ fun PasteUrlField(
         modifier = modifier,
         trailingIcon = {
             TextButton(
+                modifier = Modifier.tvFocusBorder(RoundedCornerShape(20.dp)),
                 onClick = {
                     clipboard.getText()?.text
                         ?.takeIf { it.isNotBlank() }
@@ -77,20 +79,23 @@ fun ImportActionsRow(
         modifier = modifier,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        ImportActionButton(
-            iconRes = DesignR.drawable.baseline_qr_code_scanner,
-            label = stringResource(R.string.import_action_scan),
-            onClick = onScan,
-            enabled = enabled,
-            modifier = Modifier.weight(1f),
-        )
+        // TV: the scan entry is hidden too — a television has no
+        // camera to point at a QR code, so the entry could only
+        // ever report an error there.
+        if (!BuildConfig.IS_TV) {
+            ImportActionButton(
+                iconRes = DesignR.drawable.baseline_qr_code_scanner,
+                label = stringResource(R.string.import_action_scan),
+                onClick = onScan,
+                enabled = enabled,
+                modifier = Modifier.weight(1f),
+            )
+        }
         // TV Beta: the album entry is hidden. Its decoder
         // (util/QrDecode.kt) uses the unbundled ML Kit barcode
         // model, which is delivered by Google Play services —
-        // absent on TVs, where the decode could only fail. The
-        // camera entry stays: quickie bundles its model and needs
-        // no Google services (on a camera-less TV it just reports
-        // an error), and file import works everywhere.
+        // absent on TVs, where the decode could only fail. File
+        // import works everywhere and stays.
         if (!BuildConfig.IS_TV) {
             ImportActionButton(
                 iconRes = DesignR.drawable.ic_baseline_image,

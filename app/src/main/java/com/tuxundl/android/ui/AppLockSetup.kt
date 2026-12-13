@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.tuxundl.android.BuildConfig
 import com.tuxundl.android.R
 import com.tuxundl.android.design.store.UiStore
 import com.tuxundl.android.util.AppLock
@@ -76,7 +77,19 @@ fun AppLockSetupDialog(
         mutableStateOf(AppLock.isConfigured(uiStore))
     }
     var step by remember { mutableStateOf(LockStep.Home) }
-    var pendingType by remember { mutableStateOf(uiStore.appLockType) }
+    // TV: pattern is not offered as a new lock type (a remote
+    // cannot drag), so a stored pattern type defaults the picker
+    // to PIN instead of preselecting a hidden option. An existing
+    // pattern lock itself keeps working — see SecretEntry.
+    val defaultPendingType =
+        if (BuildConfig.IS_TV &&
+            uiStore.appLockType == AppLock.TYPE_PATTERN
+        ) {
+            AppLock.TYPE_PIN
+        } else {
+            uiStore.appLockType
+        }
+    var pendingType by remember { mutableStateOf(defaultPendingType) }
     var firstSecret by remember { mutableStateOf("") }
     var relockMinutes by remember {
         mutableStateOf(uiStore.appLockRelockMinutes)
@@ -318,7 +331,7 @@ fun AppLockSetupDialog(
                         } else {
                             Button(
                                 onClick = {
-                                    pendingType = uiStore.appLockType
+                                    pendingType = defaultPendingType
                                     go(LockStep.ChooseType)
                                 },
                                 modifier = Modifier.fillMaxWidth(),
@@ -337,12 +350,17 @@ fun AppLockSetupDialog(
                             text = stringResource(R.string.app_lock_choose_type),
                             style = MaterialTheme.typography.titleMedium,
                         )
-                        LockTypeRow(
-                            title = stringResource(R.string.app_lock_type_pattern),
-                            summary = stringResource(R.string.app_lock_pattern_rule),
-                            selected = pendingType == AppLock.TYPE_PATTERN,
-                            onClick = { pendingType = AppLock.TYPE_PATTERN },
-                        )
+                        // TV: no pattern option — setting one
+                        // needs a dragging finger. PIN and
+                        // password below are remote-operable.
+                        if (!BuildConfig.IS_TV) {
+                            LockTypeRow(
+                                title = stringResource(R.string.app_lock_type_pattern),
+                                summary = stringResource(R.string.app_lock_pattern_rule),
+                                selected = pendingType == AppLock.TYPE_PATTERN,
+                                onClick = { pendingType = AppLock.TYPE_PATTERN },
+                            )
+                        }
                         LockTypeRow(
                             title = stringResource(R.string.app_lock_type_pin),
                             summary = stringResource(R.string.app_lock_pin_rule),
@@ -450,11 +468,13 @@ private fun LockOptionRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .tvFocusBorder(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        RadioButton(selected = selected, onClick = onClick)
+        // Null handler: the row owns the click (one D-pad stop).
+        RadioButton(selected = selected, onClick = null)
         Text(
             text = label,
             style = MaterialTheme.typography.bodyLarge,
@@ -474,11 +494,13 @@ private fun LockTypeRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .tvFocusBorder(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        RadioButton(selected = selected, onClick = onClick)
+        // Null handler: the row owns the click (one D-pad stop).
+        RadioButton(selected = selected, onClick = null)
         Column(modifier = Modifier.padding(start = 8.dp)) {
             Text(
                 text = title,
@@ -512,6 +534,9 @@ private fun SecretEntry(
 ) {
     var pin by remember(type, resetSignal) { mutableStateOf("") }
     var password by remember(type, resetSignal) { mutableStateOf("") }
+    var patternDots by remember(type, resetSignal) {
+        mutableStateOf<List<Int>>(emptyList())
+    }
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -520,6 +545,54 @@ private fun SecretEntry(
     ) {
         when (type) {
             AppLock.TYPE_PATTERN -> {
+                if (BuildConfig.IS_TV) {
+                    // Existing pattern lock on TV (set before, or
+                    // carried over): verify/change/disable must
+                    // not demand a drag. The remote walks the
+                    // same dots in the same order and confirms
+                    // with the action button; the secret encoding
+                    // is identical, so nothing is locked out.
+                    RemotePatternPad(
+                        selected = patternDots,
+                        onDot = { dot ->
+                            val next =
+                                patternSelectionWithLeap(patternDots, dot)
+                            if (next != patternDots) {
+                                patternDots = next
+                                onBuzz()
+                            }
+                        },
+                        error = error,
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                if (patternDots.isNotEmpty()) {
+                                    patternDots = patternDots.dropLast(1)
+                                    onBuzz()
+                                }
+                            },
+                            enabled = patternDots.isNotEmpty(),
+                        ) {
+                            Text(text = "⌫")
+                        }
+                        Button(
+                            onClick = {
+                                if (patternDots.size >= 4) {
+                                    onSubmit(patternDots.joinToString(","))
+                                } else {
+                                    onTooShort()
+                                }
+                            },
+                            enabled = patternDots.size >= 4,
+                        ) {
+                            Text(text = actionLabel)
+                        }
+                    }
+                } else {
                 PatternPad(
                     onPatternComplete = { dots ->
                         if (dots.size >= 4) {
@@ -535,6 +608,7 @@ private fun SecretEntry(
                         .widthIn(max = 280.dp)
                         .fillMaxWidth(),
                 )
+                }
             }
 
             AppLock.TYPE_PIN -> {
