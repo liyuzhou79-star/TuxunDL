@@ -161,11 +161,14 @@ class MainActivity : BaseActivity<MainDesign>() {
 
     override suspend fun main() {
         // 1.7.15: only bind the store when the sampler actually
-        // initialised it. When init failed, dailyTraffic stays
-        // uninitialised and every read goes through
-        // isDailyStoreReady() first — never touch it bare.
-        if (TrafficSampler.isDailyStoreReady()) {
-            dailyTraffic = TrafficSampler.dailyStore
+        // initialised it. 1.7.44 perf A1: init now runs on IO,
+        // so await its readiness instead of assuming the store
+        // already exists; when init failed the await never
+        // completes, dailyTraffic stays uninitialised and every
+        // read goes through the guards — never touch it bare.
+        launch {
+            dailyTraffic = TrafficSampler.awaitDailyStore()
+            refreshDailyState()
         }
         savedConnections = SavedConnectionStore(filesDir.resolve("saved-connections.json"))
 
@@ -961,8 +964,12 @@ class MainActivity : BaseActivity<MainDesign>() {
     private fun refreshDailyState() {
         // 1.7.15: when the sampler never initialised, there is no
         // store to read — leave the zero snapshot alone and let the
-        // traffic views show their empty state.
-        if (!TrafficSampler.isDailyStoreReady()) return
+        // traffic views show their empty state. The isInitialized
+        // check covers A1's async init: the store can be ready
+        // before the await above has bound it here.
+        if (!TrafficSampler.isDailyStoreReady() ||
+            !::dailyTraffic.isInitialized
+        ) return
         // The sampler may finish initialising after main() looked
         // (its init no longer blocks startup); bind on first use
         // instead of touching the lateinit unbound.

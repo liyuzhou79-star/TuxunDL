@@ -8,9 +8,11 @@ import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.widget.RemoteViews
+import androidx.core.content.edit
 import com.tuxundl.android.common.constants.Intents
 import com.tuxundl.android.design.store.UiStore
 import com.tuxundl.android.remote.StatusClient
+import com.tuxundl.android.service.PreferenceProvider
 import com.tuxundl.android.service.store.ServiceStore
 
 /**
@@ -45,6 +47,48 @@ class TuxunWidgetProvider : AppWidgetProvider() {
     }
 
     companion object {
+        /** True when at least one widget is placed (B5 gate). */
+        fun hasWidgets(context: Context): Boolean {
+            val manager = AppWidgetManager.getInstance(context)
+            return manager.getAppWidgetIds(
+                ComponentName(context, TuxunWidgetProvider::class.java),
+            ).isNotEmpty()
+        }
+
+        /**
+         * Persist the sampler's latest rates for the widget in
+         * ONE edit (1.7.44 perf B5; the three ServiceStore
+         * property writes were three separate cross-process
+         * edits every 5 seconds). Same store and keys as
+         * [ServiceStore.widgetUpRate] / widgetDownRate /
+         * widgetUpdatedAt — keep the literals in step with it.
+         */
+        // Cached so the 5-second persist does not rebuild the
+        // multi-process preferences handle every time (the old
+        // ServiceStore delegate held one from sampler init).
+        @Volatile
+        private var cachedPrefs: android.content.SharedPreferences? = null
+
+        fun persistRates(
+            context: Context,
+            upRate: Long,
+            downRate: Long,
+            updatedAt: Long,
+        ) {
+            val prefs = cachedPrefs ?: synchronized(this) {
+                cachedPrefs ?: PreferenceProvider
+                    .createSharedPreferencesFromContext(
+                        context.applicationContext,
+                    )
+                    .also { cachedPrefs = it }
+            }
+            prefs.edit {
+                putLong("widget_up_rate", upRate)
+                putLong("widget_down_rate", downRate)
+                putLong("widget_updated_at", updatedAt)
+            }
+        }
+
         /** Refresh every placed widget (safe to call from any thread). */
         fun requestUpdate(context: Context) {
             val manager = AppWidgetManager.getInstance(context)
@@ -116,7 +160,7 @@ class TuxunWidgetProvider : AppWidgetProvider() {
             // blanked, so a glance at the home screen reveals
             // neither the node nor the traffic.
             val hideDetails = runCatching {
-                ServiceStore(context).privacyHideNotification
+                serviceStore.privacyHideNotification
             }.getOrDefault(false)
             views.setTextViewText(
                 R.id.widget_node,

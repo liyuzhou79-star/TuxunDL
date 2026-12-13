@@ -11,6 +11,7 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /** One day of forwarded traffic, in raw bytes. */
 data class DailyTrafficDay(
@@ -51,6 +52,26 @@ data class HourTrafficBucket(
 internal object TrafficFileIo {
     fun backupFile(file: File): File =
         File(file.parentFile, file.name + ".bak")
+
+    /**
+     * .bak copy throttle (1.7.44 perf B1): the history/daily/
+     * monthly ledgers still rewrite their main file durably
+     * every 10 seconds, but copying the previous file to .bak
+     * (a second full write + fsync) on every one of those
+     * writes bought little — the backup only matters when the
+     * main file is corrupt, and a backup up to a minute old
+     * serves that exactly as well. At most one .bak copy per
+     * file per minute; the first write in a process always
+     * backs up. Keyed by absolute path, writer-process only in
+     * practice.
+     */
+    private const val BACKUP_MIN_INTERVAL_MS = 60_000L
+    private val lastBackupAt = ConcurrentHashMap<String, Long>()
+
+    private fun backupDue(file: File): Boolean {
+        val last = lastBackupAt[file.absolutePath] ?: return true
+        return System.currentTimeMillis() - last >= BACKUP_MIN_INTERVAL_MS
+    }
 
     /** True when [file] exists and parses as a JSON object [accept] likes. */
     private fun parses(file: File, accept: (JSONObject) -> Boolean): JSONObject? =
@@ -104,10 +125,21 @@ internal object TrafficFileIo {
     /**
      * Atomically replace [file] with [text]. When [keepBackup] and
      * the current file is valid JSON, it is first copied to .bak
-     * (a corrupt current file never overwrites a good backup).
+     * (a corrupt current file never overwrites a good backup),
+     * throttled to once a minute per file (B1). When [durable]
+     * is false the tmp file and directory are not fsynced —
+     * tmp+rename still hides partial writes from readers; only
+     * power-loss durability of that one replace is given up,
+     * which is the right trade for the per-second live mirror
+     * and wrong for the ledgers, so they keep the default.
      * Returns false — leaving the old file untouched — on failure.
      */
-    fun writeAtomic(file: File, text: String, keepBackup: Boolean): Boolean {
+    fun writeAtomic(
+        file: File,
+        text: String,
+        keepBackup: Boolean,
+        durable: Boolean = true,
+    ): Boolean {
         val dir = file.parentFile ?: return false
         dir.mkdirs()
         val tmp = File(
@@ -118,9 +150,11 @@ internal object TrafficFileIo {
             FileOutputStream(tmp).use { out ->
                 out.write(text.toByteArray(Charsets.UTF_8))
                 out.flush()
-                out.fd.sync()
+                if (durable) out.fd.sync()
             }
-            if (keepBackup && parses(file) { true } != null) {
+            if (keepBackup && backupDue(file) &&
+                parses(file) { true } != null
+            ) {
                 val backupTmp = File(
                     dir,
                     file.name + ".bak." + UUID.randomUUID().toString() + ".tmp",
@@ -133,6 +167,9 @@ internal object TrafficFileIo {
                     }
                     if (!backupTmp.renameTo(backupFile(file))) {
                         backupTmp.delete()
+                    } else {
+                        lastBackupAt[file.absolutePath] =
+                            System.currentTimeMillis()
                     }
                 } catch (e: Exception) {
                     backupTmp.delete()
@@ -144,7 +181,7 @@ internal object TrafficFileIo {
                 tmp.delete()
                 return false
             }
-            syncDirectory(dir)
+            if (durable) syncDirectory(dir)
             return true
         } catch (e: Exception) {
             Log.w("Write ${file.name} failed: $e")

@@ -61,11 +61,21 @@ class MainApplication : Application() {
         super.onCreate()
 
         val processName = currentProcessName
-        extractGeoFiles()
 
         Log.d("Process $processName started")
 
         if (processName == packageName) {
+            // 1.7.44 perf A11: extract the Geo assets in the UI
+            // process only. Both processes used to run the same
+            // copy check (and, after an upgrade, the same ~15 MB
+            // copy) racing each other. The UI process is the one
+            // every normal flow opens first — including the
+            // first-ever connect — so the files are in place
+            // before the tunnel process needs them, exactly as
+            // before; a headless tile/boot start after an upgrade
+            // now uses the previous Geo files until the app is
+            // next opened, instead of re-copying them itself.
+            extractGeoFiles()
             Remote.launch()
             AppLockManager.attach(this)
             // The UI process only mirrors the sampler's shared

@@ -1,18 +1,26 @@
 package com.tuxundl.android.util
 
 import android.app.Application
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.ServiceConnection
 import android.os.IBinder
+import android.os.PowerManager
 import android.os.SystemClock
 import com.tuxundl.android.TuxunWidgetProvider
 import com.tuxundl.android.common.compat.currentProcessName
+import com.tuxundl.android.common.compat.registerReceiverCompat
+import com.tuxundl.android.common.constants.Intents
+import com.tuxundl.android.common.constants.Permissions
 import com.tuxundl.android.common.log.Log
 import com.tuxundl.android.common.util.intent
 import com.tuxundl.android.core.Clash
 import com.tuxundl.android.core.model.ProxySort
 import com.tuxundl.android.design.store.UiStore
+import com.tuxundl.android.log.CrashLog
 import com.tuxundl.android.remote.StatusClient
 import com.tuxundl.android.service.RemoteService
 import com.tuxundl.android.service.store.ServiceStore
@@ -20,17 +28,20 @@ import com.tuxundl.android.service.remote.IClashManager
 import com.tuxundl.android.service.remote.IRemoteService
 import com.tuxundl.android.service.remote.unwrap
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import org.xmlpull.v1.XmlPullParser
 import java.io.File
 import java.io.FileInputStream
 import java.util.Calendar
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToLong
 
 /** One second of traffic: upload/download rates in bytes per second. */
@@ -137,6 +148,26 @@ object TrafficSampler {
      * always back at [TICK_MS].
      */
     private const val IDLE_TICK_MS = 3_000L
+
+    /**
+     * Idle backoff cap (1.7.44 perf B3): consecutive idle ticks
+     * double the writer/reader idle delay up to this. The tunnel
+     * starting/started/stopped broadcasts poke the loops awake
+     * (see [pokeReceiver]), so recording still begins on the
+     * start event, not up to a backoff period late. The clear
+     * sentinel and the no-history switch have no broadcast, so
+     * while the tunnel is down they are picked up within one
+     * backoff period (the reader guards the clear in the
+     * meantime, as it already did for the 3 s idle tick).
+     */
+    private const val IDLE_TICK_MAX_MS = 30_000L
+
+    /**
+     * Idle cap when the poke receiver could not be registered:
+     * without a start-event poke a 30 s backoff could delay the
+     * start of recording by a whole period, so stay at 10 s.
+     */
+    private const val IDLE_TICK_MAX_NO_POKE_MS = 10_000L
 
     /**
      * Reader cadence while the live file is missing or stale
@@ -254,7 +285,63 @@ object TrafficSampler {
      */
     fun isMonthlyStoreReady(): Boolean = ::monthlyStore.isInitialized
 
-    private var started = false
+    /**
+     * Atomic init guard (1.7.44 perf A1): init() is now called on
+     * the main thread but only schedules the real work on IO, so
+     * re-entry must be decided synchronously and exactly once.
+     * Reset if the async body fails, so a later init() can retry
+     * (the old started=false-on-throw behaviour).
+     */
+    private val initStarted = AtomicBoolean(false)
+
+    /**
+     * Completed once [dailyStore] exists and has loaded (A1):
+     * MainActivity awaits this instead of assuming init() had
+     * already created the store synchronously. Never completed
+     * when init fails — the UI keeps its empty traffic state,
+     * exactly like the old isDailyStoreReady() guard.
+     */
+    private val dailyStoreReady = CompletableDeferred<DailyTrafficStore>()
+
+    /** Suspend until the daily store is ready; see [dailyStoreReady]. */
+    suspend fun awaitDailyStore(): DailyTrafficStore = dailyStoreReady.await()
+
+    /**
+     * Wake signal for both loops (B2/B3): a visibility flip or a
+     * tunnel start/stop broadcast pokes the loop out of its idle
+     * delay (or, for the reader, out of its invisible suspension)
+     * so it runs a round immediately. Conflated: a stale token
+     * only ever causes one extra idempotent round.
+     */
+    private val wake = Channel<Unit>(Channel.CONFLATED)
+
+    /**
+     * UI-process visibility for the reader gate (B2), fed by
+     * [ApplicationObserver]. Starts false: init() registers the
+     * listener synchronously from Application.onCreate, before
+     * any activity can have started, so the first flip to true
+     * is never missed.
+     */
+    @Volatile
+    private var appVisible = false
+
+    private var visibilityListenerRegistered = false
+
+    /** True once the tunnel-event poke receiver is registered (B3). */
+    @Volatile
+    private var pokeReceiverRegistered = false
+
+    private val pokeReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            // Tunnel starting/started/stopped (B3): cut the idle
+            // backoff short so sampling (or the reader mirror)
+            // reacts on the event, not up to 30 s later. The
+            // loops re-check the authoritative state themselves;
+            // this is only a wake-up.
+            wake.trySend(Unit)
+        }
+    }
+
     private lateinit var app: Application
     private lateinit var uiStore: UiStore
 
@@ -400,31 +487,106 @@ object TrafficSampler {
     @Volatile
     private var probeRunning = false
 
+    /**
+     * Probe-parameter parse cache (1.7.44 perf B4): the ui.xml
+     * mtime+length the cached pair was parsed from. Probes never
+     * overlap (probeRunning), so plain vars are enough. The
+     * 15-second probe cadence itself is unchanged.
+     */
+    private var probeParamsStamp = -1L
+    private var probeParamsLength = -1L
+    private var probeParamsCache: Pair<String, ProxySort>? = null
+
+    /**
+     * Start the sampler (1.7.44 perf A1). Called from
+     * MainApplication.onCreate on the main thread; everything
+     * that can block — the cross-process ServiceStore (whose
+     * first read pulls the :background process up), the store
+     * file loads, the clear purge, the session restore — now
+     * runs on the IO scope instead of before the first frame.
+     * Only the cheap, race-sensitive wiring stays synchronous:
+     * the atomic once-guard, the process role, the reader's
+     * visibility listener (registered before any activity can
+     * start, so no visibility flip is missed) and the tunnel
+     * poke receiver. Consumers that need the daily store await
+     * [awaitDailyStore]; everyone else already guards on
+     * [isDailyStoreReady] / the lateinit checks.
+     */
     fun init(application: Application) {
-        if (started) return
+        if (!initStarted.compareAndSet(false, true)) return
         app = application
+
+        // Role by process (1.6.1): the :background process records,
+        // every other process (in practice: the UI) only reads.
+        // The StatusClient poll in the loops is the authoritative
+        // tunnel state; the clash broadcasts only poke the idle
+        // backoff awake (B3), they never decide anything.
+        writer = application.currentProcessName
+            .endsWith(BACKGROUND_PROCESS_SUFFIX)
+
+        if (!writer && !visibilityListenerRegistered) {
+            visibilityListenerRegistered = true
+            // Remote.launch() already attaches the observer in the
+            // UI process; attach is idempotent per Application, so
+            // doing it here too keeps the gate correct regardless
+            // of call order.
+            ApplicationObserver.attach(application)
+            ApplicationObserver.onVisibleChanged { visible ->
+                appVisible = visible
+                wake.trySend(Unit)
+            }
+        }
+        registerPokeReceiver(application)
+
+        scope.launch {
+            try {
+                initAsync(application)
+            } catch (t: Throwable) {
+                // 1.7.15 startup guard, moved with the work: a
+                // sampler that fails to start must not kill the
+                // process. Record it, release the once-guard so a
+                // later init() can retry, and leave dailyStoreReady
+                // uncompleted (empty traffic state in the UI).
+                initStarted.set(false)
+                CrashLog.writeGuard(
+                    application,
+                    step = "TrafficSampler.init",
+                    error = t,
+                )
+                Log.w("TrafficSampler init failed: $t", t)
+            }
+        }
+    }
+
+    /** Tunnel start/stop poke (B3); failure only lowers the idle cap. */
+    private fun registerPokeReceiver(application: Application) {
+        if (pokeReceiverRegistered) return
+        runCatching {
+            application.registerReceiverCompat(
+                pokeReceiver,
+                IntentFilter().apply {
+                    addAction(Intents.ACTION_CLASH_STARTING)
+                    addAction(Intents.ACTION_CLASH_STARTED)
+                    addAction(Intents.ACTION_CLASH_STOPPED)
+                },
+                Permissions.RECEIVE_SELF_BROADCASTS,
+                null,
+            )
+            pokeReceiverRegistered = true
+        }.onFailure {
+            Log.w("TrafficSampler poke receiver failed: $it")
+        }
+    }
+
+    /** The blocking half of [init], on the IO scope (A1). */
+    private fun initAsync(application: Application) {
         uiStore = UiStore(application)
         serviceStore = ServiceStore(application)
         dailyStore = DailyTrafficStore(File(application.filesDir, DAILY_FILE))
         runCatching { dailyStore.load() }
+        dailyStoreReady.complete(dailyStore)
         monthlyStore = MonthlyTrafficStore(File(application.filesDir, MONTHLY_FILE))
         runCatching { monthlyStore.load() }
-        // 1.7.15: only mark started once the stores exist. If a
-        // constructor above throws, started stays false so the next
-        // process start can retry instead of being locked in a
-        // "started but never initialised" state.
-        started = true
-
-        // Role by process (1.6.1): the :background process records,
-        // every other process (in practice: the UI) only reads. The
-        // clash-broadcast hints the 1.5.3 sampler used are gone with
-        // the move — they were delivered in the UI process, which no
-        // longer samples; the StatusClient poll below was always the
-        // authoritative path and now stands alone (a stop+start
-        // inside one polling interval can merge sessions, as it
-        // already could whenever the app was invisible).
-        writer = application.currentProcessName
-            .endsWith(BACKGROUND_PROCESS_SUFFIX)
 
         noHistoryNow = noHistoryFlag()
         if (writer) {
@@ -613,6 +775,7 @@ object TrafficSampler {
     }
 
     private suspend fun loop() {
+        var idleDelayMs = IDLE_TICK_MS
         while (true) {
             val startedAt = SystemClock.elapsedRealtime()
             val active = try {
@@ -623,17 +786,27 @@ object TrafficSampler {
             }
             // Audit #204: sampling keeps the 1-second cadence
             // (step duration counted, so the period does not drift
-            // past a second by the step's own IPC time); a down
-            // tunnel idles at IDLE_TICK_MS instead of waking every
-            // second to re-check switches and provider state.
-            delay(
-                if (active) {
-                    val elapsed = SystemClock.elapsedRealtime() - startedAt
-                    (TICK_MS - elapsed).coerceIn(100L, TICK_MS)
+            // past a second by the step's own IPC time).
+            // 1.7.44 perf B3: a down tunnel backs off from
+            // IDLE_TICK_MS, doubling per idle round up to the cap
+            // instead of waking every 3 s forever; the tunnel
+            // starting/started broadcast pokes the delay awake,
+            // so recording still begins on the start event.
+            val delayMs = if (active) {
+                idleDelayMs = IDLE_TICK_MS
+                val elapsed = SystemClock.elapsedRealtime() - startedAt
+                (TICK_MS - elapsed).coerceIn(100L, TICK_MS)
+            } else {
+                val current = idleDelayMs
+                val cap = if (pokeReceiverRegistered) {
+                    IDLE_TICK_MAX_MS
                 } else {
-                    IDLE_TICK_MS
-                },
-            )
+                    IDLE_TICK_MAX_NO_POKE_MS
+                }
+                idleDelayMs = (idleDelayMs * 2).coerceAtMost(cap)
+                current
+            }
+            withTimeoutOrNull(delayMs) { wake.receive() }
         }
     }
 
@@ -870,6 +1043,18 @@ object TrafficSampler {
                 "shared_prefs/ui.xml",
             )
             if (!prefsFile.exists()) return fallback
+            // B4: re-parsing ui.xml every 15 s bought nothing when
+            // the UI process had not touched it; the file is
+            // commit-written, so mtime+length identifies a change.
+            val stamp = prefsFile.lastModified()
+            val length = prefsFile.length()
+            probeParamsCache?.let { cached ->
+                if (stamp == probeParamsStamp &&
+                    length == probeParamsLength
+                ) {
+                    return cached
+                }
+            }
             var url: String? = null
             var sort: ProxySort? = null
             FileInputStream(prefsFile).use { input ->
@@ -893,7 +1078,11 @@ object TrafficSampler {
                     event = parser.next()
                 }
             }
-            (url ?: fallback.first) to (sort ?: fallback.second)
+            val parsed = (url ?: fallback.first) to (sort ?: fallback.second)
+            probeParamsStamp = stamp
+            probeParamsLength = length
+            probeParamsCache = parsed
+            parsed
         } catch (e: Exception) {
             Log.w("TrafficSampler fresh probe params failed: $e")
             fallback
@@ -1244,15 +1433,35 @@ object TrafficSampler {
 
         // Persist the latest rates for the home-screen widget,
         // throttled to one write every 5 seconds.
+        // 1.7.44 perf B5: skip the writes entirely when nobody
+        // can see them — no widget placed, hide-details on (the
+        // provider blanks the rates anyway), or the screen off.
+        // The stale widgetUpdatedAt makes the provider blank the
+        // rates after 30 s, and the first tick after the screen
+        // comes back writes and refreshes as before. When it
+        // does write, the three keys go in one edit.
         widgetTickCount++
-        if (widgetTickCount % 5 == 0) {
-            serviceStore.widgetUpRate = upRate
-            serviceStore.widgetDownRate = downRate
-            serviceStore.widgetUpdatedAt = System.currentTimeMillis()
+        if (widgetTickCount % 5 == 0 && widgetVisible()) {
+            TuxunWidgetProvider.persistRates(
+                app,
+                upRate,
+                downRate,
+                System.currentTimeMillis(),
+            )
             TuxunWidgetProvider.requestUpdate(app)
         }
 
         publish(upRate, downRate)
+    }
+
+    /** B5 gate: is there a widget anyone could currently see? */
+    private fun widgetVisible(): Boolean {
+        val power = app.getSystemService(Context.POWER_SERVICE)
+            as? PowerManager
+        if (power != null && !power.isInteractive) return false
+        if (!TuxunWidgetProvider.hasWidgets(app)) return false
+        return !runCatching { serviceStore.privacyHideNotification }
+            .getOrDefault(false)
     }
 
     private fun publish(upRate: Long, downRate: Long) {
@@ -1296,16 +1505,27 @@ object TrafficSampler {
     private fun monthlyFile() = File(app.filesDir, MONTHLY_FILE)
 
     /**
-     * Durable atomic write (audit #180/#181): unique tmp name,
-     * fd.sync() before rename, directory sync after, .bak of the
-     * previous good file for everything except the per-tick live
-     * file, and no in-place truncating fallback on rename failure.
+     * Atomic write (audit #180/#181): unique tmp name, rename
+     * over the target, .bak of the previous good file for
+     * everything except the per-tick live file, and no in-place
+     * truncating fallback on rename failure.
+     *
+     * 1.7.44 perf B1: the live mirror file is rewritten every
+     * second and the reader already treats a missing/stale/
+     * torn one as "writer gone" (with .bak fallback on read),
+     * so it skips the fd + directory fsync — tmp+rename still
+     * guarantees readers never see a half-written page. The
+     * history/daily/monthly ledgers keep the full durable
+     * write on their unchanged 10-second cadence; only their
+     * .bak copy is throttled (in TrafficFileIo).
      */
     private fun writeAtomic(file: File, text: String) {
+        val isLive = file.name == LIVE_FILE
         TrafficFileIo.writeAtomic(
             file,
             text,
-            keepBackup = file.name != LIVE_FILE,
+            keepBackup = !isLive,
+            durable = !isLive,
         )
     }
 
@@ -1549,7 +1769,18 @@ object TrafficSampler {
     // ------------------------------------------------------------------
 
     private suspend fun readerLoop() {
+        var idleDelayMs = READER_IDLE_TICK_MS
         while (true) {
+            // 1.7.44 perf B2: nobody can see the mirror while the
+            // app is invisible, so suspend instead of parsing the
+            // live file every second with the screen off. The
+            // visibility flip pokes [wake], so becoming visible
+            // runs a round immediately; a tunnel poke while
+            // invisible just re-checks and keeps waiting.
+            if (!appVisible) {
+                wake.receive()
+                continue
+            }
             val startedAt = SystemClock.elapsedRealtime()
             val fresh = try {
                 readerStep()
@@ -1561,16 +1792,24 @@ object TrafficSampler {
             // 1-second cadence (step duration counted); a missing
             // or stale one idles — the writer is gone, and
             // re-reading its last file every second only burns
-            // wakeups. The first fresh tick after an idle stretch
-            // is at most READER_IDLE_TICK_MS late.
-            delay(
-                if (fresh) {
-                    val elapsed = SystemClock.elapsedRealtime() - startedAt
-                    (TICK_MS - elapsed).coerceIn(100L, TICK_MS)
+            // wakeups. B3: that idle delay backs off like the
+            // writer's (5 s doubling to the same cap); becoming
+            // visible or a tunnel start pokes it awake at once.
+            val delayMs = if (fresh) {
+                idleDelayMs = READER_IDLE_TICK_MS
+                val elapsed = SystemClock.elapsedRealtime() - startedAt
+                (TICK_MS - elapsed).coerceIn(100L, TICK_MS)
+            } else {
+                val current = idleDelayMs
+                val cap = if (pokeReceiverRegistered) {
+                    IDLE_TICK_MAX_MS
                 } else {
-                    READER_IDLE_TICK_MS
-                },
-            )
+                    IDLE_TICK_MAX_NO_POKE_MS
+                }
+                idleDelayMs = (idleDelayMs * 2).coerceAtMost(cap)
+                current
+            }
+            withTimeoutOrNull(delayMs) { wake.receive() }
         }
     }
 
