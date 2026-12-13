@@ -162,22 +162,40 @@ private fun logCrash(error: Throwable) {
 }
 
 /**
- * Linux desktop notification through notify-send (libnotify),
- * for the two events a hidden-to-tray user would otherwise
- * never see: the core dying and a connect failing. Silent
- * degradation by design — no notify-send installed, no
- * notification daemon, a non-Linux platform: all just do
- * nothing, the in-app note still carries the same words.
+ * Desktop notification for the events a hidden-to-tray user
+ * would otherwise never see: the core dying and a connect
+ * failing. Linux goes through notify-send (libnotify), macOS
+ * through osascript's display notification. Silent degradation
+ * by design — no notify-send installed, no notification
+ * daemon, osascript refusing, Windows: all just do nothing,
+ * the in-app note still carries the same words.
  */
-private fun notifyLinux(title: String, body: String) {
-    if (!Platform.isLinux) return
-    runCatching {
-        ProcessBuilder(
-            "notify-send",
-            "--app-name=TuxunDL",
-            title,
-            body.replace('\n', ' ').take(240),
-        ).redirectErrorStream(true).start()
+private fun notifyDesktop(title: String, body: String) {
+    val text = body.replace('\n', ' ').take(240)
+    when {
+        Platform.isLinux -> runCatching {
+            ProcessBuilder(
+                "notify-send",
+                "--app-name=TuxunDL",
+                title,
+                text,
+            ).redirectErrorStream(true).start()
+        }
+        Platform.isMac -> runCatching {
+            // AppleScript string literals: backslash and quote
+            // are the escapes that matter; the text is already
+            // single-line and length-capped above.
+            fun quoted(value: String): String =
+                "\"" + value.replace("\\", "\\\\")
+                    .replace("\"", "\\\"") + "\""
+            ProcessBuilder(
+                "/usr/bin/osascript",
+                "-e",
+                "display notification " + quoted(text) +
+                    " with title " + quoted(title),
+            ).redirectErrorStream(true).start()
+        }
+        else -> Unit
     }
 }
 
@@ -377,9 +395,13 @@ private object SingleInstance {
 }
 
 /**
- * Linux single instance (#1's counterpart; Windows keeps its
- * named mutex above, macOS is untouched): an exclusive file
- * lock held for the life of the process. The lock file lives
+ * Linux/macOS single instance (#1's counterpart; Windows keeps
+ * its named mutex above): an exclusive file lock held for the
+ * life of the process. On macOS this is what stops a second
+ * launch — LaunchAgent starting the binary directly, open -n,
+ * a copied .app — from treating the first instance's core as
+ * an orphan and fighting it over settings and the proxy.
+ * The lock file lives
  * in the DEFAULT data dir, deliberately decoupled from a
  * user-chosen data dir — the pointer to a custom dir lives in
  * the default dir too, and a second launch must find the same
@@ -391,7 +413,7 @@ private object SingleInstance {
  * even be attempted (unwritable default dir) fails open like
  * the Windows mutex: a broken lock must never brick startup.
  */
-private object LinuxSingleInstance {
+private object PosixSingleInstance {
     // Held for the life of the process; closing either would
     // release the lock. The references themselves are the lock.
     @Suppress("unused")
@@ -509,12 +531,18 @@ private fun startWatchdogThread() {
                     bringToFrontRequests.value++
                 }
             }
-            // #2's tray-loss check below runs on Windows and
-            // Linux (a Linux tray host restarting wipes icons
-            // the same way Explorer does); the taskbar-handle
-            // signal is Windows-only, macOS keeps its old
-            // behaviour of no watchdog rebuild.
-            if (!Platform.isWindows && !Platform.isLinux) continue
+            // #2's tray-loss check below runs on all three
+            // platforms (a Linux tray host restarting wipes
+            // icons the same way Explorer does, and a lost Mac
+            // menu-bar icon rebuilds the same way); only the
+            // taskbar-handle signal is Windows-only. The
+            // bring-to-front consumer above runs everywhere, so
+            // a Mac second launch wakes this instance too.
+            if (!Platform.isWindows && !Platform.isLinux &&
+                !Platform.isMac
+            ) {
+                continue
+            }
             // #2: Explorer restarts hand out a new Shell_TrayWnd.
             if (Platform.isWindows) runCatching {
                 val hwnd = Win32.user32?.FindWindowA("Shell_TrayWnd", null)
@@ -538,7 +566,7 @@ private fun startWatchdogThread() {
                 if (java.awt.SystemTray.isSupported()) {
                     val icons =
                         java.awt.SystemTray.getSystemTray().trayIcons
-                    val ours = if (Platform.isLinux) {
+                    val ours = if (Platform.isLinux || Platform.isMac) {
                         icons.isNotEmpty()
                     } else {
                         icons.any {
@@ -610,6 +638,66 @@ fun main(args: Array<String>) {
     }
 }
 
+/**
+ * macOS Dock reopen + Cmd+Q handling, installed reflectively:
+ * com.apple.eawt exists only in the macOS JDK, so a direct
+ * reference would break the Windows/Linux compiles of this
+ * shared source tree. AppReopened (clicking the Dock icon
+ * while the window is hidden to the menu bar) shows the
+ * window again. The QuitHandler routes Cmd+Q / Dock Quit
+ * through the same stop-first path as the tray's 退出 item:
+ * [onQuit] returns true only when the core stopped, and only
+ * then is the quit performed; a failed stop cancels the quit
+ * and [onQuit] has already surfaced the window with the note.
+ * Any reflection failure just leaves the old behaviour
+ * (shutdown hook backstop) and is logged, never fatal.
+ */
+private fun installMacAppHandlers(
+    onReopen: () -> Unit,
+    onQuit: () -> Boolean,
+) {
+    if (!Platform.isMac) return
+    runCatching {
+        val appClass = Class.forName("com.apple.eawt.Application")
+        val app = appClass.getMethod("getApplication").invoke(null)
+        val reopenInterface =
+            Class.forName("com.apple.eawt.AppReopenedListener")
+        val reopenListener = java.lang.reflect.Proxy.newProxyInstance(
+            reopenInterface.classLoader,
+            arrayOf(reopenInterface),
+        ) { _, method, _ ->
+            if (method.name == "appReopened") onReopen()
+            null
+        }
+        appClass.getMethod(
+            "addAppEventListener",
+            Class.forName("com.apple.eawt.AppEventListener"),
+        ).invoke(app, reopenListener)
+        val quitInterface = Class.forName("com.apple.eawt.QuitHandler")
+        val quitResponseClass =
+            Class.forName("com.apple.eawt.QuitResponse")
+        val quitHandler = java.lang.reflect.Proxy.newProxyInstance(
+            quitInterface.classLoader,
+            arrayOf(quitInterface),
+        ) { _, method, args ->
+            if (method.name == "handleQuitRequestWith") {
+                val response = args?.getOrNull(1)
+                val stopped = runCatching { onQuit() }
+                    .getOrDefault(false)
+                val answer = if (stopped) "performQuit" else "cancelQuit"
+                runCatching {
+                    quitResponseClass.getMethod(answer).invoke(response)
+                }
+            }
+            null
+        }
+        appClass.getMethod("setQuitHandler", quitInterface)
+            .invoke(app, quitHandler)
+    }.onFailure {
+        logApp("Mac Dock 重开/Cmd+Q 处理没装上，退回关闭收尾兜底：${it.message}")
+    }
+}
+
 private fun runMain(args: Array<String>) {
     // #24: autostart entries pass --minimized so signing in lands
     // in the tray instead of popping the main window; a manual
@@ -651,31 +739,39 @@ private fun runMain(args: Array<String>) {
         Elevation.clearHandoffFiles()
     }
 
-    // Linux #1: same promise as the Windows mutex — a second
-    // launch wakes the running window and exits; it never
-    // starts a second core, tray icon or settings writer.
-    if (Platform.isLinux) {
-        if (!LinuxSingleInstance.tryAcquire()) {
-            LinuxSingleInstance.requestBringToFront()
+    // Linux/macOS #1: same promise as the Windows mutex — a
+    // second launch writes bring-to-front.request for the
+    // running instance's watchdog, wakes its window and exits;
+    // it never starts a second core, tray icon or settings
+    // writer, and never mistakes the first core for an orphan.
+    if (Platform.isLinux || Platform.isMac) {
+        if (!PosixSingleInstance.tryAcquire()) {
+            PosixSingleInstance.requestBringToFront()
             return
         }
-        LinuxSingleInstance.clearStaleBringToFrontRequest()
+        PosixSingleInstance.clearStaleBringToFrontRequest()
     }
 
-    // Linux desktops without a system tray (stock GNOME /
-    // Wayland without an indicator extension): hiding the
-    // window there strands the app with no way back, so
-    // close-to-tray is disabled and --minimized degrades to
-    // showing the window (both below). Probed once at startup.
-    // Windows and macOS keep their exact old behaviour — the
-    // flag is forced true there whatever AWT reports.
-    val traySupported = !Platform.isLinux ||
+    // Desktops without a system tray / menu-bar icon (stock
+    // GNOME / Wayland without an indicator extension on Linux;
+    // a Mac where AWT reports no tray): hiding the window there
+    // strands the app with no way back, so close-to-tray is
+    // disabled and --minimized degrades to showing the window
+    // (both below). Probed once at startup. Windows keeps its
+    // exact old behaviour — the flag is forced true there
+    // whatever AWT reports.
+    val traySupported = Platform.isWindows ||
         runCatching { java.awt.SystemTray.isSupported() }
             .getOrDefault(false)
-    if (Platform.isLinux && !traySupported) {
+    if (!Platform.isWindows && !traySupported) {
         logApp(
-            "这台 Linux 桌面没有系统托盘：关闭窗口将直接退出，" +
-                "--minimized 自启也会直接显示窗口",
+            if (Platform.isMac) {
+                "这台 Mac 没有可用的菜单栏图标：关闭窗口将直接退出，" +
+                    "--minimized 自启也会直接显示窗口"
+            } else {
+                "这台 Linux 桌面没有系统托盘：关闭窗口将直接退出，" +
+                    "--minimized 自启也会直接显示窗口"
+            },
         )
     }
 
@@ -703,8 +799,13 @@ private fun runMain(args: Array<String>) {
                 val stopped = runCatching { CoreBridge.stopOrphanCore() }
                     .getOrDefault(false)
                 if (!stopped) {
-                    orphanCoreNote = "上次残留的核心进程停不掉（端口还被占着），" +
-                        "请手动结束 mihomo 进程后再点连接"
+                    // A refusal (the listener is not verified as
+                    // our core) carries its own wording: telling
+                    // the user to kill mihomo would be wrong
+                    // when the port belongs to another program.
+                    orphanCoreNote = CoreBridge.lastOrphanRefusal
+                        ?: ("上次残留的核心进程停不掉（端口还被占着），" +
+                            "请手动结束 mihomo 进程后再点连接")
                 }
             }
             javax.swing.JOptionPane.NO_OPTION -> {
@@ -839,6 +940,28 @@ private fun runMain(args: Array<String>) {
         if (bringToFrontRequests.value > 0) windowVisible = true
     }
 
+    // macOS: Dock-icon reopen shows the window; Cmd+Q / Dock
+    // Quit go through the tray exit's stop-first path — quit
+    // only when the core stopped, otherwise cancel the quit,
+    // bring the window up and say why (same note as the tray).
+    DisposableEffect(Unit) {
+        installMacAppHandlers(
+            onReopen = { windowVisible = true },
+            onQuit = {
+                if (CoreBridge.stop()) {
+                    saveWindowGeometryNow()
+                    true
+                } else {
+                    stopFailedNote =
+                        "核心没停掉，还在运行，可以再点一次断开"
+                    windowVisible = true
+                    false
+                }
+            },
+        )
+        onDispose { }
+    }
+
     // #12: live traffic state, sampled at this top level (next to
     // the tray poll) so leaving the home page — or hiding the
     // window — no longer stops sampling. The home page only reads
@@ -936,7 +1059,7 @@ private fun runMain(args: Array<String>) {
                     // Hidden to the tray, the home-page note is
                     // invisible; Linux gets a desktop
                     // notification with the same words.
-                    notifyLinux(
+                    notifyDesktop(
                         "TuxunDL 核心已退出",
                         coreDiedNote ?: "核心已退出，请重新连接",
                     )
@@ -1043,7 +1166,10 @@ private fun runMain(args: Array<String>) {
             CoreBridge.running -> "TuxunDL — 已连接"
             else -> "TuxunDL — 未连接"
         },
-        onAction = { windowVisible = true },
+        // On macOS a menu-bar click only opens the menu; the
+        // window toggle is not installed there (below), and the
+        // action must not also pop the window up behind it.
+        onAction = { if (!Platform.isMac) windowVisible = true },
         menu = {
             Item(
                 text = "打开主界面",
@@ -1188,9 +1314,11 @@ private fun runMain(args: Array<String>) {
         }
         finder.isDaemon = true
         finder.name = "tray-click-toggle"
-        // No tray (Linux probe): there is no icon to find, and
-        // polling for one would only log a misleading failure.
-        if (traySupported) finder.start()
+        // No tray (Linux/Mac probe): there is no icon to find,
+        // and polling for one would only log a misleading
+        // failure. macOS menu-bar icons only open their menu
+        // on click, so the window toggle is not installed.
+        if (traySupported && !Platform.isMac) finder.start()
         onDispose {
             disposed.set(true)
             trayIcon?.removeMouseListener(listener)
@@ -1298,13 +1426,13 @@ private fun runMain(args: Array<String>) {
             } else {
                 autoConnectNote = CoreBridge.lastStartError
                     ?: "自动连接失败，细节在日志页"
-                notifyLinux("TuxunDL 自动连接失败", autoConnectNote!!)
+                notifyDesktop("TuxunDL 自动连接失败", autoConnectNote!!)
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
             autoConnectNote = "自动连接失败（${e.message}），细节在日志页"
-            notifyLinux("TuxunDL 自动连接失败", autoConnectNote!!)
+            notifyDesktop("TuxunDL 自动连接失败", autoConnectNote!!)
         } finally {
             autoConnectBusy = false
         }
@@ -1749,7 +1877,7 @@ private fun HomePage(
                                         ?: "核心启动失败，细节在日志页"
                                 }
                                 if (!ok) {
-                                    notifyLinux(
+                                    notifyDesktop(
                                         "TuxunDL 连接失败",
                                         statusNote!!,
                                     )

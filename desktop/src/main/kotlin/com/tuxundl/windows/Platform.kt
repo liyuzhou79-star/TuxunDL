@@ -39,7 +39,7 @@ object Platform {
      */
     fun openInFileManager(dir: File): Boolean = when {
         isLinux -> runHelper("xdg-open", dir.absolutePath)
-        isMac -> runHelper("open", dir.absolutePath)
+        isMac -> runHelper("/usr/bin/open", dir.absolutePath)
         else -> runCatching {
             val desktop = java.awt.Desktop.getDesktop()
             check(
@@ -63,7 +63,7 @@ object Platform {
         if (uri.scheme != "http" && uri.scheme != "https") return false
         return when {
             isLinux -> runHelper("xdg-open", url)
-            isMac -> runHelper("open", url)
+            isMac -> runHelper("/usr/bin/open", url)
             else -> runCatching {
                 val desktop = java.awt.Desktop.getDesktop()
                 check(
@@ -103,7 +103,43 @@ object Platform {
      * then just keep the current folder and say so, never fail
      * silently.
      */
-    fun pickDirectory(title: String): File? = runCatching {
+    fun pickDirectory(title: String): File? {
+        if (isMac) return pickDirectoryMac(title)
+        return pickDirectorySwing(title)
+    }
+
+    /**
+     * macOS native folder chooser: AWT's FileDialog with the
+     * apple.awt.fileDialogForDirectories property picks folders
+     * in the real Finder-style dialog instead of Swing's
+     * cross-platform one. The property is restored afterwards so
+     * no later file dialog inherits folder mode. Null on cancel.
+     * Windows/Linux keep the Swing chooser below, untouched.
+     */
+    private fun pickDirectoryMac(title: String): File? = runCatching {
+        val key = "apple.awt.fileDialogForDirectories"
+        val previous = System.getProperty(key)
+        System.setProperty(key, "true")
+        try {
+            val dialog = java.awt.FileDialog(
+                null as java.awt.Frame?,
+                title,
+                java.awt.FileDialog.LOAD,
+            )
+            dialog.isVisible = true
+            val dir = dialog.directory
+            val file = dialog.file
+            if (dir != null && file != null) File(dir, file) else null
+        } finally {
+            if (previous == null) {
+                System.clearProperty(key)
+            } else {
+                System.setProperty(key, previous)
+            }
+        }
+    }.getOrNull()
+
+    private fun pickDirectorySwing(title: String): File? = runCatching {
         val chooser = javax.swing.JFileChooser().apply {
             dialogTitle = title
             fileSelectionMode = javax.swing.JFileChooser.DIRECTORIES_ONLY

@@ -15,9 +15,11 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 
 /**
- * User settings for the Windows edition, stored as plain JSON in the
- * app data folder. Deliberately tiny: connection mode and ports. The
- * home page reads these when connecting.
+ * User settings for the desktop editions (Windows, Linux, Mac),
+ * stored as plain JSON in the app data folder. Deliberately tiny:
+ * connection mode and ports. The home page reads these when
+ * connecting; platform differences (autostart entries, TUN
+ * availability) branch on [Platform] inside this store.
  */
 object SettingsStore {
 
@@ -63,9 +65,12 @@ object SettingsStore {
      * does not support ATOMIC_MOVE.
      */
     private fun writeTextAtomic(text: String) {
-        CoreBridge.workDir.mkdirs()
+        // 0700 data dir on Linux/macOS, plain mkdirs on Windows.
+        CoreBridge.ensurePrivateDir(CoreBridge.workDir)
         val tmp = File(CoreBridge.workDir, "settings.json.tmp")
         tmp.writeText(text)
+        // 0600 before the rename on Linux/macOS, no-op on Windows.
+        CoreBridge.setPrivateFilePermissions(tmp)
         val moved = runCatching {
             Files.move(
                 tmp.toPath(), file.toPath(),
@@ -80,6 +85,8 @@ object SettingsStore {
         }
         if (moved.isFailure) {
             log("settings.json 原子写入失败：${moved.exceptionOrNull()?.message}")
+        } else {
+            CoreBridge.setPrivateFilePermissions(file)
         }
     }
 
@@ -97,9 +104,18 @@ object SettingsStore {
         }
     }
 
-    /** TUN mode on/off; system proxy is the default mode. */
+    /**
+     * TUN mode on/off; system proxy is the default mode. macOS
+     * has no TUN support, so it always reads off there — a value
+     * restored from a Windows/Linux backup must not switch a Mac
+     * into a mode that cannot connect.
+     */
     fun tunMode(): Boolean =
-        read()["tunMode"]?.jsonPrimitive?.booleanOrNull ?: false
+        if (Platform.isMac) {
+            false
+        } else {
+            read()["tunMode"]?.jsonPrimitive?.booleanOrNull ?: false
+        }
 
     fun setTunMode(value: Boolean) {
         write(mapOf("tunMode" to kotlinx.serialization.json.JsonPrimitive(value)))
@@ -130,15 +146,28 @@ object SettingsStore {
      * X-GNOME-Autostart-enabled=false) without this app knowing,
      * and the switch must show what will actually happen at
      * sign-in. A broken entry (Exec target gone) also reads as
-     * off; toggling it on rewrites the entry. Windows and macOS
-     * keep reading the stored value, as before.
+     * off; toggling it on rewrites the entry. macOS reads the
+     * LaunchAgent plist the same way (present, ProgramArguments
+     * target executable, not disabled in the system's login
+     * items). Windows keeps reading the stored value, as before.
      */
-    fun autoStart(): Boolean =
-        if (Platform.isLinux) {
+    fun autoStart(): Boolean = when {
+        Platform.isLinux ->
             linuxAutoStartState() == LinuxAutoStartState.ENABLED
-        } else {
-            storedAutoStart()
-        }
+        Platform.isMac -> macAutoStartEnabled()
+        else -> storedAutoStart()
+    }
+
+    /**
+     * Why the last macOS autostart apply failed, in user-facing
+     * words (e.g. the app is still running from the install
+     * image), for the settings page note. Null when it succeeded
+     * or on other platforms, whose callers keep their generic
+     * failure wording.
+     */
+    @Volatile
+    var lastAutoStartError: String? = null
+        private set
 
     /** The persisted autoStart value, without consulting the system. */
     private fun storedAutoStart(): Boolean =
@@ -166,6 +195,10 @@ object SettingsStore {
     fun refreshAutoStartEntry() {
         if (Platform.isLinux) {
             refreshAutoStartLinux()
+            return
+        }
+        if (Platform.isMac) {
+            refreshAutoStartMac()
             return
         }
         if (storedAutoStart() && !applyAutoStart(true)) {
@@ -534,7 +567,18 @@ object SettingsStore {
     /** Replace all settings at once, for backup restore. */
     fun restore(snapshot: kotlinx.serialization.json.JsonObject) {
         synchronized(lock) {
-            writeTextAtomic(snapshot.toString())
+            // A backup from Windows/Linux may carry tunMode=true;
+            // macOS cannot run TUN, so the restored value is
+            // forced off instead of stranding the next connect.
+            val effective = if (Platform.isMac) {
+                kotlinx.serialization.json.JsonObject(
+                    snapshot + ("tunMode" to
+                        kotlinx.serialization.json.JsonPrimitive(false)),
+                )
+            } else {
+                snapshot
+            }
+            writeTextAtomic(effective.toString())
             // The system autostart entry is a side effect of its
             // setting; re-apply it so a restored value actually
             // takes hold. #66: a failure is logged, not fatal —
@@ -877,6 +921,175 @@ object SettingsStore {
         }.getOrElse { false }
     }
 
+    /** The LaunchAgent plist file for macOS autostart. */
+    private fun macAutoStartEntryFile(): File = File(
+        File(System.getProperty("user.home"), "Library/LaunchAgents"),
+        "com.tuxundl.mac.plist",
+    )
+
+    /** Escape [value] for XML text content in the plist. */
+    private fun xmlEscape(value: String): String = buildString {
+        for (ch in value) {
+            when (ch) {
+                '&' -> append("&amp;")
+                '<' -> append("&lt;")
+                '>' -> append("&gt;")
+                '"' -> append("&quot;")
+                '\'' -> append("&apos;")
+                else -> append(ch)
+            }
+        }
+    }
+
+    /** Undo [xmlEscape] (and numeric entities) when reading back. */
+    private fun xmlUnescape(value: String): String =
+        value.replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&apos;", "'")
+            .replace(Regex("&#(\\d+);")) { match ->
+                match.groupValues[1].toIntOrNull()
+                    ?.let { it.toChar().toString() } ?: match.value
+            }
+            .replace("&amp;", "&")
+
+    /**
+     * The <string> values of one plist [key]: the single string
+     * after <key>Label</key>, or every string inside the
+     * <array> after <key>ProgramArguments</key>. Null when the
+     * key (or its value) is absent — a plist we cannot parse
+     * this far is not one we may call enabled or verified.
+     */
+    private fun macPlistStringValues(
+        text: String,
+        key: String,
+    ): List<String>? {
+        val keyAt = text.indexOf("<key>$key</key>")
+        if (keyAt < 0) return null
+        val rest = text.substring(keyAt)
+        val arrayAt = rest.indexOf("<array>")
+        val stringAt = rest.indexOf("<string>")
+        return if (arrayAt >= 0 && (stringAt < 0 || arrayAt < stringAt)) {
+            val arrayEnd = rest.indexOf("</array>", arrayAt)
+            if (arrayEnd < 0) {
+                null
+            } else {
+                Regex("<string>(.*?)</string>", RegexOption.DOT_MATCHES_ALL)
+                    .findAll(rest.substring(arrayAt, arrayEnd))
+                    .map { xmlUnescape(it.groupValues[1]) }
+                    .toList()
+            }
+        } else if (stringAt >= 0) {
+            val stringEnd = rest.indexOf("</string>", stringAt)
+            if (stringEnd < 0) {
+                null
+            } else {
+                listOf(
+                    xmlUnescape(
+                        rest.substring(stringAt + "<string>".length, stringEnd),
+                    ),
+                )
+            }
+        } else {
+            null
+        }
+    }
+
+    /**
+     * True when the system login-items database says our
+     * LaunchAgent is disabled (the user switched it off in
+     * System Settings while the plist stayed on disk), read
+     * from `launchctl print-disabled gui/<uid>`. Best-effort:
+     * any failure — no launchctl answer, an unrecognised output
+     * shape — reads as "not known disabled" and the plist
+     * itself stays the truth. That boundary is deliberate:
+     * refresh never rewrites an existing plist (see
+     * [refreshAutoStartMac]), so a disable this probe cannot
+     * see is still never silently overridden; only the switch
+     * may then show on while the system keeps it off.
+     */
+    private fun macAutoStartDisabledBySystem(): Boolean = runCatching {
+        val uid = Elevation.effectiveUid() ?: return@runCatching false
+        val process = ProcessBuilder(
+            "/bin/launchctl", "print-disabled", "gui/$uid",
+        ).redirectErrorStream(true).start()
+        val captured = StringBuilder()
+        val drain = Thread {
+            runCatching {
+                process.inputStream.bufferedReader().forEachLine { line ->
+                    synchronized(captured) { captured.appendLine(line) }
+                }
+            }
+        }
+        drain.isDaemon = true
+        drain.start()
+        val finished = process.waitFor(
+            5, java.util.concurrent.TimeUnit.SECONDS,
+        )
+        if (!finished) {
+            process.destroyForcibly()
+            return@runCatching false
+        }
+        drain.join(1000)
+        synchronized(captured) { captured.toString() }
+            .lineSequence()
+            .any { line ->
+                "com.tuxundl.mac" in line && "=> disabled" in line
+            }
+    }.getOrDefault(false)
+
+    /**
+     * macOS autostart truth: the plist exists, its
+     * ProgramArguments target is an executable file, and the
+     * system has not disabled it. A missing plist, a target
+     * that is gone (app moved or deleted) or a system-level
+     * disable all read as off, whatever the stored value says.
+     */
+    private fun macAutoStartEnabled(): Boolean {
+        val entry = macAutoStartEntryFile()
+        if (!entry.isFile) return false
+        val text = runCatching { entry.readText() }.getOrNull()
+            ?: return false
+        val target = macPlistStringValues(text, "ProgramArguments")
+            ?.firstOrNull() ?: return false
+        val targetFile = File(target)
+        if (!targetFile.isFile || !targetFile.canExecute()) return false
+        return !macAutoStartDisabledBySystem()
+    }
+
+    /**
+     * Mac refresh (#24): rewrite the plist only when it is
+     * missing and the stored value says on. An existing plist
+     * is left exactly as it is — the user may have disabled it
+     * in System Settings (plist present, login item off), and
+     * unconditionally rewriting it at every launch would fight
+     * that decision; a system-visible disable instead syncs
+     * the stored value to off, like Linux. A broken existing
+     * plist (target moved) reads as off in the switch, and
+     * toggling it on rewrites it through [applyAutoStartMac].
+     */
+    private fun refreshAutoStartMac() {
+        val entry = macAutoStartEntryFile()
+        if (!entry.exists()) {
+            if (storedAutoStart() && !applyAutoStartMac(true)) {
+                log("开机自启条目刷新失败：系统条目没写成或回读校验没过")
+            }
+            return
+        }
+        if (macAutoStartDisabledBySystem() && storedAutoStart()) {
+            write(
+                mapOf(
+                    "autoStart" to
+                        kotlinx.serialization.json.JsonPrimitive(false),
+                ),
+            )
+            log(
+                "开机自启已被系统设置禁用，尊重该设置，" +
+                    "已同步为关闭、没有覆盖条目",
+            )
+        }
+    }
+
     /**
      * macOS autostart is a LaunchAgent plist in
      * ~/Library/LaunchAgents, loaded automatically at the next
@@ -887,15 +1100,47 @@ object SettingsStore {
      * off. No launchctl call is needed — the folder is scanned at
      * login, and the app is already running when the user flips
      * the switch.
+     *
+     * The executable path is XML-escaped (a folder named with
+     * & or < must not corrupt the plist), verified executable,
+     * and refused when it is a temporary location — the mounted
+     * install image (/Volumes/…) or an AppTranslocation path —
+     * because the plist would point at a path that vanishes at
+     * eject/logout; the refusal reason lands in
+     * [lastAutoStartError] so the settings page can say "drag
+     * it into Applications first" instead of a generic failure.
+     * After writing, the plist is read back and parsed: Label,
+     * target path and --minimized must all be exactly as
+     * written before success is reported (#66).
      */
     private fun applyAutoStartMac(value: Boolean): Boolean {
-        val dir = File(System.getProperty("user.home"), "Library/LaunchAgents")
-        val entry = File(dir, "com.tuxundl.mac.plist")
+        lastAutoStartError = null
+        val entry = macAutoStartEntryFile()
         return runCatching {
             if (value) {
                 val exe = ProcessHandle.current().info().command().orElse("")
-                if (exe.isBlank()) return@runCatching false
-                dir.mkdirs()
+                if (exe.isBlank() ||
+                    !File(exe).let { it.isFile && it.canExecute() }
+                ) {
+                    lastAutoStartError =
+                        "开机自启设置失败：没找到可执行的程序文件，" +
+                            "请把 TuxunDL 放进「应用程序」文件夹后重试"
+                    return@runCatching false
+                }
+                if (exe.startsWith("/Volumes/") ||
+                    "/AppTranslocation/" in exe
+                ) {
+                    lastAutoStartError =
+                        "开机自启设置失败：程序还在安装镜像或临时位置里，" +
+                            "请先把 TuxunDL 拖进「应用程序」文件夹，" +
+                            "从那里打开后再开启开机自启"
+                    log(
+                        "开机自启拒绝写入临时路径的程序位置：" +
+                            "安装镜像或 AppTranslocation",
+                    )
+                    return@runCatching false
+                }
+                entry.parentFile?.mkdirs()
                 entry.writeText(
                     "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" +
                         "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" " +
@@ -906,7 +1151,7 @@ object SettingsStore {
                         "\t<string>com.tuxundl.mac</string>\n" +
                         "\t<key>ProgramArguments</key>\n" +
                         "\t<array>\n" +
-                        "\t\t<string>$exe</string>\n" +
+                        "\t\t<string>" + xmlEscape(exe) + "</string>\n" +
                         // #24: --minimized = start in the tray only.
                         "\t\t<string>--minimized</string>\n" +
                         "\t</array>\n" +
@@ -915,9 +1160,18 @@ object SettingsStore {
                         "</dict>\n" +
                         "</plist>\n",
                 )
-                // #66: read back — the plist must exist and carry
-                // the tray flag.
-                entry.exists() && entry.readText().contains("--minimized")
+                // #66: read back and parse — Label, the exact
+                // target path and the tray flag must all match,
+                // and the target must still be executable.
+                val text = runCatching { entry.readText() }.getOrNull()
+                    ?: return@runCatching false
+                val label = macPlistStringValues(text, "Label")
+                    ?.firstOrNull()
+                val args = macPlistStringValues(text, "ProgramArguments")
+                label == "com.tuxundl.mac" &&
+                    args?.firstOrNull() == exe &&
+                    args?.contains("--minimized") == true &&
+                    File(exe).canExecute()
             } else {
                 entry.delete()
                 !entry.exists()

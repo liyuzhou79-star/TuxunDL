@@ -17,7 +17,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * elevates — TUN mode starts only the core as root through pkexec
  * (see CoreBridge), and the helpers for that live here too.
  *
- * macOS has no TUN support in 1.0.0: starting the core as root
+ * macOS has no TUN support yet: starting the core as root
  * through osascript was not verified on a real Mac, so TUN is
  * honestly unavailable there instead of half-working. The settings
  * page says so and [CoreBridge.start] refuses TUN mode on Mac
@@ -37,13 +37,13 @@ object Elevation {
 
     /**
      * Absolute path for a system helper (pkexec, pkill, ss, ...):
-     * /usr/bin first, then /bin, and only then the bare name for a
-     * PATH lookup. A writable directory early in PATH must never
-     * be able to shadow the binary that runs with, or asks for,
-     * root rights.
+     * /usr/bin first, then /bin, then /usr/sbin (macOS keeps
+     * lsof there), and only then the bare name for a PATH lookup.
+     * A writable directory early in PATH must never be able to
+     * shadow the binary that runs with, or asks for, root rights.
      */
     internal fun helperPath(name: String): String {
-        for (dir in listOf("/usr/bin", "/bin")) {
+        for (dir in listOf("/usr/bin", "/bin", "/usr/sbin")) {
             val candidate = File(dir, name)
             if (candidate.isFile && candidate.canExecute()) {
                 return candidate.absolutePath
@@ -53,24 +53,29 @@ object Elevation {
     }
 
     /**
-     * This process's effective uid, read from /proc/self/status
-     * (the Uid line is real, effective, saved, fs — the second
-     * number is the one that decides what we may do). The
+     * This process's effective uid. On Linux it is read from
+     * /proc/self/status (the Uid line is real, effective, saved,
+     * fs — the second number is the one that decides what we may
+     * do); macOS has no /proc, so it goes straight to
+     * /usr/bin/id -u, which is also the Linux fallback. The
      * user.name property is never trusted: it is a plain JVM
-     * property any launcher flag can spoof. Falls back to
-     * `id -u`; null when neither answers.
+     * property any launcher flag can spoof. Null on Windows and
+     * when neither source answers.
      */
     fun effectiveUid(): Int? {
-        if (!isLinux()) return null
-        val fromProc = runCatching {
-            File("/proc/self/status").readLines()
-                .firstOrNull { it.startsWith("Uid:") }
-                ?.split(Regex("\\s+"))
-                ?.getOrNull(2)?.toIntOrNull()
-        }.getOrNull()
-        if (fromProc != null) return fromProc
+        if (isWindows()) return null
+        if (isLinux()) {
+            val fromProc = runCatching {
+                File("/proc/self/status").readLines()
+                    .firstOrNull { it.startsWith("Uid:") }
+                    ?.split(Regex("\\s+"))
+                    ?.getOrNull(2)?.toIntOrNull()
+            }.getOrNull()
+            if (fromProc != null) return fromProc
+        }
         return runCatching {
-            val proc = ProcessBuilder(helperPath("id"), "-u")
+            val idPath = if (isMac()) "/usr/bin/id" else helperPath("id")
+            val proc = ProcessBuilder(idPath, "-u")
                 .redirectErrorStream(true).start()
             val out = proc.inputStream.bufferedReader().readText().trim()
             if (proc.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)) {
@@ -82,7 +87,7 @@ object Elevation {
         }.getOrNull()
     }
 
-    /** True when this process already runs as root (Linux). */
+    /** True when this process already runs as root (Linux/macOS). */
     fun isRoot(): Boolean = effectiveUid() == 0
 
     /**

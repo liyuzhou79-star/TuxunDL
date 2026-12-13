@@ -213,15 +213,27 @@ object CoreBridge {
 
     /**
      * Why a start that DID bring the core up is still not a
-     * working connection — on Linux, the system proxy could not
-     * be set automatically (no GNOME, or gsettings refused), so
-     * traffic goes direct until the user sets 127.0.0.1:<port>
-     * by hand. Compose state so the home-page banner (Main)
-     * observes it; set on such a start, cleared at the next
-     * start attempt and when the core stops. Null on Windows
-     * and macOS, whose behaviour is unchanged.
+     * working connection — on Linux and macOS, the system proxy
+     * could not be set automatically (no GNOME / gsettings
+     * refused, or no usable network service / a non-admin
+     * account), so traffic goes direct until the user sets
+     * 127.0.0.1:<port> by hand. Compose state so the home-page
+     * banner (Main) observes it; set on such a start, cleared at
+     * the next start attempt and when the core stops. Null on
+     * Windows, whose behaviour (rollback) is unchanged.
      */
     var lastStartWarning: String? by mutableStateOf(null)
+        private set
+
+    /**
+     * Why [stopOrphanCore] last refused to kill the process on
+     * the controller port (macOS identity check: the listener
+     * could not be verified as this app's own mihomo), in
+     * user-facing words for the home-page orphan note. Null
+     * when the last orphan cleanup was not refused this way.
+     */
+    @Volatile
+    var lastOrphanRefusal: String? = null
         private set
 
     /** True when nothing is bound to the port yet. */
@@ -313,7 +325,7 @@ object CoreBridge {
             Thread({ stopFromShutdownHook() }, "tuxundl-shutdown-hook"),
         )
         // Stock data dirs/files from older versions may be
-        // world-readable; tighten once at startup (Linux only).
+        // world-readable; tighten once at startup (Linux/macOS).
         tightenDataPermissions()
     }
 
@@ -382,18 +394,37 @@ object CoreBridge {
         lastStartError = null
         lastStartWarning = null
 
-        // Running the whole app as root on Linux: the GNOME
+        // Mac has no TUN support: the root launch was never
+        // verified on a real Mac, so refuse plainly instead of
+        // starting a core that cannot create its tunnel. First,
+        // before any other pre-flight writes or launches.
+        if (tunMode && Platform.isMac) {
+            val message = "Mac 版暂不支持 TUN 模式，请用系统代理模式连接"
+            log(message)
+            lastStartError = message
+            return false
+        }
+
+        // Running the whole app as root on Linux/macOS: the
         // system proxy belongs to root's session, not the
         // desktop user's, so system-proxy mode would report
         // connected while the user's traffic goes direct —
-        // refuse it plainly. TUN is kept: the core needs root
-        // anyway and then simply runs directly, no pkexec.
-        if (Platform.isLinux && Elevation.isRoot()) {
+        // refuse it plainly. Linux TUN is kept: the core needs
+        // root anyway and then simply runs directly, no pkexec.
+        // (Mac TUN never reaches here; it is refused above.)
+        if ((Platform.isLinux || Platform.isMac) && Elevation.isRoot()) {
             if (!tunMode) {
-                val message = "连接失败：检测到 TuxunDL 正以 root 身份运行，" +
-                    "系统代理模式已拒绝——它改的是 root 会话的代理设置，" +
-                    "你的桌面流量不会走核心，报“已连接”就是假的。" +
-                    "请用普通用户重新打开 TuxunDL，或者改用 TUN 模式"
+                val message = if (Platform.isMac) {
+                    "连接失败：检测到 TuxunDL 正以 root 身份运行，" +
+                        "系统代理模式已拒绝——它改的是 root 会话的代理设置，" +
+                        "你的桌面流量不会走核心，报“已连接”就是假的。" +
+                        "请用普通用户重新打开 TuxunDL"
+                } else {
+                    "连接失败：检测到 TuxunDL 正以 root 身份运行，" +
+                        "系统代理模式已拒绝——它改的是 root 会话的代理设置，" +
+                        "你的桌面流量不会走核心，报“已连接”就是假的。" +
+                        "请用普通用户重新打开 TuxunDL，或者改用 TUN 模式"
+                }
                 log("WARNING: app running as root (euid=0); " +
                     "system-proxy mode refused")
                 log(message)
@@ -539,16 +570,6 @@ object CoreBridge {
             return false
         }
 
-        // Mac 1.0.0 has no TUN support: the root launch was never
-        // verified on a real Mac, so refuse plainly instead of
-        // starting a core that cannot create its tunnel.
-        if (tunMode && Platform.isMac) {
-            val message = "Mac 版 1.0.0 暂不支持 TUN 模式，请用系统代理模式连接"
-            log(message)
-            lastStartError = message
-            return false
-        }
-
         // #31: config.yaml is replaced atomically; a failed write
         // leaves the previous config intact and is reported, never
         // thrown up through the power button.
@@ -650,7 +671,7 @@ object CoreBridge {
                 .directory(workDir)
                 .redirectErrorStream(true)
                 .redirectOutput(ProcessBuilder.Redirect.appendTo(coreLog))
-            if (Platform.isLinux) {
+            if (!Platform.isWindows) {
                 // A *_proxy inherited from the desktop session
                 // (often pointing at this very core from a
                 // previous run, or at another client) must not
@@ -786,20 +807,24 @@ object CoreBridge {
             }
             // Linux/macOS keep the honest manual-proxy path: no
             // GNOME desktop or no usable network service is not a
-            // core failure. On Linux the warning is also carried
-            // to the UI (lastStartWarning) so "connected" is
-            // never shown while traffic still goes direct;
-            // macOS keeps its log-only behaviour.
-            if (Platform.isLinux) {
+            // core failure. The warning is also carried to the UI
+            // (lastStartWarning) so "connected" is never shown
+            // while traffic still goes direct.
+            if (Platform.isLinux || Platform.isMac) {
                 val supported = runCatching { SystemProxy.isSupported() }
                     .getOrDefault(false)
-                lastStartWarning = if (supported) {
-                    "核心已启动，但系统代理没能自动设置，流量暂时不会走核心。" +
-                        "手动把系统代理设为 127.0.0.1:$mixedPort 才能用这条连接"
-                } else {
-                    "核心已启动，但这台机器没有可自动设置的系统代理" +
-                        "（需要 GNOME 桌面），流量暂时不会走核心。" +
-                        "手动把系统代理设为 127.0.0.1:$mixedPort 才能用这条连接"
+                lastStartWarning = when {
+                    supported ->
+                        "核心已启动，但系统代理没能自动设置，流量暂时不会走核心。" +
+                            "手动把系统代理设为 127.0.0.1:$mixedPort 才能用这条连接"
+                    Platform.isMac ->
+                        "核心已启动，但这台 Mac 没有可自动设置的网络服务，" +
+                            "流量暂时不会走核心。" +
+                            "手动把系统代理设为 127.0.0.1:$mixedPort 才能用这条连接"
+                    else ->
+                        "核心已启动，但这台机器没有可自动设置的系统代理" +
+                            "（需要 GNOME 桌面），流量暂时不会走核心。" +
+                            "手动把系统代理设为 127.0.0.1:$mixedPort 才能用这条连接"
                 }
                 log("WARNING: ${lastStartWarning}")
             }
@@ -848,6 +873,10 @@ object CoreBridge {
      * start's orphan handling, which can ask then.
      */
     private fun stopFromShutdownHook() {
+        if (Platform.isMac) {
+            stopFromShutdownHookMac()
+            return
+        }
         val acquired = runCatching {
             lifecycleLock.tryAcquire(5, TimeUnit.SECONDS)
         }.getOrDefault(false)
@@ -858,6 +887,57 @@ object CoreBridge {
         try {
             stopLocked(allowPkexecPrompt = false)
         } finally {
+            lifecycleLock.release()
+        }
+    }
+
+    /**
+     * Mac shutdown hook (Cmd+Q / logout backstop behind the
+     * QuitHandler in Main): a hard total budget so a wedged stop
+     * can never hold the JVM — and with it the logout — hostage,
+     * and the system proxy is restored first either way.
+     * stopLocked() already disables the proxy before touching
+     * the core; here it runs on a daemon worker joined only
+     * until the deadline. When the lifecycle is busy (a start
+     * or stop is in flight) the old behaviour skipped cleanup
+     * entirely; on Mac the proxy restore is still attempted
+     * directly, because a stranded proxy pointing at a dead
+     * core breaks the whole machine's networking, while the
+     * in-flight operation is about to die with the JVM anyway.
+     * Windows/Linux keep the original hook above, unchanged.
+     */
+    private fun stopFromShutdownHookMac() {
+        val deadline = System.currentTimeMillis() + 15_000
+        val acquired = runCatching {
+            lifecycleLock.tryAcquire(5, TimeUnit.SECONDS)
+        }.getOrDefault(false)
+        if (!acquired) {
+            log(
+                "shutdown hook: lifecycle busy, restoring the " +
+                    "system proxy only",
+            )
+            runCatching { SystemProxy.disable() }
+            return
+        }
+        val worker = Thread(
+            { stopLocked(allowPkexecPrompt = false) },
+            "tuxundl-shutdown-stop",
+        )
+        worker.isDaemon = true
+        worker.start()
+        val remaining = deadline - System.currentTimeMillis()
+        if (remaining > 0) {
+            runCatching { worker.join(remaining) }
+        }
+        if (worker.isAlive) {
+            // The proxy restore runs first inside stopLocked, so
+            // by the deadline it has had its chance; do not wait
+            // past the budget for the core itself.
+            log(
+                "shutdown hook: stop did not finish within the " +
+                    "total budget, exiting anyway",
+            )
+        } else {
             lifecycleLock.release()
         }
     }
@@ -990,10 +1070,10 @@ object CoreBridge {
         val tmp = File(file.parentFile, "${file.name}.tmp")
         val result = runCatching {
             // The tmp file is created and tightened to 0600
-            // BEFORE any content lands in it (Linux), so the
-            // secret-bearing config is never briefly
+            // BEFORE any content lands in it (Linux/macOS), so
+            // the secret-bearing config is never briefly
             // world-readable between write and rename.
-            if (Platform.isLinux) {
+            if (!Platform.isWindows) {
                 runCatching { tmp.delete() }
                 check(tmp.createNewFile()) { "tmp create failed" }
                 setPrivateFilePermissions(tmp)
@@ -1024,23 +1104,23 @@ object CoreBridge {
         return result.isSuccess
     }
 
-    // ---- sensitive-file permissions (Linux only) ----
+    // ---- sensitive-file permissions (Linux/macOS) ----
     //
     // config.yaml carries the controller secret, profiles and
     // subscriptions carry node credentials, backups carry both.
-    // On Linux the data dir and its profiles/backups folders
-    // are 0700 and those files 0600. Windows and macOS keep
-    // their historical behaviour untouched.
+    // On Linux and macOS the data dir and its profiles/backups
+    // folders are 0700 and those files 0600. Windows keeps its
+    // historical behaviour untouched (no POSIX permissions).
 
     private val privateDirPermissions: Set<PosixFilePermission> =
         PosixFilePermissions.fromString("rwx------")
     private val privateFilePermissions: Set<PosixFilePermission> =
         PosixFilePermissions.fromString("rw-------")
 
-    /** mkdirs plus 0700 on Linux; plain mkdirs elsewhere. */
+    /** mkdirs plus 0700 on Linux/macOS; plain mkdirs on Windows. */
     internal fun ensurePrivateDir(dir: File) {
         runCatching {
-            if (Platform.isLinux && !dir.exists()) {
+            if (!Platform.isWindows && !dir.exists()) {
                 // Parents (e.g. ~/.local/share) keep their
                 // own permissions; only our dir is tightened.
                 dir.absoluteFile.parentFile?.mkdirs()
@@ -1053,7 +1133,7 @@ object CoreBridge {
             } else {
                 dir.mkdirs()
             }
-            if (Platform.isLinux && dir.isDirectory &&
+            if (!Platform.isWindows && dir.isDirectory &&
                 Files.getPosixFilePermissions(dir.toPath()) !=
                 privateDirPermissions
             ) {
@@ -1064,9 +1144,9 @@ object CoreBridge {
         }
     }
 
-    /** 0600 on Linux, no-op elsewhere. Best-effort. */
+    /** 0600 on Linux/macOS, no-op on Windows. Best-effort. */
     internal fun setPrivateFilePermissions(file: File) {
-        if (!Platform.isLinux) return
+        if (Platform.isWindows) return
         runCatching {
             if (file.isFile &&
                 Files.getPosixFilePermissions(file.toPath()) !=
@@ -1079,9 +1159,9 @@ object CoreBridge {
         }
     }
 
-    /** Create [file] empty at 0600 when absent (Linux). */
+    /** Create [file] empty at 0600 when absent (Linux/macOS). */
     private fun createPrivateFileIfAbsent(file: File) {
-        if (!Platform.isLinux) return
+        if (Platform.isWindows) return
         runCatching {
             if (!file.exists()) {
                 file.parentFile?.let { ensurePrivateDir(it) }
@@ -1100,11 +1180,11 @@ object CoreBridge {
      * create their tmp files inside these 0700 folders, so
      * their content is covered even before their own rename;
      * they can also call [setPrivateFilePermissions] /
-     * [ensurePrivateDir] directly. Linux only, best-effort,
-     * never throws into startup.
+     * [ensurePrivateDir] directly. Linux/macOS only,
+     * best-effort, never throws into startup.
      */
     internal fun tightenDataPermissions() {
-        if (!Platform.isLinux) return
+        if (Platform.isWindows) return
         runCatching {
             ensurePrivateDir(workDir)
             ensurePrivateDir(defaultWorkDir)
@@ -1237,6 +1317,26 @@ object CoreBridge {
                 return false
             }
         }
+        if (answer == ControllerAnswer.UNAUTHORIZED && Platform.isMac) {
+            // Same check through ps: a visible listener that is
+            // not this app's mihomo (command carries neither
+            // mihomo nor our data dir) is somebody else's
+            // program on the port, not a leftover core — the
+            // orphan dialog must not claim otherwise. An
+            // unreadable command stays a candidate here;
+            // stopOrphanCore re-verifies and refuses to kill
+            // anything it cannot identify.
+            val pid = findPidListeningOn(activeControllerPort)
+            val command = pid?.let { macProcessCommand(it) }
+            if (command != null && !isOwnMacCoreCommand(command)) {
+                log(
+                    "isOrphanCoreRunning: port $activeControllerPort " +
+                        "answers 401 but pid $pid is not this app's " +
+                        "mihomo; not treating it as an orphan core",
+                )
+                return false
+            }
+        }
         return true
     }
 
@@ -1251,6 +1351,58 @@ object CoreBridge {
     }.getOrNull()
 
     /**
+     * Run a helper and capture its combined output with a hard
+     * timeout: drained on a side thread while the wait is
+     * bounded, so a hung helper is killed instead of blocking
+     * the caller in a read that only returns when it exits
+     * (the same shape as SystemProxy's runHelperCapture).
+     * Exit-success to output; null when it cannot even launch.
+     */
+    private fun runHelperCapture(
+        args: List<String>,
+        timeoutSeconds: Long = 5,
+    ): Pair<Boolean, String>? = runCatching {
+        val process = ProcessBuilder(args)
+            .redirectErrorStream(true)
+            .start()
+        val captured = StringBuilder()
+        val drain = Thread {
+            runCatching {
+                process.inputStream.bufferedReader().forEachLine { line ->
+                    synchronized(captured) { captured.appendLine(line) }
+                }
+            }
+        }
+        drain.isDaemon = true
+        drain.start()
+        val ok = if (process.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
+            process.exitValue() == 0
+        } else {
+            process.destroyForcibly()
+            false
+        }
+        drain.join(1000)
+        ok to synchronized(captured) { captured.toString() }
+    }.getOrNull()
+
+    /** macOS: a process's full command line via ps, or null. */
+    private fun macProcessCommand(pid: Long): String? {
+        val (_, output) = runHelperCapture(
+            listOf("/usr/bin/ps", "-p", pid.toString(), "-o", "command="),
+        ) ?: return null
+        return output.trim().takeIf { it.isNotEmpty() }
+    }
+
+    /**
+     * macOS orphan identity: the command must name mihomo AND
+     * carry this app's data dir (the core is always launched
+     * with -d <workDir>), so another client's core — or any
+     * other program that grabbed the port — never matches.
+     */
+    private fun isOwnMacCoreCommand(command: String): Boolean =
+        "mihomo" in command && workDir.absolutePath in command
+
+    /**
      * #5：杀掉孤儿核心。按控制器端口找 PID 再杀，尽力而为：找不到 PID、
      * 杀不掉、杀完端口还没释放，都诚实返回 false 并记日志，不撒谎。
      * 绝不杀自己的进程或自己的子进程（那是 stop() 的活）。
@@ -1258,6 +1410,7 @@ object CoreBridge {
      * 同步调用，最坏阻塞约 2 秒（等端口释放）。
      */
     fun stopOrphanCore(): Boolean {
+        lastOrphanRefusal = null
         val controllerPort = activeControllerPort
         val pid = findPidListeningOn(controllerPort)
         val ownPid = ProcessHandle.current().pid()
@@ -1278,6 +1431,26 @@ object CoreBridge {
                         "$controllerPort is not mihomo, refusing to kill it",
                 )
                 return false
+            }
+            if (Platform.isMac) {
+                // Never kill by port alone on macOS either: ps
+                // must prove the listener is this app's own
+                // mihomo (mihomo + our data dir in its command)
+                // before any signal. Unverifiable means refuse
+                // and say the port is occupied by something
+                // else, instead of killing a stranger's process.
+                val command = macProcessCommand(pid)
+                if (command == null || !isOwnMacCoreCommand(command)) {
+                    log(
+                        "stopOrphanCore: pid $pid on controller port " +
+                            "$controllerPort could not be verified as " +
+                            "this app's mihomo, refusing to kill it",
+                    )
+                    lastOrphanRefusal =
+                        "控制端口被别的程序占着，不是本程序残留的核心，" +
+                            "所以没有结束它；请关掉占用端口的程序后再点连接"
+                    return false
+                }
             }
             if (terminatePid(pid, controllerPort)) return true
             log(
@@ -1446,12 +1619,18 @@ object CoreBridge {
                     ?.lineSequence()?.firstOrNull()?.trim()?.toLongOrNull()
             }
             else -> {
-                runCatching {
-                    ProcessBuilder("lsof", "-t", "-iTCP:$port", "-sTCP:LISTEN")
-                        .redirectErrorStream(true)
-                        .start()
-                        .inputStream.bufferedReader().readText()
-                }.getOrNull()
+                // macOS: absolute lsof path (never a PATH lookup
+                // for a binary whose answer decides a kill) and
+                // a 5-second bound, so a wedged lsof cannot hang
+                // the orphan check. lsof exits non-zero when
+                // nothing listens; the output is parsed either
+                // way and simply yields no pid then.
+                runHelperCapture(
+                    listOf(
+                        "/usr/sbin/lsof", "-t",
+                        "-iTCP:$port", "-sTCP:LISTEN",
+                    ),
+                )?.second
                     ?.lineSequence()?.firstOrNull()?.trim()?.toLongOrNull()
             }
         }

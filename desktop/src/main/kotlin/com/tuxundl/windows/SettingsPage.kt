@@ -95,21 +95,25 @@ internal fun SettingsPage() {
     // Whether this desktop has a system tray at all, probed the
     // same way the main window probes it. On a Linux desktop
     // without one (stock GNOME without an extension, for example)
-    // "close to tray" cannot work, so its switch is greyed out
-    // with an explanation instead of promising a tray that never
-    // appears. Windows/macOS keep the switch as it was.
+    // or a Mac where AWT reports no menu-bar icon, "close to
+    // tray" cannot work, so its switch is greyed out with an
+    // explanation instead of promising a tray that never
+    // appears. Windows keeps the switch as it was.
     val traySupported = remember {
         runCatching { java.awt.SystemTray.isSupported() }
             .getOrDefault(false)
     }
-    val closeToTrayUnavailable = Platform.isLinux && !traySupported
+    val closeToTrayUnavailable = !Platform.isWindows && !traySupported
+    // macOS calls the tray the menu bar; Windows/Linux wording
+    // is unchanged.
+    val trayName = if (Platform.isMac) "菜单栏" else "系统匣"
     // Proxy environment variables present in this process's
     // environment (names only — values can carry credentials and
-    // are never shown). Terminals and many Linux programs follow
-    // these instead of the GNOME system proxy, so their presence
-    // is surfaced under "系统代理维护" below.
+    // are never shown). Terminals and many Linux/Mac programs
+    // follow these instead of the system proxy, so their
+    // presence is surfaced under "系统代理维护" below.
     val envProxyVars = remember {
-        if (!Platform.isLinux) {
+        if (Platform.isWindows) {
             emptyList()
         } else {
             listOf(
@@ -154,7 +158,7 @@ internal fun SettingsPage() {
         Spacer(Modifier.height(4.dp))
         Text(
             text = when {
-                Platform.isMac -> "系统代理不用管理员权限（需要管理员账号），点连接就自动设置好；Mac 版 1.0.0 暂不支持 TUN 模式。"
+                Platform.isMac -> "系统代理点连接就自动设置好（改系统代理设置需要管理员账号）；Mac 版暂不支持 TUN 模式。"
                 Platform.isLinux -> "系统代理不用管理员权限；TUN 接管全部流量，点连接时会通过 pkexec 弹密码框、只把核心以管理员权限启动（程序本身不提权，需要系统装有 pkexec）。"
                 else -> "系统代理不用管理员权限；TUN 接管全部流量，点连接时会自动请求管理员权限并重启本程序（系统会弹确认框）。"
             },
@@ -168,11 +172,12 @@ internal fun SettingsPage() {
                 SettingsStore.setTunMode(false)
                 note = "已切换为系统代理，下次连接生效"
             }
-            ModeChip("TUN", tun) {
+            ModeChip("TUN", tun, enabled = !Platform.isMac) {
                 if (Platform.isMac) {
-                    // Mac 1.0.0 has no TUN support; say so instead
-                    // of switching to a mode that cannot connect.
-                    note = "Mac 版 1.0.0 暂不支持 TUN 模式，请用系统代理模式"
+                    // Mac has no TUN support; the chip is greyed
+                    // out, and tapping it says so instead of
+                    // switching to a mode that cannot connect.
+                    note = "Mac 版暂不支持 TUN 模式，请用系统代理模式"
                 } else {
                     tun = true
                     SettingsStore.setTunMode(true)
@@ -235,7 +240,7 @@ internal fun SettingsPage() {
         Spacer(Modifier.height(4.dp))
         Text(
             text = when {
-                Platform.isMac -> "登录 macOS 时自动打开 TuxunDL（写入 ~/Library/LaunchAgents，只对当前用户生效，不需要管理员权限）。"
+                Platform.isMac -> "登录 macOS 时自动打开 TuxunDL（写入 ~/Library/LaunchAgents，只对当前用户生效，不需要管理员权限）。如果在系统设置的登录项里关掉了它，这里会如实显示已关闭。"
                 Platform.isLinux -> "登录桌面时自动打开 TuxunDL（写入桌面环境的 XDG 自启目录，只对当前用户生效，不需要管理员权限）。如果在桌面环境的自启设置里关掉了它，这里会如实显示已关闭。"
                 else -> "登录 Windows 时自动打开 TuxunDL（只对当前用户生效，不需要管理员权限）。"
             },
@@ -249,7 +254,10 @@ internal fun SettingsPage() {
                 autoStart = target
                 note = if (target) "开机自启已开启" else "开机自启已关闭"
             } else {
-                note = if (target) {
+                // macOS carries a specific reason when it has one
+                // (still running from the install image, say);
+                // other platforms keep the generic wording.
+                note = SettingsStore.lastAutoStartError ?: if (target) {
                     "开机自启设置失败：系统没让写，可能被安全软件或策略拦了"
                 } else {
                     "开机自启关闭失败：系统没让改，可能被安全软件或策略拦了"
@@ -279,12 +287,16 @@ internal fun SettingsPage() {
 
         Spacer(Modifier.height(28.dp))
 
-        Text(text = "关闭时最小化到系统匣", color = Color.White, fontSize = 16.sp)
+        Text(text = "关闭时最小化到$trayName", color = Color.White, fontSize = 16.sp)
         Spacer(Modifier.height(4.dp))
         Text(
-            text = "开启时，点窗口的关闭按钮只是把窗口藏到系统匣，程序和连接继续在后台运行；从系统匣菜单可以重新打开主窗口或彻底退出。关掉后，点关闭会直接退出程序（退出前会先断开连接）。改动立刻生效，不用重启。" +
+            text = "开启时，点窗口的关闭按钮只是把窗口藏到${trayName}，程序和连接继续在后台运行；从${trayName}菜单可以重新打开主窗口或彻底退出。关掉后，点关闭会直接退出程序（退出前会先断开连接）。改动立刻生效，不用重启。" +
                 if (closeToTrayUnavailable) {
-                    "当前桌面环境没有可用的系统匣，这个开关暂时不起作用：点关闭按钮会直接退出程序。装上系统匣扩展（或换到带系统匣的桌面）后重启程序，开关就能用了。"
+                    if (Platform.isMac) {
+                        "当前没有可用的菜单栏图标，这个开关暂时不起作用：点关闭按钮会直接退出程序。菜单栏图标恢复后重启程序，开关就能用了。"
+                    } else {
+                        "当前桌面环境没有可用的系统匣，这个开关暂时不起作用：点关闭按钮会直接退出程序。装上系统匣扩展（或换到带系统匣的桌面）后重启程序，开关就能用了。"
+                    }
                 } else {
                     ""
                 },
@@ -298,12 +310,16 @@ internal fun SettingsPage() {
             enabled = !closeToTrayUnavailable,
         ) {
             if (closeToTrayUnavailable) {
-                note = "当前桌面环境没有可用的系统匣，关闭窗口会直接退出程序，这个开关暂时改不了"
+                note = if (Platform.isMac) {
+                    "当前没有可用的菜单栏图标，关闭窗口会直接退出程序，这个开关暂时改不了"
+                } else {
+                    "当前桌面环境没有可用的系统匣，关闭窗口会直接退出程序，这个开关暂时改不了"
+                }
             } else {
                 closeToTray = !closeToTray
                 SettingsStore.setCloseToTray(closeToTray)
                 note = if (closeToTray) {
-                    "关闭窗口时将最小化到系统匣"
+                    "关闭窗口时将最小化到$trayName"
                 } else {
                     "关闭窗口时将直接退出程序"
                 }
@@ -469,7 +485,12 @@ internal fun SettingsPage() {
                                         SettingsStore.mixedPort().toString()
                                     ThemeState.reload()
                                     note = "已恢复 $count 个订阅和全部设置；" +
-                                        "请到订阅页点「更新全部」重新拉取配置"
+                                        "请到订阅页点「更新全部」重新拉取配置" +
+                                        if (Platform.isMac) {
+                                            "。Mac 版不支持 TUN，连接模式已切回系统代理"
+                                        } else {
+                                            ""
+                                        }
                                 }
                                 .onFailure {
                                     note = "导入失败：${it.message}"
@@ -641,7 +662,10 @@ internal fun SettingsPage() {
                     .clickable {
                         if (dataDirBusy) return@clickable
                         val picked = Platform.pickDirectory("选择数据目录")
-                            ?: return@clickable
+                        if (picked == null) {
+                            note = "已取消选择数据目录，数据目录没有变"
+                            return@clickable
+                        }
                         dataDirBusy = true
                         scope.launch {
                             val ok = withContext(Dispatchers.IO) {
@@ -713,7 +737,9 @@ internal fun SettingsPage() {
             Text(
                 text = "检测到代理环境变量（" +
                     envProxyVars.joinToString("、") +
-                    "）已经设置：终端和不少 Linux 程序走的是环境变量代理，不看上面的系统代理开关，连接或断开都不会改变它们。如果这些程序上不了网或没走本程序的代理，请检查这些变量指向的地址（想走本程序就指向 127.0.0.1 与上面的混合端口），或在启动程序的终端里先 unset 掉它们再启动。",
+                    "）已经设置：终端和不少 " +
+                    (if (Platform.isMac) "Mac" else "Linux") +
+                    " 程序走的是环境变量代理，不看上面的系统代理开关，连接或断开都不会改变它们。如果这些程序上不了网或没走本程序的代理，请检查这些变量指向的地址（想走本程序就指向 127.0.0.1 与上面的混合端口），或在启动程序的终端里先 unset 掉它们再启动。",
                 color = WarnRed,
                 fontSize = 13.sp,
             )
