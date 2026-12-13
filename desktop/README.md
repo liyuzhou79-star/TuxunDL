@@ -24,11 +24,12 @@ the Mac edition from the same code.
 - The proxy core is mihomo, the same core the Android edition is built
   on. It ships as a bundled sidecar binary that the app drives over
   the core's loopback REST API.
-- Both a system-proxy mode (no elevation) and a TUN mode (elevated
-  core) are in scope on every edition. On Windows the elevation is a
-  UAC restart with `wintun.dll` bundled; on Linux only the core is
-  started as root through `pkexec` and the kernel provides
-  `/dev/net/tun` natively.
+- A system-proxy mode (no elevation) works on every edition. TUN
+  mode (elevated core) works on Windows and Linux: on Windows the
+  elevation is a UAC restart with `wintun.dll` bundled; on Linux
+  only the core is started as root through `pkexec` and the kernel
+  provides `/dev/net/tun` natively. **TUN mode is not supported on
+  Mac yet** — use the system-proxy mode there.
 
 ## Layout
 
@@ -95,6 +96,52 @@ set), and an enabled autostart entry lives at
 `~/.config/autostart/tuxundl.desktop`. Delete those two to remove
 every trace; if a system proxy was left pointing at the app, clear
 it in your desktop's network settings.
+
+## Mac: installing and removing
+
+The Mac edition is **Apple Silicon only** (M-series chips; the
+bundled mihomo core is an arm64 build, and Intel Macs are not
+covered). The declared minimum system is **macOS 11.0**, the first
+release that runs on Apple Silicon. If the bundled runtime ever
+demands something newer, the bundle's `LSMinimumSystemVersion` —
+printed by the Build Mac workflow's package-verification step — is
+the authoritative value, and this section should be updated to
+match it.
+
+Install by opening `TuxunDL-<version>-arm64.dmg` and dragging
+`TuxunDL.app` into the Applications folder. The app is **not
+signed with a Developer ID and not notarized**, so Gatekeeper
+blocks the first launch. On **macOS 15 and later**, right-click →
+Open no longer bypasses this; instead:
+
+1. Double-click the app once and let macOS refuse it.
+2. Open **System Settings → Privacy & Security**, scroll to the
+   Security section, and click **Open Anyway** next to the TuxunDL
+   message. (The button only appears for about an hour after the
+   blocked attempt; if it is gone, try opening the app again.)
+3. Confirm, and the app opens normally from then on.
+
+Alternative, from Terminal:
+`xattr -dr com.apple.quarantine /Applications/TuxunDL.app`
+removes the quarantine flag so the app opens directly. On
+**macOS 14 and earlier**, right-clicking the app and choosing
+**Open** also works.
+
+Notes specific to this edition:
+
+- The system proxy is set through `networksetup` on the active
+  network service; this needs an administrator account. TUN mode
+  is not supported yet.
+- Data (subscriptions, settings, logs) lives in
+  `~/Library/Application Support/tuxundl`.
+- Autostart, when enabled in the app, is a LaunchAgent plist in
+  `~/Library/LaunchAgents/`.
+- To uninstall, quit the app and delete `TuxunDL.app` from
+  Applications. That leaves your data behind on purpose; delete
+  `~/Library/Application Support/tuxundl` and the TuxunDL plist in
+  `~/Library/LaunchAgents/` to remove every trace. If a system
+  proxy was left pointing at the app, clear it in System Settings
+  → Network → your service → Proxies.
 
 ## What is ours, and what is upstream
 

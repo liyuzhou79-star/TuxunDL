@@ -36,15 +36,23 @@ check(linuxBuild || macBuild || windowsBuild) {
         "on Windows, Linux or macOS only."
 }
 // The Linux and Windows packages bundle the amd64 mihomo core (and
-// wintun on Windows), so building them on another architecture
-// would silently ship a package whose core cannot run. Fail
-// instead. (The Mac edition is the arm64 one and is exempt.)
+// wintun on Windows), and the Mac package bundles the arm64 core,
+// so building any edition on the wrong architecture would silently
+// ship a package whose core cannot run (an Intel or Rosetta Mac
+// build would wrap an arm64 core in an x86_64 app). Fail instead.
 val hostArch = System.getProperty("os.arch").lowercase()
 if (linuxBuild || windowsBuild) {
     check(hostArch == "amd64" || hostArch == "x86_64") {
         "Unsupported build architecture '$hostArch': the Linux and " +
             "Windows editions ship an x86_64 core only — build on an " +
             "x86_64 machine."
+    }
+}
+if (macBuild) {
+    check(hostArch == "aarch64" || hostArch == "arm64") {
+        "Unsupported build architecture '$hostArch': the Mac " +
+            "edition ships an Apple Silicon (arm64) core only — " +
+            "build on an Apple Silicon machine, not Intel or Rosetta."
     }
 }
 val editionVersion = when {
@@ -129,6 +137,25 @@ compose.desktop {
                 else -> "TuxunDL for Windows"
             }
             vendor = "TuxunDL"
+            if (macBuild) {
+                // Scoped to the Mac build so the Windows/Linux
+                // installers keep their current metadata.
+                copyright =
+                    "TuxunDL contributors, licensed under the GNU GPL v3"
+                // Ship the GPLv3 text inside the .app (the bundled
+                // mihomo core is GPLv3). licenseFile is NOT used on
+                // Mac: jpackage turns it into a click-through SLA
+                // in the DMG. Instead the license rides along as a
+                // plain app resource — files under
+                // desktop/resources/macos/ land in the bundle's
+                // resources directory (see LICENSE.txt there, a
+                // copy of the repository-root LICENSE). Setting
+                // this only on macBuild keeps the Windows/Linux
+                // packages byte-for-byte on their current shape.
+                appResourcesRootDir.set(
+                    layout.projectDirectory.dir("resources"),
+                )
+            }
             if (linuxBuild) {
                 // Ship the GPLv3 text inside the Linux package.
                 // Scoped to Linux so the Windows/Mac installers
@@ -145,6 +172,26 @@ compose.desktop {
                     // Reverse-DNS bundle id for the Mac edition,
                     // mirroring com.tuxundl.windows / com.tuxundl.linux.
                     bundleID = "com.tuxundl.mac"
+                    // Declared floor: macOS 11 is the first release
+                    // that runs on Apple Silicon, and this edition
+                    // is arm64-only. The bundled Temurin 17 runtime
+                    // or Skiko natives could in principle demand
+                    // something newer; the Build Mac workflow's
+                    // verify step prints the bundle's actual
+                    // LSMinimumSystemVersion (and the launcher's
+                    // build-version floor) so any drift is visible
+                    // in CI instead of silently promised here.
+                    minimumSystemVersion = "11.0"
+                    // LSApplicationCategoryType; without this the
+                    // bundle records the category as Unknown.
+                    appCategory = "public.app-category.utilities"
+                    // Brand icon for Dock/Finder instead of the
+                    // packager default. app-icon.icns is the
+                    // desktop window-pane mascot (same artwork as
+                    // tray-icon.png, which only exists at 64x64)
+                    // redrawn at up to 1024x1024.
+                    iconFile = layout.projectDirectory
+                        .file("src/main/resources/app-icon.icns").asFile
                 }
             } else if (linuxBuild) {
                 targetFormats(TargetFormat.Deb, TargetFormat.AppImage)
@@ -275,9 +322,10 @@ tasks.register("fetchCore") {
         binFile.delete()
         if (macBuild) {
             // Mac ships the same single binary as Linux, but the
-            // darwin build. GitHub's macos-latest runner is Apple
-            // Silicon, so this is the arm64 core; Intel Macs are
-            // not covered by Mac 1.0.0 (see the release notes).
+            // darwin build. The pinned macos-15 runner is Apple
+            // Silicon (and the macBuild architecture check above
+            // enforces it), so this is the arm64 core; Intel Macs
+            // are not covered (see the release notes).
             val gz = File(temporaryDir, "mihomo.gz")
             downloadWithTimeout(
                 "https://github.com/MetaCubeX/mihomo/releases/download/" +

@@ -4,8 +4,8 @@ name: Build Mac
 # the Windows and Linux editions. desktop/build.gradle.kts follows
 # the build machine's OS, so this workflow produces the .dmg package
 # while Build Windows and Build Linux keep producing their own
-# installers from the same code. The macos-latest runner is Apple
-# Silicon, so Mac 1.0.0 ships arm64 only; Intel Macs are not covered.
+# installers from the same code. The Mac edition is Apple Silicon
+# (arm64) only; Intel Macs are not covered.
 on:
   workflow_dispatch:
   push:
@@ -16,9 +16,20 @@ on:
 permissions:
   contents: read
 
+# A newer push supersedes a still-running build of the same ref.
+concurrency:
+  group: build-mac-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   BuildMac:
-    runs-on: macos-latest
+    # Pinned, not macos-latest: a floating runner image would move
+    # the toolchain (and with it the effective minimum macOS the
+    # bundled runtime demands) without anyone noticing. macos-15 is
+    # an Apple Silicon image; bumping the pin is a deliberate change
+    # that gets its own verification round.
+    runs-on: macos-15
+    timeout-minutes: 60
     steps:
       - name: Checkout Repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -44,11 +55,88 @@ jobs:
         if: ${{ success() }}
         with:
           name: TuxunDL Mac app image
+          # A missing app image must fail loudly instead of
+          # warning into the void, and the image is a debugging
+          # aid, not a release: keep it for a week only.
+          if-no-files-found: error
+          retention-days: 7
           path: desktop/build/compose/binaries/main/app/**
 
       - name: Package installers
         if: success()
         run: ./gradlew -p desktop packageDmg --no-daemon --stacktrace --dependency-verification=strict
+
+      # Verify what actually got packaged before anything is
+      # uploaded: the launcher must be arm64 (never an x86_64 shell
+      # around the arm64 core), the bundle must carry a signature
+      # (ad-hoc is expected — the app is not notarized — but no
+      # signature at all means packaging broke), the DMG must pass
+      # hdiutil's checksum verification, and the Info.plist keys
+      # users' systems will act on are printed for the record.
+      # The DMG is renamed to carry its architecture, with the
+      # version parsed from the packaged file name.
+      - name: Verify package and name DMG by architecture
+        if: success()
+        run: |
+          set -euo pipefail
+          app="desktop/build/compose/binaries/main/app/TuxunDL.app"
+          test -d "$app"
+          exe="$app/Contents/MacOS/TuxunDL"
+          test -x "$exe"
+          archs="$(lipo -archs "$exe")"
+          echo "Launcher architectures: $archs"
+          case " $archs " in
+            *" arm64 "*) ;;
+            *) echo "::error::Launcher is not arm64: $archs"; exit 1 ;;
+          esac
+          case " $archs " in
+            *" x86_64 "*)
+              echo "::error::Launcher unexpectedly contains x86_64: $archs"
+              exit 1 ;;
+          esac
+          if ! codesign -dv "$app" > "$RUNNER_TEMP/codesign.txt" 2>&1; then
+            cat "$RUNNER_TEMP/codesign.txt"
+            echo "::error::App bundle has no code signature at all"
+            exit 1
+          fi
+          echo "Code signature (ad-hoc expected, not notarized):"
+          cat "$RUNNER_TEMP/codesign.txt"
+          plist="$app/Contents/Info.plist"
+          for key in LSMinimumSystemVersion CFBundleShortVersionString \
+              NSHighResolutionCapable LSApplicationCategoryType; do
+            printf '%s = ' "$key"
+            /usr/libexec/PlistBuddy -c "Print :$key" "$plist" \
+              || echo "(missing)"
+          done
+          echo "Launcher build-version floor:"
+          xcrun vtool -show-build "$exe" || true
+          icon="$(find "$app" -name '*.icns' -print -quit)"
+          test -n "$icon"
+          echo "Bundled icon: $icon"
+          license="$(find "$app" -name 'LICENSE.txt' -print -quit)"
+          test -n "$license"
+          echo "Bundled license: $license"
+          shopt -s nullglob
+          dmg_dir="desktop/build/compose/binaries/main/dmg"
+          dmgs=("$dmg_dir"/*.dmg)
+          if [ "${#dmgs[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly one DMG, found ${#dmgs[@]}"
+            exit 1
+          fi
+          dmg="${dmgs[0]}"
+          hdiutil verify "$dmg"
+          base="$(basename "$dmg" .dmg)"
+          case "$base" in
+            *-arm64) echo "DMG already carries architecture: $base.dmg" ;;
+            TuxunDL-*)
+              version="${base#TuxunDL-}"
+              mv "$dmg" "$dmg_dir/TuxunDL-$version-arm64.dmg"
+              echo "Renamed DMG to TuxunDL-$version-arm64.dmg" ;;
+            *)
+              echo "::error::Unexpected DMG name: $base.dmg"
+              exit 1 ;;
+          esac
+          ls -l "$dmg_dir"
 
       - name: Upload installers
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -58,4 +146,4 @@ jobs:
           # A missing package must fail loudly instead of warning
           # into the void.
           if-no-files-found: error
-          path: desktop/build/compose/binaries/main/dmg/*.dmg
+          path: desktop/build/compose/binaries/main/dmg/*-arm64.dmg

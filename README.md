@@ -110,9 +110,11 @@ App 内置检查更新（设置页手动检查，或有新版时打开 App 全�
 
 | 文件 | 适合 |
 | --- | --- |
-| `TuxunDL-<版本>.dmg` | macOS，Apple Silicon（M 系列芯片），64 位（DMG 磁盘映像） |
+| `TuxunDL-<版本>-arm64.dmg` | macOS 11 或更高，Apple Silicon（M 系列芯片），64 位（DMG 磁盘映像） |
 
-与 Windows / Linux 版同一套桌面代码（版本号独立，从 1.0.0 起），程序内置 mihomo 核心。系统代理自动设置走 `networksetup`（当前网络服务，一般是 Wi-Fi；需要管理员账号）；TUN 模式暂不支持。Mac 版内置检查更新，只认 `mac-v` 开头的 Mac 发布。未签名、未公证，首次打开需右键 → 打开绕过 Gatekeeper；Intel Mac 暂不支持。
+与 Windows / Linux 版同一套桌面代码（版本号独立，从 1.0.0 起），程序内置 mihomo 核心。系统代理自动设置走 `networksetup`（当前网络服务，一般是 Wi-Fi；需要管理员账号）；TUN 模式暂不支持。Mac 版内置检查更新，只认 `mac-v` 开头的 Mac 发布。Intel Mac 暂不支持。
+
+**首次打开（未签名、未公证，需要手动放行一次）：** 打开 DMG，把 `TuxunDL.app` 拖进「应用程序」文件夹。macOS 15 起「右键 → 打开」已经不能绕过 Gatekeeper，请这样放行：先双击一次 App，让系统弹出拦截提示；然后打开「系统设置 → 隐私与安全性」，在「安全性」一节找到 TuxunDL 被拦截的提示，点「仍要打开」并确认（这个按钮在被拦截后约 1 小时内有效，过了就再双击一次 App 让它重新出现）。放行一次之后，以后双击就能正常打开。也可以在终端执行 `xattr -dr com.apple.quarantine /Applications/TuxunDL.app` 去掉隔离标记后直接打开。macOS 14 及更早的系统还可以用老办法：右键 App → 打开。
 
 ## 功能总览
 
@@ -178,7 +180,7 @@ App 内置检查更新（设置页手动检查，或有新版时打开 App 全�
 
 - 与 Windows 版同一套桌面程序，功能一致：大圆按钮启停、订阅管理、节点分组与测速、规则与日志页、首次启动引导、数据目录可改
 - 系统代理通过 `networksetup` 自动设置；开机自启走 LaunchAgent；默认数据目录为 `~/Library/Application Support/tuxundl`
-- 目前仅支持 Apple Silicon；未签名、未公证，首次打开需右键 → 打开放行
+- 目前仅支持 Apple Silicon（macOS 11 或更高）；未签名、未公证，首次打开需手动放行一次：macOS 15 起先双击被拦，再到「系统设置 → 隐私与安全性」点「仍要打开」（约 1 小时内有效），或在终端执行 `xattr -dr com.apple.quarantine /Applications/TuxunDL.app`；右键 → 打开仅适用于 macOS 14 及更早
 - TUN 模式暂不支持，请先使用系统代理模式
 - 检查更新只认 Mac 发布（`mac-v` 标签）
 
