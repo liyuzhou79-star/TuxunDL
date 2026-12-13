@@ -91,8 +91,8 @@ subprojects {
             minSdk = 21
             targetSdk = 35
 
-            versionName = "1.7.47"
-            versionCode = 107047
+            versionName = "1.7.48"
+            versionCode = 107048
 
             resValue("string", "release_name", "v$versionName")
             resValue("integer", "release_code", "$versionCode")
@@ -157,8 +157,8 @@ subprojects {
 
                 dimension = flavorDimensionList[0]
                 // VIP build (1.7.6): its own applicationId so it
-                // coexists with the free build on the same device.
-                // Same version and signature as the free build — but
+                // coexists with the phone build on the same device.
+                // Same version and signature as the phone build — but
                 // a different package means it can no longer install
                 // over 1.7.5 paid: back up exported subscriptions,
                 // uninstall the old paid build, then install this one.
@@ -168,32 +168,14 @@ subprojects {
                 buildConfigField("boolean", "PREMIUM", "Boolean.parseBoolean(\"false\")")
                 buildConfigField("boolean", "IS_TV", "Boolean.parseBoolean(\"false\")")
                 // Paid build (1.7.5): the traffic-chart paywall gate is
-                // compiled in; the free flavor below turns it off.
+                // compiled in; the shipping alpha flavor leaves it off.
                 buildConfigField("boolean", "PAYWALL_ENABLED", "true")
 
                 resValue("string", "launch_name", "@string/launch_name_meta")
                 resValue("string", "application_name", "@string/application_name_meta")
             }
 
-            // Free build (1.7.5): the exact same app and version as
-            // meta, except the paywall gate is compiled out — the
-            // traffic chart opens directly, no paywall menu, no trial
-            // bookkeeping. Same version and signature as the paid
-            // build, and the same applicationId as before
-            // (com.tuxundl.android), so 1.7.5 free upgrades over it
-            // normally. It ships in the same GitHub release, file
-            // names carry "-free-" instead of "-paid-".
-            create("free") {
-                dimension = flavorDimensionList[0]
-                buildConfigField("boolean", "PREMIUM", "Boolean.parseBoolean(\"false\")")
-                buildConfigField("boolean", "IS_TV", "Boolean.parseBoolean(\"false\")")
-                buildConfigField("boolean", "PAYWALL_ENABLED", "false")
-
-                resValue("string", "launch_name", "@string/launch_name_meta")
-                resValue("string", "application_name", "@string/application_name_meta")
-            }
-
-            // TV edition (0.1.0 Beta): a separate applicationId so it
+            // TV edition (1.0.0): a separate applicationId so it
             // coexists with the phone app on the same device, and its
             // own version line (versionCode = major * 10000 + minor *
             // 100 + patch), independent of the phone version formula
@@ -211,8 +193,8 @@ subprojects {
                 // version of their own, so those stay app-only.
                 if (isApp) {
                     applicationId = "com.tuxundl.android.tv"
-                    versionName = "0.1.0"
-                    versionCode = 100
+                    versionName = "1.0.0"
+                    versionCode = 10000
                 }
                 buildConfigField("boolean", "PREMIUM", "Boolean.parseBoolean(\"false\")")
                 buildConfigField("boolean", "IS_TV", "Boolean.parseBoolean(\"true\")")
@@ -220,16 +202,13 @@ subprojects {
 
                 resValue("string", "launch_name", "@string/launch_name_meta")
                 resValue("string", "application_name", "@string/application_name_meta")
-                resValue("string", "release_name", "v0.1.0-beta")
-                resValue("integer", "release_code", "100")
+                resValue("string", "release_name", "v1.0.0")
+                resValue("integer", "release_code", "10000")
             }
         }
 
         sourceSets {
             getByName("meta") {
-                java.srcDirs("src/foss/java")
-            }
-            getByName("free") {
                 java.srcDirs("src/foss/java")
             }
             getByName("alpha") {

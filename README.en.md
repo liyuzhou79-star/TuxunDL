@@ -46,7 +46,7 @@
 
 TuxunDL is a fully open-source (GPL-3.0) proxy client powered by the [mihomo](https://github.com/MetaCubeX/mihomo) core. Two things set it apart from most tools of its kind:
 
-- **One repository, four platforms**: **Android, Windows, Linux and Mac** are developed side by side in this single repository, and every release ships the installers for all four platforms together — plus an Android TV beta. Switch devices without switching habits; your data and subscriptions travel with you.
+- **One repository, four platforms**: **Android, Windows, Linux and Mac** are developed side by side in this single repository, and every release ships the installers for all four platforms together — plus an Android TV edition. Switch devices without switching habits; your data and subscriptions travel with you.
 - **Customization, all the way down**: theme colors, home layout, card toggles, node favorites and ordering, rule editing, DNS overrides, per-app proxying — if it can be opened up, it is open, so you can shape the client exactly the way you like it.
 
 It is fully featured, too: real-time traffic monitoring with long-term statistics, scheduled on/off and night mode, an app lock with privacy controls, automatic backups, and subscription expiry reminders on every platform. Every installer is built publicly by GitHub Actions and the code is fully open — safe to use, free to modify.
@@ -73,14 +73,14 @@ Go to [Releases](https://github.com/liyuzhou79-star/TuxunDL/releases) and open t
 - Windows: [1.6.23](https://github.com/liyuzhou79-star/TuxunDL/releases/tag/win-v1.6.23)
 - Linux: [1.1.3](https://github.com/liyuzhou79-star/TuxunDL/releases/tag/linux-v1.1.3)
 - Mac: [1.0.3](https://github.com/liyuzhou79-star/TuxunDL/releases/tag/mac-v1.0.3)
-- Android TV: [0.1.0 Beta](https://github.com/liyuzhou79-star/TuxunDL/releases/tag/tv-v0.1.0-beta) (prerelease)
+- Android TV: [1.0.0](https://github.com/liyuzhou79-star/TuxunDL/releases/tag/tv-v1.0.0) (separate release page, not shared with the phone edition)
 
 ### Android
 
 | Edition | File | Package name | For |
 | --- | --- | --- | --- |
-| Standard | `tuxundl-<version>-free-arm64-v8a.apk` | `com.tuxundl.android` | 64-bit devices (Android 5.0+); the right pick for almost every phone |
-| Legacy | `tuxundl-<version>-free-armeabi-v7a.apk` | `com.tuxundl.android` | 32-bit older devices |
+| Standard | `tuxundl-<version>-arm64-v8a.apk` | `com.tuxundl.android` | 64-bit devices (Android 5.0+); the right pick for almost every phone |
+| Legacy | `tuxundl-<version>-armeabi-v7a.apk` | `com.tuxundl.android` | 32-bit older devices |
 
 Both packages are feature-identical with the same package name; they differ only in CPU architecture. Install the one that matches your phone.
 
@@ -186,11 +186,11 @@ Shares the same desktop codebase as the Windows / Linux editions (independent ve
 - TUN mode is not supported yet — please use system-proxy mode
 - Update checks only follow Mac releases (`mac-v` tags)
 
-### Android TV edition (Beta)
+### Android TV edition
 
 - A TV branch of the same codebase as the phone app, with its own package name `com.tuxundl.android.tv` — it can be installed alongside the phone edition and shows the same TuxunDL name
-- Supports both Google TV and domestic Chinese TV systems: no Google services required, remote-control focus navigation, installers for both 32-bit and 64-bit TVs with "Beta" in the filename
-- Currently a Beta prerelease: a few pages (such as drag sorting and chart gestures) still await remote-control adaptation, and the TV edition does not check for updates yet
+- Supports both Google TV and domestic Chinese TV systems: no Google services required, remote-control D-pad focus navigation with the confirm key to select, installers for both 32-bit and 64-bit TVs
+- The 1.0.0 release downloads from its own release page, [tv-v1.0.0](https://github.com/liyuzhou79-star/TuxunDL/releases/tag/tv-v1.0.0): `tuxundl-tv-1.0.0-arm64.apk` (64-bit) and `tuxundl-tv-1.0.0-armeabi-v7a.apk` (32-bit), sideloaded; the earlier Beta installs over directly. The TV edition does not check for updates yet
 
 ## Editions
 
@@ -198,7 +198,7 @@ Shares the same desktop codebase as the Windows / Linux editions (independent ve
 - **Windows edition**: independent version numbers starting at 1.0.0, release tags use `win-v<version>` (Android uses `v<version>`).
 - **Linux edition**: independent version numbers starting at 1.0.0, release tags use `linux-v<version>`.
 - **Mac edition**: independent version numbers starting at 1.0.0, release tags use `mac-v<version>`; Apple Silicon only for now.
-- **Android TV edition (Beta)**: separate package name `com.tuxundl.android.tv`, release tags use `tv-v<version>-beta`; currently a Beta prerelease, and installer filenames carry "Beta".
+- **Android TV edition**: separate package name `com.tuxundl.android.tv`, independent version numbers, release tags use `tv-v<version>` (for example `tv-v1.0.0`) on a separate release page that is not shared with the phone edition; installer filenames are `tuxundl-tv-<version>-<abi>.apk`.
 - **All platforms on every page**: every GitHub release page attaches the latest installers for all four platforms. If a release only updates the phone app, the current desktop installers are on the same page — and vice versa. The release notes state clearly which platform a release updates.
 
 ## Changelog

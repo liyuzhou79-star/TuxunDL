@@ -1,11 +1,11 @@
 name: Build TV
 
 # Builds the Android TV edition (product flavor "tv",
-# applicationId com.tuxundl.android.tv, version line 0.1.0 Beta)
+# applicationId com.tuxundl.android.tv, version line 1.0.0)
 # and uploads the two sideload APKs as workflow artifacts. Unlike
 # Build Release it never bumps a version, never tags and never
-# creates a GitHub release — the TV Beta release page is curated
-# separately as a pre-release.
+# creates a GitHub release — the TV release page (tv-v1.0.0) is
+# curated separately from the phone release pages.
 on:
   workflow_dispatch:
 
@@ -25,7 +25,7 @@ jobs:
       # release.keystore on disk for this run. Fail loudly when
       # the secret is missing so a TV build can never be signed
       # with the wrong key by accident (a wrong key would also
-      # break upgrades over the user's installed Beta).
+      # break upgrades over the user's installed TV build).
       - name: Restore release keystore from secret
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -94,22 +94,22 @@ jobs:
         run: ./gradlew --no-daemon app:assembleTvRelease
 
       # Keep only the two TV-relevant ABI splits and give them the
-      # standing Beta file names. The version in the names tracks
-      # the tv flavor's versionName in build.gradle.kts (0.1.0);
+      # standing TV file names. The version in the names tracks
+      # the tv flavor's versionName in build.gradle.kts (1.0.0);
       # bump both together. The x86 / x86_64 / universal splits
       # are built by the ABI split config but not shipped for TV.
       - name: Collect TV APKs
         if: success()
         run: |
           mkdir -p tv-out
-          cp app/build/outputs/apk/tv/release/*-arm64-v8a-*.apk tv-out/tuxundl-tv-0.1.0-beta-arm64.apk
-          cp app/build/outputs/apk/tv/release/*-armeabi-v7a-*.apk tv-out/tuxundl-tv-0.1.0-beta-armeabi-v7a.apk
+          cp app/build/outputs/apk/tv/release/*-arm64-v8a-*.apk tv-out/tuxundl-tv-1.0.0-arm64.apk
+          cp app/build/outputs/apk/tv/release/*-armeabi-v7a-*.apk tv-out/tuxundl-tv-1.0.0-armeabi-v7a.apk
           ls -la tv-out
 
       - name: Upload TV APKs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: success()
         with:
-          name: TuxunDL TV 0.1.0 Beta APKs
+          name: TuxunDL TV 1.0.0 APKs
           path: tv-out/*.apk
           if-no-files-found: error

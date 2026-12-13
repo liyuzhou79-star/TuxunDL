@@ -134,25 +134,25 @@ jobs:
       # -PreleaseAbis=true trims the ABI splits to the two that ship
       # (arm64-v8a + armeabi-v7a, no universal / x86 / x86_64); see the
       # splits block in the root build.gradle.kts. This run builds
-      # only the free variant (1.7.18: the paid flavour no longer
-      # ships). Same applicationId, version and signature as before.
+      # only the alpha variant, the shipping phone flavour. Same
+      # applicationId, version line and signature as before.
       - name: Release Build
         if: success()
-        run: ./gradlew --no-daemon app:assembleFreeRelease -PreleaseAbis=true
+        run: ./gradlew --no-daemon app:assembleAlphaRelease -PreleaseAbis=true
 
-      # Rename the free outputs into plain file names and stage them
-      # for upload. The raw outputs are
-      # tuxundl-<version>-<flavor>-<abi>-release.apk; the free one
-      # becomes "-free-". The in-app updater picks by variant
-      # (UpdateCheck.pickAsset).
+      # Rename the alpha outputs into plain file names and stage
+      # them for upload. The raw outputs are
+      # tuxundl-<version>-alpha-<abi>-release.apk; they ship as
+      # tuxundl-<version>-<abi>.apk. The in-app updater picks by
+      # ABI, excluding legacy/tv assets (UpdateCheck.pickAsset).
       - name: Stage release artifacts
         if: success()
         run: |
           V=${{ steps.process-version.outputs.versonName }}
           mkdir -p release-assets
-          cp "app/build/outputs/apk/free/release/tuxundl-$V-free-arm64-v8a-release.apk" "release-assets/tuxundl-$V-free-arm64-v8a.apk"
-          cp "app/build/outputs/apk/free/release/tuxundl-$V-free-armeabi-v7a-release.apk" "release-assets/tuxundl-$V-free-armeabi-v7a.apk"
-          cp "app/build/outputs/apk/free/release/output-metadata.json" "release-assets/output-metadata-free.json"
+          cp "app/build/outputs/apk/alpha/release/tuxundl-$V-alpha-arm64-v8a-release.apk" "release-assets/tuxundl-$V-arm64-v8a.apk"
+          cp "app/build/outputs/apk/alpha/release/tuxundl-$V-alpha-armeabi-v7a-release.apk" "release-assets/tuxundl-$V-armeabi-v7a.apk"
+          cp "app/build/outputs/apk/alpha/release/output-metadata.json" "release-assets/output-metadata.json"
           ls -l release-assets
 
       # The release tag is created before dispatch (the workflow
@@ -175,9 +175,9 @@ jobs:
         with:
           tag_name: ${{ inputs.release-tag }}
           files: |
-            release-assets/tuxundl-${{ steps.process-version.outputs.versonName }}-free-arm64-v8a.apk
-            release-assets/tuxundl-${{ steps.process-version.outputs.versonName }}-free-armeabi-v7a.apk
-            release-assets/output-metadata-free.json
+            release-assets/tuxundl-${{ steps.process-version.outputs.versonName }}-arm64-v8a.apk
+            release-assets/tuxundl-${{ steps.process-version.outputs.versonName }}-armeabi-v7a.apk
+            release-assets/output-metadata.json
           generate_release_notes: true
 
       - name: Release Changelog Builder

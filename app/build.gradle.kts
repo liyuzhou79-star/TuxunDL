@@ -122,13 +122,6 @@ android {
             jniLibs.srcDir("src/tor/jniLibs")
             assets.srcDir("src/tor/assets")
         }
-        // Free flavour (1.7.5): same Tor engine as meta — the free
-        // build is the full original app minus the paywall gate only.
-        getByName("free") {
-            java.srcDir("src/tor/java")
-            jniLibs.srcDir("src/tor/jniLibs")
-            assets.srcDir("src/tor/assets")
-        }
     }
 }
 
@@ -151,8 +144,8 @@ dependencies {
     // Phone-oriented deps stay on every flavor for now (audit
     // #233/#234): QrDecode.kt (ML Kit) and BiometricUnlock.kt
     // (biometric) live in src/main, so the tv flavor compiles
-    // against them too -- flavor-limiting these to alpha/meta/
-    // free breaks the tv compile until that code moves into a
+    // against them too -- flavor-limiting these to alpha/meta
+    // breaks the tv compile until that code moves into a
     // phone-only source set. Same reason the three barcode
     // stacks (quickie-bundled, mlkit-barcode) are not
     // consolidated in this batch. The old direct zxing
@@ -175,10 +168,8 @@ dependencies {
     // tunnel port.
     alphaImplementation("com.netzarchitekten:IPtProxy:5.8.0")
     metaImplementation("com.netzarchitekten:IPtProxy:5.8.0")
-    freeImplementation("com.netzarchitekten:IPtProxy:5.8.0")
     alphaImplementation("androidx.webkit:webkit:1.14.0")
     metaImplementation("androidx.webkit:webkit:1.14.0")
-    freeImplementation("androidx.webkit:webkit:1.14.0")
 
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)

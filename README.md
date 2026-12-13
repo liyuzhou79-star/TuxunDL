@@ -46,7 +46,7 @@
 
 TuxunDL 是一个完全开源（GPL-3.0）的代理客户端，核心采用 [mihomo](https://github.com/MetaCubeX/mihomo)。它和大多数同类工具最大的不同有两点：
 
-- **一个仓库，四个平台**：**Android、Windows、Linux、Mac** 四个版本在同一个仓库里同步开发、每次发布四个平台的安装包一起到位，另外还有一个 Android TV 测试版。换设备不用换习惯，数据和订阅都能带走。
+- **一个仓库，四个平台**：**Android、Windows、Linux、Mac** 四个版本在同一个仓库里同步开发、每次发布四个平台的安装包一起到位，另外还有一个 Android TV 版。换设备不用换习惯，数据和订阅都能带走。
 - **自定义拉满**：主题色、首页排版、卡片开关、节点收藏与排序、规则编辑、DNS 覆写、分应用代理——能开放的全都开放，就是要让你把客户端调成自己最顺手的样子。
 
 功能上也不含糊：实时流量监控与长期统计、订阅流量走势、定时开关与夜间模式、整套隐私保护（DNS 防泄漏、断网保护、备份加密、应用锁……）、自动备份、订阅到期提醒，各平台该有的都有。所有安装包都由 GitHub Actions 公开构建，代码全开源——用得放心，改得自由。
@@ -73,14 +73,14 @@ Android 版界面以 Kotlin + Jetpack Compose + Material 3 打造，吉祥物是
 - Windows：[1.6.23](https://github.com/liyuzhou79-star/TuxunDL/releases/tag/win-v1.6.23)
 - Linux：[1.1.3](https://github.com/liyuzhou79-star/TuxunDL/releases/tag/linux-v1.1.3)
 - Mac：[1.0.3](https://github.com/liyuzhou79-star/TuxunDL/releases/tag/mac-v1.0.3)
-- Android TV：[0.1.0 Beta](https://github.com/liyuzhou79-star/TuxunDL/releases/tag/tv-v0.1.0-beta)（预发布）
+- Android TV：[1.0.0](https://github.com/liyuzhou79-star/TuxunDL/releases/tag/tv-v1.0.0)（独立发布页，不与手机版同页）
 
 ### Android
 
 | 版本 | 文件 | 包名 | 适合 |
 | --- | --- | --- | --- |
-| 标准版 | `tuxundl-<版本>-free-arm64-v8a.apk` | `com.tuxundl.android` | 64 位新机型（最低 Android 5.0），绝大多数手机选这个 |
-| 老机型版 | `tuxundl-<版本>-free-armeabi-v7a.apk` | `com.tuxundl.android` | 32 位旧机型 |
+| 标准版 | `tuxundl-<版本>-arm64-v8a.apk` | `com.tuxundl.android` | 64 位新机型（最低 Android 5.0），绝大多数手机选这个 |
+| 老机型版 | `tuxundl-<版本>-armeabi-v7a.apk` | `com.tuxundl.android` | 32 位旧机型 |
 
 两个包功能完全相同、包名相同，只是处理器架构不同，按你的手机选一个装即可。
 
@@ -186,11 +186,11 @@ App 内置检查更新（设置页手动检查，或有新版时打开 App 全�
 - TUN 模式暂不支持，请先使用系统代理模式
 - 检查更新只认 Mac 发布（`mac-v` 标签）
 
-### Android TV 版（Beta）
+### Android TV 版
 
 - 与手机版同一套代码的电视分支，独立包名 `com.tuxundl.android.tv`，可与手机版共存安装，显示名同为 TuxunDL
-- 同时支持 Google TV 与国内电视系统：不依赖 Google 服务，遥控器焦点操作，兼容 32 位与 64 位电视，安装包文件名带 Beta 字样
-- 目前为 Beta 预发布：部分页面（如拖拽排序、图表手势）尚待遥控器适配；电视版暂不提供检查更新
+- 同时支持 Google TV 与国内电视系统：不依赖 Google 服务，遥控器方向键移动焦点、确认键选择，兼容 32 位与 64 位电视
+- 正式版 1.0.0 在独立发布页 [tv-v1.0.0](https://github.com/liyuzhou79-star/TuxunDL/releases/tag/tv-v1.0.0) 下载，安装包名为 `tuxundl-tv-1.0.0-arm64.apk`（64 位）与 `tuxundl-tv-1.0.0-armeabi-v7a.apk`（32 位），侧载安装；之前的 Beta 版可直接覆盖升级。电视版暂不提供检查更新
 
 ## 版本一览
 
@@ -198,7 +198,7 @@ App 内置检查更新（设置页手动检查，或有新版时打开 App 全�
 - **Windows 版**：版本号独立，从 1.0.0 重新开始，发布标签用 `win-v<版本>`（Android 用 `v<版本>`）。
 - **Linux 版**：版本号独立，从 1.0.0 开始，发布标签用 `linux-v<版本>`。
 - **Mac 版**：版本号独立，从 1.0.0 开始，发布标签用 `mac-v<版本>`，目前只有 Apple Silicon 版。
-- **Android TV 版（Beta）**：独立包名 `com.tuxundl.android.tv`，发布标签用 `tv-v<版本>-beta`，目前为预发布（Beta），安装包文件名带 Beta 字样。
+- **Android TV 版**：独立包名 `com.tuxundl.android.tv`，版本号独立，发布标签用 `tv-v<版本>`（如 `tv-v1.0.0`），在独立发布页发布、不与手机版同页，安装包名为 `tuxundl-tv-<版本>-<架构>.apk`。
 - **四平台同页**：每个 GitHub 发布页都会同时附上四个平台的最新安装包。假如这次只更新了手机端，发布页里照样有电脑端的现行版本；反过来也一样。发布说明会写清这次更新的是哪个平台。
 
 ## 更新记录

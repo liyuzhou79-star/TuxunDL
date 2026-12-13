@@ -2,7 +2,6 @@ package com.tuxundl.android.util
 
 import android.content.Context
 import android.os.Build
-import com.tuxundl.android.BuildConfig
 import com.tuxundl.android.common.util.packageName
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -891,18 +890,17 @@ object UpdateChecker {
     /**
      * Pick the APK asset matching this build: the legacy package
      * (applicationId ending in `.legacy`) takes the `legacy` + `armeabi-v7a`
-     * asset; the standard package takes a non-legacy asset for the device's
-     * ABI (arm64 when supported, otherwise armeabi-v7a). Since 1.7.5 the
-     * release page carries a `-paid-` and a `-free-` APK per ABI: stay on
-     * the same variant this build was compiled with. The plain-ABI
-     * fallback exists only for older releases whose file names carry
-     * no variant marker at all (#209) — when the release does carry
-     * variant markers but not this build's variant, the answer is
-     * null (browser fallback), never a silent variant swap. Only
-     * `.apk` files are candidates, so a same-named symbol/mapping
-     * file can never be picked, and a device supporting neither
-     * arm64 nor armeabi-v7a (x86-only) gets null instead of an APK
-     * without its native libraries. Null when nothing matches.
+     * asset; the standard package takes an asset for the device's
+     * ABI (arm64 when supported, otherwise armeabi-v7a), explicitly
+     * excluding `legacy` and `tv` assets so a TV or legacy APK can
+     * never be picked for the phone build. File names carry no
+     * variant marker any more (just `tuxundl-<version>-<abi>.apk`);
+     * older builds still on the marked names reach the same asset
+     * through their own no-marker fallback. Only `.apk` files are
+     * candidates, so a same-named symbol/mapping file can never be
+     * picked, and a device supporting neither arm64 nor armeabi-v7a
+     * (x86-only) gets null instead of an APK without its native
+     * libraries. Null when nothing matches.
      */
     private fun pickAsset(assets: JSONArray?): PickedAsset? {
         if (assets == null) return null
@@ -931,26 +929,14 @@ object UpdateChecker {
         val isLegacyPackage = packageName.endsWith(".legacy")
         val deviceSupportsArm64 = Build.SUPPORTED_ABIS.contains("arm64-v8a")
         val deviceSupportsArm32 = Build.SUPPORTED_ABIS.contains("armeabi-v7a")
-        val variantMarker = if (BuildConfig.PAYWALL_ENABLED) "paid" else "free"
-        val hasVariantMarker = candidates.any {
-            val lower = it.name.lowercase()
-            lower.contains("paid") || lower.contains("free")
-        }
 
-        fun pick(legacy: Boolean, abiMarker: String): PickedAsset? {
-            fun matches(asset: PickedAsset, variant: Boolean): Boolean {
+        fun pick(legacy: Boolean, abiMarker: String): PickedAsset? =
+            candidates.firstOrNull { asset ->
                 val lower = asset.name.lowercase()
-                return lower.contains("legacy") == legacy &&
-                    lower.contains(abiMarker) &&
-                    (!variant || lower.contains(variantMarker))
+                lower.contains("legacy") == legacy &&
+                    (legacy || !lower.contains("tv")) &&
+                    lower.contains(abiMarker)
             }
-            return candidates.firstOrNull { matches(it, variant = true) }
-                ?: if (hasVariantMarker) {
-                    null
-                } else {
-                    candidates.firstOrNull { matches(it, variant = false) }
-                }
-        }
 
         return when {
             isLegacyPackage -> pick(legacy = true, abiMarker = "armeabi-v7a")
