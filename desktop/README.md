@@ -86,8 +86,12 @@ Two packages are published:
 Runtime helpers the app shells out to, all present on a stock
 GNOME/KDE desktop but worth knowing on minimal installs: `pkexec`
 (policykit) for TUN mode, `gsettings` (GLib) for the GNOME system
-proxy, `xdg-open` (xdg-utils) for links and folders, and optionally
-`notify-send` (libnotify) for desktop notifications.
+proxy, `kreadconfig6`/`kwriteconfig6` (or the Plasma 5 `*5` pair)
+for the KDE system proxy, `xdg-open` (xdg-utils) for links and
+folders, and optionally `notify-send` (libnotify) for desktop
+notifications. Desktops without native proxy settings (Xfce and
+friends) are not auto-managed: the app says so on the home page
+and the proxy has to be set by hand, or TUN mode used instead.
 
 Uninstalling either package leaves your data behind on purpose —
 subscriptions, settings and logs live in

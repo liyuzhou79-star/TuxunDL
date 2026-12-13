@@ -725,7 +725,7 @@ internal fun SettingsPage() {
         Text(
             text = "如果程序异常退出（崩溃、被强制结束），系统代理可能还开着并指向本程序，浏览器会因此上不了网。首页检测到这种情况会提醒你一键清理；这里也可以随时手动重置一次，走的是和断开连接时同一条清理路径，只动本程序开的代理、恢复你原来的代理设置，别人的代理不会被碰。" +
                 when {
-                    Platform.isLinux -> "Linux 下自动管理的是 GNOME 系桌面（GNOME、Unity、Budgie 等）的系统代理；其他桌面（KDE、Xfce 等）请在系统设置里手动填写 127.0.0.1 与上面的混合端口。"
+                    Platform.isLinux -> "Linux 下自动管理的是 GNOME 系桌面（GNOME、Unity、Budgie 等）和 KDE Plasma 的系统代理；其他桌面（Xfce 等没有原生代理设置）请在系统设置里手动填写 127.0.0.1 与上面的混合端口。"
                     Platform.isMac -> "Mac 下自动管理的是当前网络服务（一般是 Wi-Fi）的代理；非管理员账号请在系统设置里手动填写 127.0.0.1 与上面的混合端口。"
                     else -> ""
                 },
@@ -761,7 +761,7 @@ internal fun SettingsPage() {
                     val ok = SystemProxy.disable()
                     note = when {
                         !SystemProxy.isSupported() ->
-                            "当前桌面环境不支持自动管理系统代理（Linux 仅支持 GNOME 系桌面），请在系统设置里手动处理"
+                            "当前桌面环境不支持自动管理系统代理（Linux 仅支持 GNOME 系与 KDE 桌面），请在系统设置里手动处理"
                         !wasOurs -> "当前系统代理不是本程序开的，没有改动"
                         ok -> "系统代理已重置（开关已关闭）"
                         else -> "重置没有成功，系统代理可能还开着"

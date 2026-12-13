@@ -48,18 +48,22 @@ internal interface Win32WinInet : Library {
  * setting changes; and [disable] refuses to restore over a proxy
  * somebody else changed while connected, leaving it alone instead.
  *
- * Linux: the GNOME system proxy (`org.gnome.system.proxy`), driven
- * through `gsettings` — the settings GNOME apps and browsers on
- * GNOME follow. Only GNOME-family desktops (see
- * [isGnomeFamilyDesktop]) are supported: on KDE, Xfce and friends
- * the schema may still answer through gsettings, but nothing on
- * those desktops follows it, so writing it would pretend the proxy
- * was set when it was not. [isSupported] says so honestly instead.
- * Like Windows, [enable] snapshots the user's mode and every
- * per-protocol field it overwrites first (#37) and [disable] puts
- * them back, refusing to restore over a proxy somebody else changed
- * while connected. The snapshot is also persisted in the data dir,
- * so a crashed run's snapshot can still be restored after restart.
+ * Linux: the desktop's own system proxy — on GNOME-family
+ * desktops (see [isGnomeFamilyDesktop]) the GNOME settings
+ * (`org.gnome.system.proxy`) driven through `gsettings`, on KDE
+ * Plasma the `[Proxy Settings]` group of `kioslaverc` driven
+ * through `kreadconfig`/`kwriteconfig`. Each backend only runs
+ * on its own desktop: the GNOME schema may still answer through
+ * gsettings on KDE or Xfce, but nothing there follows it, so
+ * writing it would pretend the proxy was set when it was not.
+ * Xfce has no native proxy settings at all (no dialog, no xfconf
+ * keys anything reads), so it stays honestly unsupported and
+ * [isSupported] says so. Like Windows, [enable] snapshots the
+ * user's mode and every per-protocol field it overwrites first
+ * (#37) and [disable] puts them back, refusing to restore over
+ * a proxy somebody else changed while connected. The snapshot
+ * is also persisted in the data dir, so a crashed run's snapshot
+ * can still be restored after restart.
  *
  * macOS: the per-service proxy of the network service that
  * actually carries traffic (the first enabled service in service
@@ -85,7 +89,7 @@ object SystemProxy {
     private val isLinux: Boolean = Platform.isLinux
     private val isMac: Boolean = Platform.isMac
 
-    /** Set by a successful Linux [enable] in this process. */
+    /** Set by a successful GNOME [enable] in this process. */
     @Volatile
     private var linuxEnabledByUs = false
 
@@ -175,6 +179,44 @@ object SystemProxy {
     @Volatile
     private var gnomeRestorePending = false
 
+    /**
+     * KDE snapshot: every `kioslaverc` key [enableKde] overwrites,
+     * as the raw string `kreadconfig` reported. An empty string
+     * means the key was absent (or set empty — kreadconfig cannot
+     * tell the two apart), and restoring deletes the key, which
+     * is the state a never-configured KDE proxy is in. The PAC
+     * script address and other keys this app never writes are
+     * deliberately not snapshotted, like GNOME's autoconfig-url.
+     * [writtenNoProxyFor] is the exception list [enableKde]
+     * actually wrote (the user's own entries merged with the
+     * loopback ones), kept so the changed-by-somebody-else check
+     * compares against what was written, not a recomputation.
+     */
+    private data class KdeSnapshot(
+        val proxyType: String,
+        val httpProxy: String,
+        val httpsProxy: String,
+        val ftpProxy: String,
+        val socksProxy: String,
+        val noProxyFor: String,
+        val writtenNoProxyFor: String,
+    )
+
+    @Volatile
+    private var kdeSnapshot: KdeSnapshot? = null
+
+    /** The port KDE [enable] wrote, for the #18-style check. */
+    @Volatile
+    private var kdeEnabledPort: Int? = null
+
+    /** KDE twin of [windowsRestorePending]. */
+    @Volatile
+    private var kdeRestorePending = false
+
+    /** Set by a successful KDE [enable] in this process. */
+    @Volatile
+    private var kdeEnabledByUs = false
+
     /** macOS autoconfig proxy as `-getautoproxyurl` reports it. */
     private data class MacAutoconfig(val enabled: Boolean, val url: String)
 
@@ -224,6 +266,22 @@ object SystemProxy {
     @Volatile
     private var gnomeAvailableCheckedAt: Long = 0L
 
+    /**
+     * Cached KDE probe result, same caching rule as GNOME's.
+     * [kdeToolSuffix] is the config-tool generation that answered
+     * ("6" for Plasma 6, "5" for Plasma 5); reads, writes and
+     * deletes all use that one generation, never a mix.
+     */
+    @Volatile
+    private var kdeAvailable: Boolean? = null
+
+    /** When the cached KDE failure was recorded (epoch millis). */
+    @Volatile
+    private var kdeAvailableCheckedAt: Long = 0L
+
+    @Volatile
+    private var kdeToolSuffix: String? = null
+
     /** Cached macOS network service name; null until first checked. */
     @Volatile
     private var macService: String? = null
@@ -240,12 +298,13 @@ object SystemProxy {
      * Whether this machine's system proxy can be switched from here
      * at all: always true on Windows; on Linux only on a
      * GNOME-family desktop whose proxy schema answers through
-     * gsettings; on macOS only when networksetup finds a usable
+     * gsettings, or a KDE Plasma desktop whose kreadconfig
+     * answers; on macOS only when networksetup finds a usable
      * network service.
      */
     fun isSupported(): Boolean = when {
         isWindows -> true
-        isLinux -> gnomeProxyAvailable()
+        isLinux -> gnomeProxyAvailable() || kdeProxyAvailable()
         isMac -> macNetworkService() != null
         else -> false
     }
@@ -330,7 +389,14 @@ object SystemProxy {
             notifyProxyChanged()
             return true
         }
-        if (isLinux) return enableGnome(port)
+        if (isLinux) {
+            // Each backend only writes on its own desktop; on
+            // Xfce and friends neither runs and the caller shows
+            // the manual-proxy banner instead of a fake success.
+            if (gnomeProxyAvailable()) return enableGnome(port)
+            if (kdeProxyAvailable()) return enableKde(port)
+            return false
+        }
         if (isMac) return enableMac(port)
         return false
     }
@@ -387,7 +453,7 @@ object SystemProxy {
             }
             return ok
         }
-        if (isLinux) return disableGnome()
+        if (isLinux) return disableLinux()
         if (isMac) return disableMac()
         return false
     }
@@ -439,25 +505,13 @@ object SystemProxy {
             return false
         }
         if (isLinux) {
-            if (!gnomeProxyAvailable()) return false
-            // A snapshot persisted by a crashed run carries the
-            // port that run enabled; load it so the widened check
-            // below can recognise that leftover after a restart.
-            if (gnomeSnapshot == null) loadPersistedGnomeSnapshot()
-            val currentPort = gnomeManualLoopbackPort() ?: return false
-            if (currentPort == port) return true
-            // The port this process enabled, not just the current
-            // setting — same widening as Windows (#17): the user
-            // may have changed the mixed port after connecting,
-            // and the leftover still points at the enabled port.
-            if (currentPort == gnomeEnabledPort) return true
-            if (gnomeSnapshot == null) {
-                // No snapshot anywhere (a crashed run from before
-                // snapshots were persisted): also accept the port
-                // the app last started with, from config.yaml.
-                if (currentPort == lastStartedMixedPort()) return true
-            }
-            return false
+            // Both backends are checked: the leftover lives in
+            // whichever desktop's settings the crashed run wrote,
+            // and each check is gated by that desktop actually
+            // being this session's (a stale kioslaverc on GNOME
+            // is not a live leftover, and vice versa).
+            return gnomePointsAtAppPort(port) ||
+                kdePointsAtAppPort(port)
         }
         if (isMac) {
             // A snapshot persisted by a crashed run carries the
@@ -498,6 +552,75 @@ object SystemProxy {
             return false
         }
         return false
+    }
+
+    /** GNOME half of the Linux [pointsAtAppPort] check. */
+    private fun gnomePointsAtAppPort(port: Int): Boolean {
+        if (!gnomeProxyAvailable()) return false
+        // A snapshot persisted by a crashed run carries the
+        // port that run enabled; load it so the widened check
+        // below can recognise that leftover after a restart.
+        if (gnomeSnapshot == null) loadPersistedGnomeSnapshot()
+        val currentPort = gnomeManualLoopbackPort() ?: return false
+        if (currentPort == port) return true
+        // The port this process enabled, not just the current
+        // setting — same widening as Windows (#17): the user
+        // may have changed the mixed port after connecting,
+        // and the leftover still points at the enabled port.
+        if (currentPort == gnomeEnabledPort) return true
+        if (gnomeSnapshot == null) {
+            // No snapshot anywhere (a crashed run from before
+            // snapshots were persisted): also accept the port
+            // the app last started with, from config.yaml.
+            if (currentPort == lastStartedMixedPort()) return true
+        }
+        return false
+    }
+
+    /**
+     * Linux [disable]: clean up whichever backend holds state —
+     * enabled by this process, a restore still pending, a
+     * persisted snapshot, or a leftover pointing at this app's
+     * port. Both are cleaned when both hold state (a snapshot
+     * from a crashed run on the other desktop plus a live
+     * connection here). A snapshot persisted on the other
+     * desktop is left for that desktop to resume (see below).
+     * When neither holds state, the current desktop's
+     * backend runs its no-op success path.
+     */
+    private fun disableLinux(): Boolean {
+        if (gnomeSnapshot == null) loadPersistedGnomeSnapshot()
+        if (kdeSnapshot == null) loadPersistedKdeSnapshot()
+        // A persisted snapshot from the other desktop does not
+        // count as state here: its backend cannot run in this
+        // session, and failing every disconnect over it would
+        // punish a desktop switch. The snapshot file stays put
+        // and is resumed when that desktop runs again.
+        val gnomeHasState = linuxEnabledByUs || gnomeRestorePending ||
+            (gnomeProxyAvailable() && (gnomeSnapshot != null ||
+                gnomePointsAtAppPort(SettingsStore.mixedPort())))
+        val kdeHasState = kdeEnabledByUs || kdeRestorePending ||
+            (kdeProxyAvailable() && (kdeSnapshot != null ||
+                kdePointsAtAppPort(SettingsStore.mixedPort())))
+        if (!gnomeHasState && !kdeHasState) {
+            return when {
+                gnomeProxyAvailable() -> disableGnome()
+                kdeProxyAvailable() -> disableKde()
+                // Unsupported desktop (Xfce and friends): nothing
+                // of ours was ever set, so the off state already
+                // holds. False here would make every disconnect
+                // on such a desktop look like a restore failure;
+                // the manual-proxy path is the caller's banner,
+                // not a disable() error. (disableGnome() used to
+                // return false in this spot and CoreBridge
+                // papered over it with an isSupported() check.)
+                else -> true
+            }
+        }
+        var ok = true
+        if (gnomeHasState) ok = disableGnome() && ok
+        if (kdeHasState) ok = disableKde() && ok
+        return ok
     }
 
     /**
@@ -1380,6 +1503,522 @@ object SystemProxy {
             listOf("gsettings", "get", schema, key),
         ) ?: return null
         return if (ok) output.trim() else null
+    }
+
+    // ---- Linux (KDE Plasma kioslaverc) ----
+
+    /** How long a failed KDE probe stays cached before retrying. */
+    private const val KDE_PROBE_FAILURE_TTL_MS = 30_000L
+
+    /**
+     * True on a KDE Plasma session: `$XDG_CURRENT_DESKTOP` carries
+     * a `kde` token (Plasma sets exactly "KDE"; some distros add
+     * more), with `$XDG_SESSION_DESKTOP` ("KDE" / "plasma") as a
+     * fallback for sessions that leave the first unset. GNOME
+     * tokens win when both appear — [enable] checks GNOME first,
+     * preserving the pre-KDE behaviour on such a session.
+     */
+    private fun isKdeDesktop(): Boolean {
+        fun tokens(name: String): List<String> =
+            System.getenv(name)?.split(':')
+                ?.map { it.trim().lowercase() } ?: emptyList()
+        val current = tokens("XDG_CURRENT_DESKTOP") +
+            tokens("XDG_SESSION_DESKTOP")
+        return current.any { it == "kde" || it == "plasma" }
+    }
+
+    /**
+     * Probe: is this a KDE session whose kreadconfig answers?
+     * Plasma 6 tools are tried first, then Plasma 5; the
+     * generation that answers is remembered and used for every
+     * read, write and delete. Same caching rule as GNOME: success
+     * for the process, failure only for [KDE_PROBE_FAILURE_TTL_MS].
+     */
+    private fun kdeProxyAvailable(): Boolean {
+        val cached = kdeAvailable
+        if (cached == true) return true
+        if (cached == false &&
+            System.currentTimeMillis() - kdeAvailableCheckedAt <
+            KDE_PROBE_FAILURE_TTL_MS
+        ) {
+            return false
+        }
+        var suffix: String? = null
+        if (isKdeDesktop()) {
+            for (candidate in listOf("6", "5")) {
+                val (success, _) = runHelperCapture(
+                    listOf(
+                        "kreadconfig$candidate", "--file", "kioslaverc",
+                        "--group", "Proxy Settings", "--key", "ProxyType",
+                    ),
+                ) ?: continue
+                if (success) {
+                    suffix = candidate
+                    break
+                }
+            }
+        }
+        kdeToolSuffix = suffix
+        kdeAvailable = suffix != null
+        kdeAvailableCheckedAt = System.currentTimeMillis()
+        return suffix != null
+    }
+
+    /**
+     * One `kioslaverc` value; null when the read itself failed.
+     * A key that was never set reads back as "" with a successful
+     * exit — that is a real answer ("absent"), kept distinct from
+     * a failed read so a snapshot never mistakes one for the
+     * other.
+     */
+    private fun kdeGet(key: String): String? {
+        val suffix = kdeToolSuffix ?: return null
+        val (ok, output) = runHelperCapture(
+            listOf(
+                "kreadconfig$suffix", "--file", "kioslaverc",
+                "--group", "Proxy Settings", "--key", key,
+            ),
+        ) ?: return null
+        return if (ok) output.trim() else null
+    }
+
+    private fun kdeSet(key: String, value: String): Boolean {
+        val suffix = kdeToolSuffix ?: return false
+        return runHelperDiscard(
+            listOf(
+                "kwriteconfig$suffix", "--file", "kioslaverc",
+                "--group", "Proxy Settings", "--key", key, value,
+            ),
+        )
+    }
+
+    /** Delete one key, back to the never-set state. */
+    private fun kdeDelete(key: String): Boolean {
+        val suffix = kdeToolSuffix ?: return false
+        return runHelperDiscard(
+            listOf(
+                "kwriteconfig$suffix", "--file", "kioslaverc",
+                "--group", "Proxy Settings", "--key", key, "--delete",
+            ),
+        )
+    }
+
+    /**
+     * Tell running KDE programs the proxy config changed, so KIO
+     * slaves re-read kioslaverc instead of serving the old proxy
+     * until restart. Best effort: a missing dbus-send or a bus
+     * that does not answer never fails the switch itself — the
+     * config on disk is already correct for anything that reads
+     * it fresh.
+     */
+    private fun kdeNotifyProxyChanged() {
+        runHelperDiscard(
+            listOf(
+                "dbus-send", "--type=signal", "/KIO/Scheduler",
+                "org.kde.KIO.Scheduler.reparseSlaveConfiguration",
+                "string:",
+            ),
+        )
+        val suffix = kdeToolSuffix ?: return
+        runHelperDiscard(
+            listOf(
+                "dbus-send", "--type=signal",
+                "--dest=org.kde.kded$suffix", "/kded",
+                "org.kde.kded$suffix.reloadConfiguration",
+            ),
+        )
+    }
+
+    /**
+     * The loopback port a KDE proxy URL points at, or null when
+     * the value is not a loopback proxy URL at all. Values look
+     * like `http://127.0.0.1:7890` / `socks://localhost:7890`;
+     * scheme, userinfo and any trailing path are stripped before
+     * the host/port split, mirroring [serverPointsAtPort].
+     */
+    private fun kdeLoopbackPort(value: String): Int? {
+        var rest = value.trim()
+        val scheme = rest.indexOf("://")
+        if (scheme >= 0) rest = rest.substring(scheme + 3)
+        rest = rest.substringBefore('/')
+        val at = rest.lastIndexOf('@')
+        if (at >= 0) rest = rest.substring(at + 1)
+        val colon = rest.lastIndexOf(':')
+        if (colon <= 0) return null
+        val host = rest.substring(0, colon).trim()
+        if (!isLoopbackHost(host)) return null
+        return rest.substring(colon + 1).trim().toIntOrNull()
+    }
+
+    /** KDE half of the Linux [pointsAtAppPort] check. */
+    private fun kdePointsAtAppPort(port: Int): Boolean {
+        if (!kdeProxyAvailable()) return false
+        // A snapshot persisted by a crashed run carries the port
+        // that run enabled; load it so the widened check below
+        // can recognise that leftover after a restart.
+        if (kdeSnapshot == null) loadPersistedKdeSnapshot()
+        // Only manual mode (ProxyType 1) is a live proxy; a PAC
+        // or environment-variable setup pointing at our port in
+        // its stored fields is not ours to clean up.
+        if (kdeGet("ProxyType") != "1") return false
+        val currentPort = kdeGet("httpProxy")
+            ?.let { kdeLoopbackPort(it) } ?: return false
+        if (currentPort == port) return true
+        // Same widening as GNOME (#17): the port this process
+        // enabled, and with no snapshot the port the app last
+        // started with.
+        if (currentPort == kdeEnabledPort) return true
+        if (kdeSnapshot == null &&
+            currentPort == lastStartedMixedPort()
+        ) {
+            return true
+        }
+        return false
+    }
+
+    /**
+     * Read every key [enableKde] is about to overwrite. Null —
+     * aborting the enable, the macOS rule — when any read fails:
+     * a snapshot with holes cannot be restored honestly. When the
+     * current config is already a leftover of ours pointing at
+     * [port], the snapshot records "proxy was off" (every key
+     * absent) instead of mistaking the leftover for the user's
+     * setup, exactly like [readGnomeSnapshot]. The written
+     * NoProxyFor merges the user's own exceptions with the
+     * loopback ones, so intranet exceptions keep working while
+     * connected — the KDE twin of GNOME's untouched ignore-hosts.
+     */
+    private fun readKdeSnapshot(port: Int): KdeSnapshot? {
+        val proxyType = kdeGet("ProxyType") ?: return null
+        val httpProxy = kdeGet("httpProxy") ?: return null
+        val httpsProxy = kdeGet("httpsProxy") ?: return null
+        val ftpProxy = kdeGet("ftpProxy") ?: return null
+        val socksProxy = kdeGet("socksProxy") ?: return null
+        val noProxyFor = kdeGet("NoProxyFor") ?: return null
+        // Strict single-port test, not the widened
+        // pointsAtAppPort(): only the port about to be enabled
+        // counts as our leftover.
+        val leftover = proxyType == "1" &&
+            kdeLoopbackPort(httpProxy) == port
+        if (leftover) {
+            return KdeSnapshot(
+                proxyType = "", httpProxy = "", httpsProxy = "",
+                ftpProxy = "", socksProxy = "", noProxyFor = "",
+                writtenNoProxyFor = "localhost,127.0.0.1,::1",
+            )
+        }
+        val exceptions = noProxyFor.split(',')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .toMutableList()
+        for (loopback in listOf("localhost", "127.0.0.1", "::1")) {
+            if (exceptions.none { it.equals(loopback, ignoreCase = true) }) {
+                exceptions += loopback
+            }
+        }
+        return KdeSnapshot(
+            proxyType = proxyType,
+            httpProxy = httpProxy,
+            httpsProxy = httpsProxy,
+            ftpProxy = ftpProxy,
+            socksProxy = socksProxy,
+            noProxyFor = noProxyFor,
+            writtenNoProxyFor = exceptions.joinToString(","),
+        )
+    }
+
+    private fun enableKde(port: Int): Boolean {
+        if (!kdeProxyAvailable()) return false
+        // Snapshot once per connection, resuming a crashed run's
+        // persisted snapshot as-is — the same contract as
+        // enableGnome.
+        if (kdeSnapshot == null) loadPersistedKdeSnapshot()
+        if (kdeSnapshot == null) {
+            val snapshot = readKdeSnapshot(port)
+            if (snapshot == null) {
+                log(
+                    "SystemProxy: could not read the current " +
+                        "KDE proxy settings, so the system " +
+                        "proxy was not changed.",
+                )
+                return false
+            }
+            kdeSnapshot = snapshot
+        }
+        kdeEnabledPort = port
+        // Persist before overwriting anything, so even a crash
+        // midway through the writes below leaves a snapshot the
+        // next run can restore from.
+        persistKdeSnapshot()
+        val httpUrl = "http://127.0.0.1:$port"
+        var ok = true
+        // Addresses first; ProxyType flips to manual (1) last, so
+        // nothing ever sees a half-written manual configuration.
+        ok = kdeSet("httpProxy", httpUrl) && ok
+        ok = kdeSet("httpsProxy", httpUrl) && ok
+        ok = kdeSet("ftpProxy", httpUrl) && ok
+        ok = kdeSet("socksProxy", "socks://127.0.0.1:$port") && ok
+        ok = kdeSet(
+            "NoProxyFor", kdeSnapshot!!.writtenNoProxyFor,
+        ) && ok
+        ok = kdeSet("ProxyType", "1") && ok
+        if (ok) {
+            kdeEnabledByUs = true
+            kdeRestorePending = false
+            kdeNotifyProxyChanged()
+            return true
+        }
+        // Half-written state: put the snapshot back before
+        // reporting failure, with the same snapshot fate as
+        // GNOME (#35).
+        if (restoreKdeSnapshot()) {
+            clearKdeSnapshot()
+            kdeNotifyProxyChanged()
+        } else {
+            log(
+                "SystemProxy: enabling the KDE proxy failed " +
+                    "and restoring the saved proxy failed too; " +
+                    "the snapshot is kept so disable() can retry.",
+            )
+            kdeRestorePending = true
+            kdeEnabledByUs = true
+        }
+        return false
+    }
+
+    /**
+     * #18-style check for KDE: true when the settings still hold
+     * exactly what [enableKde] wrote — ProxyType manual, every
+     * protocol URL on loopback at the enabled port, NoProxyFor
+     * equal to the merged list that was written. URLs are
+     * compared parsed, not as strings, so a harmless rewrite of
+     * the same address by the settings module does not read as
+     * somebody else's change. Anything unreadable means the
+     * config is no longer provably ours.
+     */
+    private fun kdeStillOurs(): Boolean {
+        val port = kdeEnabledPort ?: return false
+        val snapshot = kdeSnapshot ?: return false
+        if (kdeGet("ProxyType") != "1") return false
+        for (key in listOf("httpProxy", "httpsProxy", "ftpProxy", "socksProxy")) {
+            val value = kdeGet(key) ?: return false
+            if (kdeLoopbackPort(value) != port) return false
+        }
+        if (kdeGet("NoProxyFor") != snapshot.writtenNoProxyFor) {
+            return false
+        }
+        return true
+    }
+
+    /** Write one snapshotted key back; empty means delete it. */
+    private fun kdeRestoreKey(key: String, saved: String): Boolean =
+        if (saved.isEmpty()) kdeDelete(key) else kdeSet(key, saved)
+
+    /**
+     * Write the KDE snapshot back: addresses and exceptions
+     * first, ProxyType last, so nothing sees a half-restored
+     * manual configuration. True when every write succeeded.
+     */
+    private fun restoreKdeSnapshot(): Boolean {
+        val snapshot = kdeSnapshot ?: return false
+        var ok = true
+        ok = kdeRestoreKey("httpProxy", snapshot.httpProxy) && ok
+        ok = kdeRestoreKey("httpsProxy", snapshot.httpsProxy) && ok
+        ok = kdeRestoreKey("ftpProxy", snapshot.ftpProxy) && ok
+        ok = kdeRestoreKey("socksProxy", snapshot.socksProxy) && ok
+        ok = kdeRestoreKey("NoProxyFor", snapshot.noProxyFor) && ok
+        ok = kdeRestoreKey("ProxyType", snapshot.proxyType) && ok
+        return ok
+    }
+
+    private fun disableKde(): Boolean {
+        if (!kdeProxyAvailable()) return false
+        // A snapshot persisted by a crashed run is resumed here,
+        // so cleanup after a restart restores the user's own
+        // values instead of just switching the mode off.
+        if (kdeSnapshot == null) loadPersistedKdeSnapshot()
+        // Only switch off what is ours: enabled by this process,
+        // or a manual config still pointing at this app's port
+        // (the leftover of a crashed run). A proxy the user
+        // configured for something else is never touched; when
+        // nothing is ours the off state already holds, which
+        // counts as success.
+        val ours = kdeEnabledByUs || kdeRestorePending ||
+            kdePointsAtAppPort(SettingsStore.mixedPort())
+        if (!ours) {
+            if (kdeSnapshot != null && !kdeEnabledByUs) {
+                // A resumed snapshot whose proxy no longer points
+                // at this app: the user already dealt with the
+                // leftover by hand, so the snapshot is stale.
+                log(
+                    "SystemProxy: the saved KDE proxy snapshot " +
+                        "no longer matches the current proxy, so " +
+                        "it was dropped without changing anything.",
+                )
+                clearKdeSnapshot()
+            }
+            return true
+        }
+        if (kdeSnapshot != null) {
+            // Restore the snapshot, but never over a proxy
+            // somebody else changed while connected (#18). A
+            // pending restore skips the check: that state is our
+            // own half-write, not theirs.
+            if (!kdeRestorePending && !kdeStillOurs()) {
+                log(
+                    "SystemProxy: the KDE proxy was changed " +
+                        "while connected (the settings no longer " +
+                        "match what this app wrote), so the saved " +
+                        "proxy was left untouched instead of " +
+                        "restoring the snapshot.",
+                )
+                kdeEnabledByUs = false
+                clearKdeSnapshot()
+                return false
+            }
+            val ok = restoreKdeSnapshot()
+            if (ok) {
+                kdeEnabledByUs = false
+                kdeRestorePending = false
+                clearKdeSnapshot()
+                kdeNotifyProxyChanged()
+            } else {
+                log(
+                    "SystemProxy: restoring the saved KDE " +
+                        "proxy failed; the snapshot is kept so a " +
+                        "later disable() can retry.",
+                )
+                kdeRestorePending = true
+            }
+            return ok
+        }
+        // No snapshot (a leftover with no persisted values to
+        // restore): switch the mode off and leave the address
+        // values standing, exactly as the GNOME path does.
+        val ok = kdeSet("ProxyType", "0")
+        if (ok) {
+            kdeEnabledByUs = false
+            kdeNotifyProxyChanged()
+        }
+        return ok
+    }
+
+    // ---- KDE snapshot persistence ----
+
+    /** Where the KDE snapshot survives a crash, in the data dir. */
+    private val kdeSnapshotFile: File
+        get() = File(CoreBridge.workDir, "kde-proxy-snapshot.json")
+
+    /**
+     * Persist the in-memory snapshot (with the enabled port) so
+     * the next run can restore the user's values after a crash.
+     * Owner-only file, atomic move, best effort — the same
+     * contract as [persistGnomeSnapshot].
+     */
+    private fun persistKdeSnapshot() {
+        val snapshot = kdeSnapshot ?: return
+        val text = buildJsonObject {
+            put("proxyType", snapshot.proxyType)
+            put("httpProxy", snapshot.httpProxy)
+            put("httpsProxy", snapshot.httpsProxy)
+            put("ftpProxy", snapshot.ftpProxy)
+            put("socksProxy", snapshot.socksProxy)
+            put("noProxyFor", snapshot.noProxyFor)
+            put("writtenNoProxyFor", snapshot.writtenNoProxyFor)
+            kdeEnabledPort?.let { put("enabledPort", it) }
+        }.toString()
+        val ok = runCatching {
+            CoreBridge.workDir.mkdirs()
+            val tmp = File(CoreBridge.workDir, "kde-proxy-snapshot.json.tmp")
+            if (!tmp.exists()) tmp.createNewFile()
+            restrictToOwner(tmp)
+            tmp.writeText(text)
+            runCatching {
+                Files.move(
+                    tmp.toPath(), kdeSnapshotFile.toPath(),
+                    StandardCopyOption.ATOMIC_MOVE,
+                    StandardCopyOption.REPLACE_EXISTING,
+                )
+            }.recoverCatching {
+                Files.move(
+                    tmp.toPath(), kdeSnapshotFile.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                )
+            }.getOrThrow()
+            restrictToOwner(kdeSnapshotFile)
+            true
+        }.getOrDefault(false)
+        if (!ok) {
+            log(
+                "SystemProxy: could not persist the KDE proxy " +
+                    "snapshot; it is kept in memory only, so a " +
+                    "crash would lose the saved proxy values.",
+            )
+        }
+    }
+
+    /**
+     * Resume a snapshot persisted by an earlier run into memory.
+     * A file that does not parse, or whose ProxyType is not a
+     * value KDE itself writes, is unusable: logged and deleted
+     * so it cannot block or mislead later runs.
+     */
+    private fun loadPersistedKdeSnapshot() {
+        if (!isLinux || kdeSnapshot != null) return
+        val file = kdeSnapshotFile
+        if (!file.exists()) return
+        val loaded = runCatching {
+            val values = Json.parseToJsonElement(file.readText()).jsonObject
+            fun field(name: String): String? =
+                values[name]?.jsonPrimitive?.contentOrNull
+            val snapshot = KdeSnapshot(
+                proxyType = field("proxyType")
+                    ?.takeIf { it in setOf("", "0", "1", "2", "3", "4") }
+                    ?: return@runCatching null,
+                httpProxy = field("httpProxy") ?: return@runCatching null,
+                httpsProxy = field("httpsProxy") ?: return@runCatching null,
+                ftpProxy = field("ftpProxy") ?: return@runCatching null,
+                socksProxy = field("socksProxy") ?: return@runCatching null,
+                noProxyFor = field("noProxyFor") ?: return@runCatching null,
+                writtenNoProxyFor = field("writtenNoProxyFor")
+                    ?: return@runCatching null,
+            )
+            val enabledPort = values["enabledPort"]
+                ?.jsonPrimitive?.intOrNull
+                ?.takeIf { it in 1..65535 }
+            snapshot to enabledPort
+        }.getOrNull()
+        if (loaded == null) {
+            log(
+                "SystemProxy: the persisted KDE proxy snapshot " +
+                    "was unreadable, so it was deleted; the saved " +
+                    "proxy values in it could not be recovered.",
+            )
+            runCatching { file.delete() }
+            return
+        }
+        kdeSnapshot = loaded.first
+        if (kdeEnabledPort == null) kdeEnabledPort = loaded.second
+        log(
+            "SystemProxy: resumed the KDE proxy snapshot saved " +
+                "by an earlier run; disconnecting will restore " +
+                "the proxy values from before that run connected.",
+        )
+    }
+
+    /** Drop the snapshot from memory and disk (restored or stale). */
+    private fun clearKdeSnapshot() {
+        kdeSnapshot = null
+        kdeEnabledPort = null
+        val file = kdeSnapshotFile
+        if (file.exists() && !runCatching { file.delete() }.getOrDefault(false)) {
+            log(
+                "SystemProxy: could not delete the persisted " +
+                    "KDE proxy snapshot; it will be checked " +
+                    "against the current proxy on the next run " +
+                    "and dropped if it no longer matches.",
+            )
+        }
     }
 
     // ---- macOS (networksetup) ----

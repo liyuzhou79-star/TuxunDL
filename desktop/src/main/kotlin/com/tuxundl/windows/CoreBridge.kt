@@ -214,8 +214,9 @@ object CoreBridge {
     /**
      * Why a start that DID bring the core up is still not a
      * working connection — on Linux and macOS, the system proxy
-     * could not be set automatically (no GNOME / gsettings
-     * refused, or no usable network service / a non-admin
+     * could not be set automatically (unsupported desktop /
+     * gsettings or kwriteconfig refused, or no usable network
+     * service / a non-admin
      * account), so traffic goes direct until the user sets
      * 127.0.0.1:<port> by hand. Compose state so the home-page
      * banner (Main) observes it; set on such a start, cleared at
@@ -805,9 +806,9 @@ object CoreBridge {
                 lastStartError = message
                 return false
             }
-            // Linux/macOS keep the honest manual-proxy path: no
-            // GNOME desktop or no usable network service is not a
-            // core failure. The warning is also carried to the UI
+            // Linux/macOS keep the honest manual-proxy path: an
+            // unsupported desktop or no usable network service is
+            // not a core failure. The warning is also carried to the UI
             // (lastStartWarning) so "connected" is never shown
             // while traffic still goes direct.
             if (Platform.isLinux || Platform.isMac) {
@@ -823,7 +824,8 @@ object CoreBridge {
                             "手动把系统代理设为 127.0.0.1:$mixedPort 才能用这条连接"
                     else ->
                         "核心已启动，但这台机器没有可自动设置的系统代理" +
-                            "（需要 GNOME 桌面），流量暂时不会走核心。" +
+                            "（自动管理只支持 GNOME 系与 KDE 桌面），" +
+                            "流量暂时不会走核心。" +
                             "手动把系统代理设为 127.0.0.1:$mixedPort 才能用这条连接"
                 }
                 log("WARNING: ${lastStartWarning}")
@@ -831,7 +833,8 @@ object CoreBridge {
             log(
                 if (Platform.isLinux) {
                     "the system proxy was NOT set automatically: on " +
-                        "Linux that needs a GNOME desktop. Set your " +
+                        "Linux that needs a GNOME-family or KDE " +
+                        "desktop. Set your " +
                         "system proxy to 127.0.0.1:$mixedPort manually " +
                         "to use this connection."
                 } else {
@@ -946,8 +949,9 @@ object CoreBridge {
     private fun stopLocked(allowPkexecPrompt: Boolean = true): Boolean {
         val proxyRestored = runCatching {
             val ok = SystemProxy.disable()
-            // On Linux without GNOME / macOS without a usable
-            // network service, disable() reports false because
+            // On Linux without a supported desktop / macOS
+            // without a usable network service, disable() may
+            // report false because
             // there was never anything of ours to restore — the
             // manual-proxy path. That is not a restore failure and
             // must not make every disconnect look like the core
