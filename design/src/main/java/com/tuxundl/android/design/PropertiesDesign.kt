@@ -179,6 +179,8 @@ class PropertiesDesign(context: Context) : Design<PropertiesDesign.Request>(cont
                 progress = status.progress
             }
             FetchStatus.Action.SubscriptionInfo -> Unit
+            // Intercepted in ProfileProcessor; not a progress step.
+            FetchStatus.Action.PruneReport -> Unit
             FetchStatus.Action.Verifying -> {
                 text = context.getString(R.string.verifying)
                 isIndeterminate = false
