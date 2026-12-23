@@ -9,6 +9,7 @@ import com.tuxundl.android.design.model.File
 import com.tuxundl.android.util.copyContentTo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.FileNotFoundException
 import android.provider.DocumentsContract as DC
 
 class FilesClient(private val context: Context) {
@@ -53,20 +54,39 @@ class FilesClient(private val context: Context) {
     suspend fun importDocument(
         parentDocumentId: String,
         source: Uri,
-        name: String
+        name: String,
+        maxBytes: Long = Long.MAX_VALUE
     ) = withContext(Dispatchers.IO) {
         val target = buildDocumentUri("$parentDocumentId/$name")
 
-        context.contentResolver.copyContentTo(source, target)
+        context.contentResolver.copyContentTo(source, target, maxBytes)
     }
 
     suspend fun copyDocument(
         documentId: String,
-        source: Uri
+        source: Uri,
+        maxBytes: Long = Long.MAX_VALUE
     ) {
         val target = buildDocumentUri(documentId)
 
-        context.contentResolver.copyContentTo(source, target)
+        context.contentResolver.copyContentTo(source, target, maxBytes)
+    }
+
+    /**
+     * Replace a document's content with [text] (1.7.50: node-link
+     * imports write the node text into the new File profile's
+     * config.yaml). Same write path as a file import onto that
+     * document, so the provider's writable checks apply unchanged.
+     */
+    suspend fun writeDocumentText(
+        documentId: String,
+        text: String
+    ) = withContext(Dispatchers.IO) {
+        val target = buildDocumentUri(documentId)
+
+        val stream = context.contentResolver.openOutputStream(target, "rwt")
+            ?: throw FileNotFoundException("$documentId not found")
+        stream.use { it.write(text.toByteArray(Charsets.UTF_8)) }
     }
 
     suspend fun copyDocument(

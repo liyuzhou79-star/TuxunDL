@@ -214,6 +214,11 @@
     <string name="onboarding_sub_adding">正在新增…</string>
     <string name="onboarding_sub_added">已新增，繼續下一步…</string>
     <string name="onboarding_sub_failed">新增失敗，請檢查連結，或先跳過。</string>
+    <string name="import_link_invalid">無法識別這個連結。請貼上訂閱連結、clash:// 匯入連結，或節點連結（ss://、vmess:// 等）。</string>
+    <string name="import_link_unsupported_scheme">不支援 %1$s:// 連結。請貼上訂閱連結，或節點連結（ss://、vmess:// 等）。</string>
+    <string name="import_link_deep_missing_url">這個匯入連結裡沒有訂閱地址，請到機場後台重新複製訂閱連結。</string>
+    <string name="import_file_too_large">檔案過大，超過 %1$d MB 上限，已取消匯入。</string>
+    <string name="import_file_not_config_hint">已匯入到 providers/%1$s。主配置 config.yaml 還是空的，這樣儲存會失敗：請回上一級，點 config.yaml 右側選單裡的「匯入」，把配置匯入到 config.yaml。</string>
     <string name="onboarding_skip">暫時跳過</string>
     <string name="onboarding_theme_title">打扮一下</string>
     <string name="onboarding_theme_subtitle">選一個主題顏色，再調一下震動回饋，都會立即生效。</string>

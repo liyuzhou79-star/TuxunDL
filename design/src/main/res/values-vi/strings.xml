@@ -21,7 +21,7 @@
     <string name="launch_name_meta">TuxunDL</string>
     <string name="_new">Mới</string>
     <string name="about">Thông tin</string>
-    <string name="accept_http_content">Chỉ chấp nhận http(s)</string>
+    <string name="accept_http_content">Chỉ chấp nhận http(s) và content</string>
     <string name="access_control_mode">Chế độ kiểm soát truy cập</string>
     <string name="access_control_packages">Các gói kiểm soát truy cập</string>
     <string name="access_control_packages_summary">Định cấu hình quyền truy cập cho các ứng dụng</string>

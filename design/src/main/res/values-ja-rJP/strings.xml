@@ -44,7 +44,7 @@
     <string name="profile_url">プロファイルURL</string>
     <string name="auto_update">自動更新</string>
     <string name="auto_update_minutes">自動更新 (分)</string>
-    <string name="accept_http_content">http(s) のみを許可</string>
+    <string name="accept_http_content">http(s) と content のみを許可</string>
     <string name="at_least_15_minutes">15分以上か空白にしてください</string>
     <string name="should_not_be_blank">空白にはできません</string>
     <string name="age_secret_key">Age 秘密鍵</string>

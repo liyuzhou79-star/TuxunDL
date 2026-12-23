@@ -50,7 +50,6 @@ import androidx.compose.ui.unit.dp
 import com.tuxundl.android.R
 import com.tuxundl.android.design.store.UiStore
 import kotlinx.coroutines.launch
-import com.tuxundl.android.design.R as DesignR
 
 /**
  * First-run onboarding (1.3.0, simplified in 1.7.6), shown by
@@ -80,7 +79,10 @@ import com.tuxundl.android.design.R as DesignR
 @Composable
 fun OnboardingScreen(
     store: UiStore,
-    onAddSubscription: suspend (url: String, name: String) -> Boolean,
+    // Null when the subscription was added; otherwise the failure
+    // reason (already scrubbed of the subscription address) to show
+    // under the failure line (1.7.50).
+    onAddSubscription: suspend (url: String, name: String) -> String?,
     onFinish: () -> Unit,
 ) {
     val style = animStyle()
@@ -392,14 +394,16 @@ private enum class AddState { Idle, Adding, Added, Failed }
 /** Step 3: add a subscription URL now, or skip from the bottom bar. */
 @Composable
 private fun SubscriptionStep(
-    onAddSubscription: suspend (url: String, name: String) -> Boolean,
+    onAddSubscription: suspend (url: String, name: String) -> String?,
     onAdded: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     var url by remember { mutableStateOf("") }
     var name by remember { mutableStateOf("") }
     var addState by remember { mutableStateOf(AddState.Idle) }
-    val defaultName = stringResource(DesignR.string.new_profile)
+    // 1.7.50: why the last add failed (scrubbed by the host), shown
+    // under the generic failure line instead of swallowing it.
+    var failureReason by remember { mutableStateOf<String?>(null) }
 
     Column(
         modifier = Modifier
@@ -418,7 +422,10 @@ private fun SubscriptionStep(
                 value = url,
                 onValueChange = {
                     url = it
-                    if (addState == AddState.Failed) addState = AddState.Idle
+                    if (addState == AddState.Failed) {
+                        addState = AddState.Idle
+                        failureReason = null
+                    }
                 },
                 label = stringResource(R.string.onboarding_sub_url),
                 modifier = Modifier.fillMaxWidth(),
@@ -436,13 +443,22 @@ private fun SubscriptionStep(
             Button(
                 onClick = {
                     addState = AddState.Adding
+                    failureReason = null
                     scope.launch {
-                        val ok = onAddSubscription(
+                        // Blank name stays blank: the host falls
+                        // back to the link's own name (deep-link
+                        // name / node name) before the default.
+                        val reason = onAddSubscription(
                             url.trim(),
-                            name.ifBlank { defaultName },
+                            name.trim(),
                         )
-                        addState = if (ok) AddState.Added else AddState.Failed
-                        if (ok) onAdded()
+                        failureReason = reason
+                        addState = if (reason == null) {
+                            AddState.Added
+                        } else {
+                            AddState.Failed
+                        }
+                        if (reason == null) onAdded()
                     }
                 },
                 enabled = url.isNotBlank() &&
@@ -478,6 +494,17 @@ private fun SubscriptionStep(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error,
                     )
+                    // The real reason under the generic line, so
+                    // the user can tell a dead link from a format
+                    // the core rejected (1.7.50).
+                    failureReason?.takeIf { it.isNotBlank() }?.let { reason ->
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = reason,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
                 }
                 else -> Unit
             }

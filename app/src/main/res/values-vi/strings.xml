@@ -228,6 +228,11 @@
     <string name="onboarding_sub_adding">Đang thêm…</string>
     <string name="onboarding_sub_added">Đã thêm. Đang chuyển tiếp…</string>
     <string name="onboarding_sub_failed">Không thể thêm. Hãy kiểm tra liên kết, hoặc bỏ qua.</string>
+    <string name="import_link_invalid">Không nhận dạng được liên kết này. Hãy dán liên kết đăng ký, liên kết nhập clash:// hoặc liên kết nút (ss://, vmess://, …).</string>
+    <string name="import_link_unsupported_scheme">Không hỗ trợ liên kết %1$s://. Hãy dán liên kết đăng ký hoặc liên kết nút (ss://, vmess://, …).</string>
+    <string name="import_link_deep_missing_url">Liên kết nhập này không chứa địa chỉ đăng ký. Hãy sao chép lại liên kết đăng ký từ trang quản trị của nhà cung cấp.</string>
+    <string name="import_file_too_large">Tệp quá lớn, vượt giới hạn %1$d MB, đã hủy nhập.</string>
+    <string name="import_file_not_config_hint">Đã nhập vào providers/%1$s. config.yaml chính vẫn trống nên lưu sẽ thất bại: quay lại cấp trên, mở menu của config.yaml và dùng Nhập để đưa cấu hình vào config.yaml.</string>
     <string name="onboarding_skip">Bỏ qua</string>
     <string name="onboarding_theme_title">Biến nó thành của bạn</string>
     <string name="onboarding_theme_subtitle">Chọn màu chủ đề và chỉnh phản hồi rung. Mọi thứ áp dụng ngay lập tức.</string>

@@ -228,6 +228,11 @@
     <string name="onboarding_sub_adding">追加中…</string>
     <string name="onboarding_sub_added">追加しました。次へ進みます…</string>
     <string name="onboarding_sub_failed">追加できませんでした。リンクを確認するか、今はスキップしてください。</string>
+    <string name="import_link_invalid">このリンクを認識できません。購読リンク、clash:// インポートリンク、またはノードリンク（ss://、vmess:// など）を貼り付けてください。</string>
+    <string name="import_link_unsupported_scheme">%1$s:// リンクはサポートされていません。購読リンクまたはノードリンク（ss://、vmess:// など）を貼り付けてください。</string>
+    <string name="import_link_deep_missing_url">このインポートリンクには購読アドレスが含まれていません。プロバイダーの管理画面から購読リンクをコピーし直してください。</string>
+    <string name="import_file_too_large">ファイルが大きすぎます（上限 %1$d MB）。インポートをキャンセルしました。</string>
+    <string name="import_file_not_config_hint">providers/%1$s にインポートしました。メインの config.yaml が空のままでは保存に失敗します。1つ上に戻り、config.yaml のメニューから「インポート」で設定を config.yaml に入れてください。</string>
     <string name="onboarding_skip">今はスキップ</string>
     <string name="onboarding_theme_title">自分好みにしよう</string>
     <string name="onboarding_theme_subtitle">テーマカラーを選んで、バイブレーションを調整しましょう。すべてすぐに反映されます。</string>

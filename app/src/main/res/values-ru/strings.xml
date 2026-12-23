@@ -228,6 +228,11 @@
     <string name="onboarding_sub_adding">Добавление…</string>
     <string name="onboarding_sub_added">Добавлено. Продолжаем…</string>
     <string name="onboarding_sub_failed">Не удалось добавить. Проверьте ссылку или пропустите.</string>
+    <string name="import_link_invalid">Не удалось распознать ссылку. Вставьте ссылку подписки, ссылку импорта clash:// или ссылку узла (ss://, vmess:// и т. п.).</string>
+    <string name="import_link_unsupported_scheme">Ссылки %1$s:// не поддерживаются. Вставьте ссылку подписки или ссылку узла (ss://, vmess:// и т. п.).</string>
+    <string name="import_link_deep_missing_url">В этой ссылке импорта нет адреса подписки. Скопируйте ссылку подписки заново в панели провайдера.</string>
+    <string name="import_file_too_large">Файл слишком большой: превышает лимит %1$d МБ, импорт отменён.</string>
+    <string name="import_file_not_config_hint">Импортировано в providers/%1$s. Основной config.yaml всё ещё пуст, сохранение не удастся: вернитесь на уровень выше, откройте меню config.yaml и через «Импорт» поместите конфигурацию в config.yaml.</string>
     <string name="onboarding_skip">Пропустить</string>
     <string name="onboarding_theme_title">Сделайте его своим</string>
     <string name="onboarding_theme_subtitle">Выберите цвет темы и настройте вибрацию. Всё применяется сразу.</string>

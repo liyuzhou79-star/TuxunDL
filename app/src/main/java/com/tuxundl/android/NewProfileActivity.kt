@@ -25,6 +25,10 @@ import com.tuxundl.android.ui.NewProfileScreen
 import com.tuxundl.android.ui.NewProfileUiState
 import com.tuxundl.android.ui.theme.TuxunDLTheme
 import com.tuxundl.android.ui.theme.customSeedColor
+import com.tuxundl.android.util.ImportLink
+import com.tuxundl.android.util.createProfileFromImportLink
+import com.tuxundl.android.util.importLinkErrorMessage
+import com.tuxundl.android.util.parseImportLink
 import com.tuxundl.android.util.withProfile
 import io.github.g00fy2.quickie.QRResult
 import io.github.g00fy2.quickie.QRResult.QRError
@@ -101,7 +105,12 @@ class NewProfileActivity : BaseActivity<NewProfileDesign>() {
                                         create(Profile.Type.File, name)
 
                                     is ProfileProvider.Url ->
-                                        create(Profile.Type.Url, name, it.source)
+                                        // 1.7.50: the paste box takes
+                                        // more than a subscription
+                                        // address — clash:// deep
+                                        // links unpack, node links
+                                        // become a File profile.
+                                        createFromImportText(it.source, it.name)
 
                                     is ProfileProvider.QR -> {
                                         null
@@ -247,15 +256,37 @@ class NewProfileActivity : BaseActivity<NewProfileDesign>() {
         }
     }
 
+    /**
+     * Create a profile from scanned / pasted import text (1.7.50):
+     * subscription addresses and clash:// deep links become Url
+     * profiles, node links become File profiles holding the node
+     * text, and anything unrecognized is said out loud instead of
+     * creating a profile whose save then fails on the scheme check.
+     * Returns null when nothing was created.
+     */
+    private suspend fun createFromImportText(
+        text: String,
+        typedName: String,
+    ): UUID? {
+        return when (val link = parseImportLink(text)) {
+            is ImportLink.Invalid -> {
+                // #95: snackbar in a child launch so it never
+                // blocks the select loop behind it.
+                launch {
+                    uiState.snackbarHostState.showSnackbar(
+                        message = importLinkErrorMessage(link),
+                        duration = SnackbarDuration.Long,
+                    )
+                }
+                null
+            }
+            else -> createProfileFromImportLink(link, typedName)
+        }
+    }
+
     private suspend fun createProfileByQrCode(url: String) {
-        withProfile {
-            launchProperties(
-                create(
-                    type = Profile.Type.Url,
-                    name = getString(R.string.new_profile),
-                    url,
-                )
-            )
+        createFromImportText(url, "")?.let { uuid ->
+            launchProperties(uuid)
         }
     }
 

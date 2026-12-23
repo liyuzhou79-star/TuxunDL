@@ -54,7 +54,7 @@
     <string name="auto_update">Автообновление</string>
     <string name="auto_update_minutes">Автообновление (минут)</string>
 
-    <string name="accept_http_content">Принимать только http(s)</string>
+    <string name="accept_http_content">Принимать только http(s) и content</string>
     <string name="at_least_15_minutes">Не менее 15 минут или пустой</string>
     <string name="should_not_be_blank">Не должно быть пустым</string>
     <string name="age_secret_key">Секретный ключ Age</string>

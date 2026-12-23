@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.net.Uri
 import android.os.Bundle
+import android.provider.OpenableColumns
 import android.widget.Toast
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -24,6 +25,7 @@ import com.tuxundl.android.ui.FilesScreen
 import com.tuxundl.android.ui.FilesUiState
 import com.tuxundl.android.ui.theme.TuxunDLTheme
 import com.tuxundl.android.ui.theme.customSeedColor
+import com.tuxundl.android.util.FileTooLargeException
 import com.tuxundl.android.util.fileName
 import com.tuxundl.android.util.withProfile
 import kotlinx.coroutines.CancellationException
@@ -118,9 +120,32 @@ class FilesActivity : BaseActivity<FilesDesign>() {
                                 if (uri != null) {
                                     if (it.file == null) {
                                         pendingImportUri = uri
-                                        uiState.importNameDefault = uri.fileName ?: "File"
+                                        // The picked file's real
+                                        // name, not the content
+                                        // Uri's trailing id
+                                        // (1.7.50).
+                                        uiState.importNameDefault =
+                                            displayName(uri)
+                                                ?: uri.fileName
+                                                ?: "File"
                                     } else {
-                                        client.copyDocument(it.file!!.id, uri)
+                                        // Importing onto a file
+                                        // replaces it whatever the
+                                        // picked file is called —
+                                        // onto config.yaml it lands
+                                        // as config.yaml. The cap
+                                        // matches the core's: 32 MiB
+                                        // for the configuration,
+                                        // 64 MiB for provider files.
+                                        client.copyDocument(
+                                            it.file!!.id,
+                                            uri,
+                                            if (stack.empty()) {
+                                                CONFIG_MAX_BYTES
+                                            } else {
+                                                PROVIDER_MAX_BYTES
+                                            },
+                                        )
                                     }
                                 }
                             }
@@ -197,7 +222,30 @@ class FilesActivity : BaseActivity<FilesDesign>() {
 
         launch {
             try {
-                client.importDocument(documentId, uri, name)
+                client.importDocument(
+                    documentId,
+                    uri,
+                    name,
+                    PROVIDER_MAX_BYTES,
+                )
+
+                // 1.7.50: a new file can only land in providers/,
+                // so importing the main configuration here (under
+                // any name) leaves config.yaml empty and the save
+                // then fails with no hint why. The import itself
+                // is legitimate — provider files live here — so it
+                // stands; just say where the configuration has to
+                // go while config.yaml is still empty.
+                val config = client.list(root)
+                    .firstOrNull { it.id == "$root/config.yaml" }
+                if (config == null || config.size == 0L) {
+                    showMessage(
+                        getString(
+                            R.string.import_file_not_config_hint,
+                            name,
+                        )
+                    )
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -208,15 +256,60 @@ class FilesActivity : BaseActivity<FilesDesign>() {
         }
     }
 
+    /** The picked document's display name, when the provider has one. */
+    private fun displayName(uri: Uri): String? {
+        return runCatching {
+            contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                val index = cursor.getColumnIndex(
+                    OpenableColumns.DISPLAY_NAME
+                )
+                if (index >= 0 && cursor.moveToFirst()) {
+                    cursor.getString(index)
+                        ?.substringAfterLast('/')
+                        ?.takeIf { it.isNotBlank() }
+                } else {
+                    null
+                }
+            }
+        }.getOrNull()
+    }
+
     // #95: showSnackbar suspends for seconds; it runs in a child
     // coroutine so the select loop keeps handling events.
     private fun showError(e: Throwable) {
+        // 1.7.50: the size cap is said in the user's language with
+        // the limit, not as a raw English exception message.
+        val message = if (e is FileTooLargeException) {
+            getString(
+                R.string.import_file_too_large,
+                (e.maxBytes / (1024 * 1024)).toInt(),
+            )
+        } else {
+            e.message ?: "Unknown"
+        }
+        showMessage(message)
+    }
+
+    private fun showMessage(message: String) {
         launch {
             uiState.snackbarHostState.showSnackbar(
-                message = e.message ?: "Unknown",
+                message = message,
                 duration = SnackbarDuration.Long,
             )
         }
+    }
+
+    private companion object {
+        // The core's caps (maxConfigBytes / maxProviderBytes):
+        // config.yaml at most 32 MiB, provider files 64 MiB.
+        const val CONFIG_MAX_BYTES = 32L * 1024 * 1024
+        const val PROVIDER_MAX_BYTES = 64L * 1024 * 1024
     }
 
     override fun onBackPressed() {

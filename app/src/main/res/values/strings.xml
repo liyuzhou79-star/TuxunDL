@@ -228,6 +228,11 @@
     <string name="onboarding_sub_adding">Adding…</string>
     <string name="onboarding_sub_added">Added. Moving on…</string>
     <string name="onboarding_sub_failed">Could not add it. Check the link, or skip for now.</string>
+    <string name="import_link_invalid">Could not recognize this link. Paste a subscription link, a clash:// import link, or a node link (ss://, vmess://, …).</string>
+    <string name="import_link_unsupported_scheme">%1$s:// links are not supported. Paste a subscription link or a node link (ss://, vmess://, …).</string>
+    <string name="import_link_deep_missing_url">This import link carries no subscription address. Copy the subscription link again from the provider panel.</string>
+    <string name="import_file_too_large">File too large: over the %1$d MB limit, import cancelled.</string>
+    <string name="import_file_not_config_hint">Imported into providers/%1$s. The main config.yaml is still empty, so saving will fail: go back one level, open the menu on config.yaml and use Import to put the configuration into config.yaml.</string>
     <string name="onboarding_skip">Skip for now</string>
     <string name="onboarding_theme_title">Make it yours</string>
     <string name="onboarding_theme_subtitle">Pick a theme colour and tune vibration feedback. Everything applies right away.</string>

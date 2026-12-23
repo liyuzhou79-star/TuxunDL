@@ -35,6 +35,9 @@ import com.tuxundl.android.ui.theme.customSeedColor
 import com.tuxundl.android.ui.overscrollVerticalScroll
 import com.tuxundl.android.util.AppLock
 import com.tuxundl.android.util.AppLockManager
+import com.tuxundl.android.util.ImportLink
+import com.tuxundl.android.util.createProfileFromImportLink
+import com.tuxundl.android.util.parseImportLink
 import com.tuxundl.android.util.withProfile
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.MainScope
@@ -106,8 +109,8 @@ class InstallConfigActivity : ComponentActivity(), CoroutineScope by MainScope()
             window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         }
 
-        val name = uri.getQueryParameter("name")
-            ?: getString(DesignR.string.new_profile)
+        val linkName = uri.getQueryParameter("name")
+        val name = linkName ?: getString(DesignR.string.new_profile)
         val type = when (uri.getQueryParameter("type")?.lowercase(Locale.getDefault())) {
             "file" -> Profile.Type.File
             else -> Profile.Type.Url
@@ -190,9 +193,35 @@ class InstallConfigActivity : ComponentActivity(), CoroutineScope by MainScope()
                             onClick = {
                                 creating = true
                                 launch {
-                                    val uuid = withProfile {
-                                        create(type, name).also {
-                                            patch(it, name, url, intervalMs, null)
+                                    // 1.7.50: the carried address
+                                    // is classified like scan/paste
+                                    // text — a node link inside the
+                                    // deep link becomes a File
+                                    // profile instead of dying on
+                                    // the scheme check at save, and
+                                    // a nested deep link unpacks to
+                                    // its real address. Anything
+                                    // else keeps the old flow.
+                                    val link = parseImportLink(url)
+                                    val uuid = if (link is ImportLink.Nodes) {
+                                        createProfileFromImportLink(
+                                            link,
+                                            linkName,
+                                        )
+                                    } else {
+                                        val source =
+                                            (link as? ImportLink.Subscription)
+                                                ?.url ?: url
+                                        withProfile {
+                                            create(type, name).also {
+                                                patch(
+                                                    it,
+                                                    name,
+                                                    source,
+                                                    intervalMs,
+                                                    null,
+                                                )
+                                            }
                                         }
                                     }
                                     startActivity(

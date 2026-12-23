@@ -37,6 +37,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import com.tuxundl.android.service.model.Profile
 import com.tuxundl.android.service.store.ServiceStore
+import com.tuxundl.android.service.util.scrubUrl
 import com.tuxundl.android.tor.TorEntryProvider
 import com.tuxundl.android.ui.DisclaimerScreen
 import com.tuxundl.android.ui.HOME_BRICK_ALL_IDS
@@ -53,6 +54,10 @@ import com.tuxundl.android.ui.theme.TuxunDLTheme
 import com.tuxundl.android.ui.theme.customSeedColor
 import com.tuxundl.android.util.DailyTrafficStore
 import com.tuxundl.android.util.ExitInfoLookup
+import com.tuxundl.android.util.ImportLink
+import com.tuxundl.android.util.createProfileFromImportLink
+import com.tuxundl.android.util.importLinkErrorMessage
+import com.tuxundl.android.util.parseImportLink
 import com.tuxundl.android.util.TestSource
 import com.tuxundl.android.util.ProxyScheduler
 import com.tuxundl.android.util.SavedConnection
@@ -1332,16 +1337,26 @@ class MainActivity : BaseActivity<MainDesign>() {
     }
 
     /**
-     * Onboarding step 3: import a subscription URL exactly like the
-     * profiles flow does (create, fetch, activate when nothing is
-     * active yet). False when anything along the way fails.
+     * Onboarding step 3: import exactly like the profiles flow does
+     * (create, fetch, activate when nothing is active yet). The
+     * pasted text goes through the same import-link classification
+     * as scan/paste elsewhere (1.7.50): clash:// deep links unpack
+     * and node links become a File profile. Returns null on success,
+     * otherwise the failure reason with any subscription address
+     * scrubbed out — onboarding used to swallow it into a bare
+     * "could not add it", leaving the user nothing to act on.
      */
     private suspend fun addSubscriptionFromOnboarding(
         url: String,
         name: String,
-    ): Boolean = runCatching {
-        withProfile {
-            val uuid = create(Profile.Type.Url, name, url)
+    ): String? {
+        val link = parseImportLink(url)
+        if (link is ImportLink.Invalid) {
+            return importLinkErrorMessage(link)
+        }
+
+        return runCatching {
+            val uuid = createProfileFromImportLink(link, name)
             try {
                 // commit() is the step the properties screen runs on
                 // save: it fetches the subscription and turns the
@@ -1350,19 +1365,26 @@ class MainActivity : BaseActivity<MainDesign>() {
                 // that was never imported, so onboarding profiles
                 // stayed pending forever and the main screen demanded
                 // a re-edit + save before they could be used (1.4.0).
-                commit(uuid)
+                withProfile { commit(uuid) }
             } catch (e: Exception) {
                 // Fetch/validation failed: drop the pending profile so
                 // a retry does not pile up half-created entries.
-                runCatching { release(uuid) }
+                runCatching { withProfile { release(uuid) } }
                 throw e
             }
-            if (queryActive() == null) {
-                queryByUUID(uuid)?.let { setActive(it) }
+            withProfile {
+                if (queryActive() == null) {
+                    queryByUUID(uuid)?.let { setActive(it) }
+                }
             }
+            null
+        }.getOrElse { e ->
+            if (e is CancellationException) throw e
+            // #12: the reason may carry the full subscription URL;
+            // show the scrubbed text, never the raw link.
+            scrubUrl(this, e.message ?: e.toString())
         }
-        true
-    }.getOrDefault(false)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

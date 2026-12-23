@@ -44,7 +44,7 @@
     <string name="profile_url">구성 URL</string>
     <string name="auto_update">자동 업데이트</string>
     <string name="auto_update_minutes">자동 업데이트 (분)</string>
-    <string name="accept_http_content">http(s) 연결만 허용</string>
+    <string name="accept_http_content">http(s) 및 content 연결만 허용</string>
     <string name="at_least_15_minutes">최소 15분 이상 또는 공백</string>
     <string name="should_not_be_blank">이 필드는 공백이 허용되지 않습니다.</string>
     <string name="age_secret_key">Age 비밀 키</string>
