@@ -18,7 +18,7 @@ class Broadcasts(private val context: Application) {
         fun onStarted()
         fun onStopped(cause: String?)
         fun onProfileChanged()
-        fun onProfileUpdateCompleted(uuid: UUID?)
+        fun onProfileUpdateCompleted(uuid: UUID?, pruneMessage: String?)
         fun onProfileUpdateFailed(uuid: UUID?, reason: String?)
         fun onProfileLoaded()
         fun onProfileLoadFailed(reason: String?)
@@ -71,8 +71,10 @@ class Broadcasts(private val context: Application) {
                 // already accept a null uuid.
                 Intents.ACTION_PROFILE_UPDATE_COMPLETED -> {
                     val uuid = parseUuid(intent)
+                    val pruneMessage =
+                        intent.getStringExtra(Intents.EXTRA_PRUNE_MESSAGE)
                     receivers.forEach {
-                        it.onProfileUpdateCompleted(uuid)
+                        it.onProfileUpdateCompleted(uuid, pruneMessage)
                     }
                 }
                 Intents.ACTION_PROFILE_UPDATE_FAILED -> {

@@ -31,11 +31,13 @@ package config
 //     base64 / URI-list content goes through mihomo's ConvertsV2Ray
 //     first and is rewritten as pruned YAML). A provider whose file
 //     does not exist yet -- first import, fetched after process()
-//     runs -- cannot be pruned here; if it carries a bad node the
-//     first Parse still fails, and the retry self-heals because the
-//     file then exists and is pruned before Parse. Provider fetch
-//     failures keep their existing whole-update-fails semantics:
-//     an unparseable provider file is left exactly as found.
+//     runs -- cannot be pruned here, so FetchAndValid runs
+//     pruneFetchedProviderFiles after the provider fetch and
+//     before Parse: a bad node in a freshly fetched provider file
+//     is skipped on the first import too, not just on retry.
+//     Provider fetch failures keep their existing
+//     whole-update-fails semantics: an unparseable provider file
+//     is left exactly as found.
 //
 // Placement: last before validConfig, after patchProviders, so the
 // protection order is untouched (external-controller cleared before
@@ -49,13 +51,14 @@ package config
 // behaviour that processor already accepts when no MATCH target
 // exists.
 //
-// Skip counts must reach the user, not be swallowed. process() has
-// no access to FetchAndValid's reportStatus callback (fetch.go is
-// another batch's file), so the report is published three ways:
-// a warning log line, LastPruneReport() for the fetch/load side to
-// forward into FetchStatus, and a prune-report.json sidecar in the
-// profile dir that the UI can read after import. Wiring one of
-// those into a user-visible snackbar is the remaining gap.
+// Skip counts must reach the user, not be swallowed. The report is
+// published three ways: a warning log line, LastPruneReport() plus
+// a prune-report.json sidecar in the profile dir, and -- the one
+// the user actually sees -- FetchAndValid forwards Message as a
+// "PruneReport" FetchStatus after a successful Parse, which the
+// Kotlin side turns into a snackbar / update notification. That
+// status is emitted only on the import/update validation path,
+// never on Load, so an old report cannot re-pop on every start.
 
 import (
 	"encoding/json"
@@ -141,8 +144,8 @@ var (
 )
 
 // LastPruneReport returns the prune counts from the most recent
-// process() run, for the fetch/load side to forward to the UI
-// (FetchStatus). See the file header for the wiring gap.
+// process() / fetched-provider pruning run. FetchAndValid
+// forwards its Message to the UI as a PruneReport FetchStatus.
 func LastPruneReport() PruneReport {
 	lastPruneMu.Lock()
 	defer lastPruneMu.Unlock()
@@ -150,7 +153,7 @@ func LastPruneReport() PruneReport {
 	return lastPruneReport
 }
 
-func storePruneReport(report PruneReport, profileDir string) {
+func storePruneReport(report PruneReport, profileDir string) PruneReport {
 	report.Message = report.buildMessage()
 	report.UpdatedAt = time.Now().UnixMilli()
 
@@ -166,12 +169,15 @@ func storePruneReport(report PruneReport, profileDir string) {
 	// a stale report from a previous subscription version never
 	// outlives the config it described. Best-effort: a profile dir
 	// that cannot be written must not fail the load.
-	if profileDir == "" {
-		return
+	if profileDir != "" {
+		if data, err := json.Marshal(report); err == nil {
+			_ = os.WriteFile(P.Join(profileDir, "prune-report.json"), data, 0o600)
+		}
 	}
-	if data, err := json.Marshal(report); err == nil {
-		_ = os.WriteFile(P.Join(profileDir, "prune-report.json"), data, 0o600)
-	}
+
+	// Returned with Message/UpdatedAt filled in: the caller's copy
+	// predates buildMessage, and FetchAndValid forwards Message.
+	return report
 }
 
 // builtinProxyNames mirrors the proxies parseProxies seeds before
@@ -199,6 +205,89 @@ func patchPruneBadProxies(cfg *config.RawConfig, profileDir string) error {
 	}
 
 	return nil
+}
+
+// pruneFetchedProviderFiles is the second pruning pass, run by
+// FetchAndValid after provider files have been fetched and before
+// Parse. process() already pruned every provider file that existed
+// at UnmarshalAndPatch time; this pass covers the ones that only
+// came into existence during the fetch (first import, or a bad
+// file deleted and refetched), which used to reach Parse unpruned
+// and fail the whole first import over one bad node. Re-pruning an
+// already-pruned file is a no-op (nothing left to skip, file not
+// rewritten), so existing files need no special casing. Counts
+// accumulate onto the process() report and the merged report is
+// stored again, so the sidecar and the FetchStatus message the
+// user sees include the fetched-file skips.
+//
+// A fetched provider whose every node is bad is removed from the
+// config (its file is left as found, exactly like the process()
+// pass) and group `use` references to it are stripped, with the
+// same REJECT fallback for a group left empty -- groups were
+// already pruned before the fetch, so this pass must not leave a
+// dangling `use` behind for Parse to die on. If that removal
+// leaves no proxies and no providers at all, the import fails
+// here with the human all-bad reason instead of a mihomo error.
+// Files that are not YAML-with-proxies or a convertible node
+// string are untouched: provider parse failure keeps its
+// whole-update semantics in Parse.
+func pruneFetchedProviderFiles(cfg *config.RawConfig, profileDir string) (PruneReport, error) {
+	report := LastPruneReport()
+	removedNames := map[string]bool{}
+	removedProviders := map[string]bool{}
+
+	for name, provider := range cfg.ProxyProvider {
+		providerType, _ := provider["type"].(string)
+		if providerType != "file" && providerType != "http" {
+			continue
+		}
+		path, _ := provider["path"].(string)
+		if path == "" {
+			continue
+		}
+		// path was clamped into the profile dir by
+		// patchProviders, same as the process() pass.
+		if hadProxies, allBad := pruneProviderFile(path, &report, removedNames); hadProxies && allBad {
+			delete(cfg.ProxyProvider, name)
+			removedProviders[name] = true
+			report.SkippedProviders++
+			log.Warnln("subscription prune: removed fetched provider %s whose file has no usable proxy", name)
+		}
+	}
+
+	if len(removedProviders) > 0 {
+		for _, group := range cfg.ProxyGroup {
+			use, ok := stringList(group["use"])
+			if !ok {
+				continue
+			}
+			surviving := make([]string, 0, len(use))
+			for _, providerName := range use {
+				if removedProviders[providerName] {
+					report.PrunedGroupMembers++
+				} else {
+					surviving = append(surviving, providerName)
+				}
+			}
+			group["use"] = surviving
+
+			members, _ := stringList(group["proxies"])
+			if len(members) == 0 && len(surviving) == 0 && !groupIncludeAll(group) {
+				group["proxies"] = []string{"REJECT"}
+				report.EmptyGroupFallbacks++
+				log.Warnln("subscription prune: group %s left empty, falling back to REJECT", group["name"])
+			}
+		}
+	}
+
+	report = storePruneReport(report, profileDir)
+
+	if len(cfg.Proxy) == 0 && len(cfg.ProxyProvider) == 0 &&
+		(report.hadProxies || len(removedProviders) > 0) {
+		return report, fmt.Errorf("订阅里的节点都无法识别，没有可用的节点，请确认链接完整，或到机场后台重新复制订阅链接再试")
+	}
+
+	return report, nil
 }
 
 func pruneConfig(cfg *config.RawConfig) PruneReport {

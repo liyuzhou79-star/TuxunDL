@@ -555,6 +555,18 @@ func FetchAndValid(
 		return fmt.Errorf("provider 拉取失败：%s", strings.Join(failed, "、"))
 	}
 
+	// First import: provider files fetched just above did not exist
+	// when process() pruned, so a bad node inside one would fail
+	// this first Parse whole. Prune the now-existing provider
+	// files before Parse (already-pruned files are a no-op), so
+	// the good nodes import on the first try too. A provider file
+	// that is not parseable at all is left untouched and Parse
+	// keeps failing the update, as before.
+	pruneReport, err := pruneFetchedProviderFiles(rawCfg, path)
+	if err != nil {
+		return err
+	}
+
 	bytes, _ := json.Marshal(&Status{
 		Action:      "Verifying",
 		Args:        []string{},
@@ -570,6 +582,23 @@ func FetchAndValid(
 	}
 
 	destroyProviders(cfg)
+
+	// Skipped nodes must be said out loud, not swallowed: forward
+	// the prune summary as its own status, only now that the
+	// import/update has actually succeeded. Load never emits this,
+	// so the same report cannot re-pop on every start. The Kotlin
+	// side intercepts it (like SubscriptionInfo) and shows it as a
+	// snackbar / in the update-completed notification.
+	if pruneReport.Message != "" {
+		bytes, _ := json.Marshal(&Status{
+			Action:      "PruneReport",
+			Args:        []string{pruneReport.Message},
+			Progress:    -1,
+			MaxProgress: -1,
+		})
+
+		reportStatus(string(bytes))
+	}
 
 	return nil
 }

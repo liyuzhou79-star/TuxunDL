@@ -44,9 +44,9 @@ class ProfilesActivity : BaseActivity<ProfilesDesign>() {
      * snackbar for every profile; when the last one lands, a single
      * summary is shown.
      */
-    private val updateAllTracker = UpdateAllTracker { succeeded, failedNames ->
+    private val updateAllTracker = UpdateAllTracker { succeeded, failedNames, pruneMessages ->
         launch {
-            val message = if (failedNames.isEmpty()) {
+            var message = if (failedNames.isEmpty()) {
                 getString(R.string.toast_update_all_done, succeeded)
             } else {
                 getString(
@@ -55,6 +55,11 @@ class ProfilesActivity : BaseActivity<ProfilesDesign>() {
                     failedNames.size,
                     failedNames.joinToString(", "),
                 )
+            }
+            // 1.7.50: skipped-node summaries ride along in the
+            // batch summary instead of popping per profile.
+            if (pruneMessages.isNotEmpty()) {
+                message += "\n" + pruneMessages.joinToString("\n")
             }
             uiState.snackbarHostState.showSnackbar(
                 message = message,
@@ -393,12 +398,12 @@ class ProfilesActivity : BaseActivity<ProfilesDesign>() {
         }
     }
 
-    override fun onProfileUpdateCompleted(uuid: UUID?) {
+    override fun onProfileUpdateCompleted(uuid: UUID?, pruneMessage: String?) {
         if (uuid == null)
             return
         uiState.updatingUuids = uiState.updatingUuids - uuid
 
-        if (updateAllTracker.onCompleted(uuid)) {
+        if (updateAllTracker.onCompleted(uuid, pruneMessage)) {
             // #74: the last batch member clears the batch spinner.
             if (!updateAllTracker.isActive) {
                 uiState.allUpdating = false
@@ -415,8 +420,13 @@ class ProfilesActivity : BaseActivity<ProfilesDesign>() {
             }.onFailure { e ->
                 if (e is CancellationException) throw e
             }
+            var message = getString(R.string.toast_profile_updated_complete, name)
+            // 1.7.50: say which nodes were skipped, not just done.
+            if (!pruneMessage.isNullOrBlank()) {
+                message += "\n" + pruneMessage
+            }
             uiState.snackbarHostState.showSnackbar(
-                message = getString(R.string.toast_profile_updated_complete, name),
+                message = message,
                 duration = SnackbarDuration.Long,
             )
         }

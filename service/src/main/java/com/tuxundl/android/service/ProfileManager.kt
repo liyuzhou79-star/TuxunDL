@@ -249,10 +249,12 @@ class ProfileManager(private val context: Context) : IProfileManager,
         scheduleUpdate(uuid, true)
     }
 
-    override suspend fun commit(uuid: UUID, callback: IFetchObserver?) {
-        ProfileProcessor.apply(context, uuid, callback)
+    override suspend fun commit(uuid: UUID, callback: IFetchObserver?): String? {
+        val outcome = ProfileProcessor.apply(context, uuid, callback)
 
         scheduleUpdate(uuid, false)
+
+        return outcome.pruneMessage
     }
 
     override suspend fun release(uuid: UUID) {

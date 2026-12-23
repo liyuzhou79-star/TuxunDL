@@ -39,9 +39,12 @@ fun Context.sendProfileLoadFailed(reason: String) {
     )
 }
 
-fun Context.sendProfileUpdateCompleted(uuid: UUID) {
+fun Context.sendProfileUpdateCompleted(uuid: UUID, pruneMessage: String? = null) {
     val intent = Intent(Intents.ACTION_PROFILE_UPDATE_COMPLETED)
         .putExtra(Intents.EXTRA_UUID, uuid.toString())
+        // 1.7.50: nodes skipped by this update, said out loud in
+        // the profiles snackbar instead of swallowed.
+        .putExtra(Intents.EXTRA_PRUNE_MESSAGE, pruneMessage)
 
     sendBroadcastSelf(intent)
 }

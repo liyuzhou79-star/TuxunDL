@@ -178,12 +178,13 @@ class PropertiesActivity : BaseActivity<PropertiesDesign>() {
                     uiState.progressText = getString(R.string.initializing)
                     uiState.progressIndeterminate = true
 
+                    var pruneMessage: String? = null
                     try {
                         withProfile {
                             patch(profile.uuid, profile.name, profile.source, profile.interval, patchAgeKey(profile))
 
                             coroutineScope {
-                                commit(profile.uuid) {
+                                pruneMessage = commit(profile.uuid) {
                                     launch {
                                         applyStatus(it)
                                     }
@@ -195,6 +196,20 @@ class PropertiesActivity : BaseActivity<PropertiesDesign>() {
                     }
 
                     setResult(RESULT_OK)
+
+                    // 1.7.50: the import succeeded but bad nodes
+                    // were skipped. This page normally closes the
+                    // instant the save lands, which would swallow
+                    // the news; stay until the user acknowledges
+                    // it, then close as usual.
+                    val skippedMessage = pruneMessage
+                    if (!skippedMessage.isNullOrBlank()) {
+                        uiState.snackbarHostState.showSnackbar(
+                            message = skippedMessage,
+                            actionLabel = getString(R.string.ok),
+                            duration = SnackbarDuration.Indefinite,
+                        )
+                    }
 
                     finish()
                 } catch (e: Exception) {
@@ -256,6 +271,9 @@ class PropertiesActivity : BaseActivity<PropertiesDesign>() {
                 uiState.progressValue = status.progress
             }
             FetchStatus.Action.SubscriptionInfo -> Unit
+            // Intercepted in ProfileProcessor and returned from
+            // commit(); never a progress step here.
+            FetchStatus.Action.PruneReport -> Unit
             FetchStatus.Action.Verifying -> {
                 uiState.progressText = getString(R.string.verifying)
                 uiState.progressIndeterminate = false

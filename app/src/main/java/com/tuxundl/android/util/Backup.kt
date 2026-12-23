@@ -86,6 +86,11 @@ data class BackupRestoreResult(
     val privateDirectProfiles: Int = 0,
     /** True when a "privacy" section was present and applied (#72). */
     val privacyRestored: Boolean = false,
+    /**
+     * Skip summaries from restored profiles that imported with
+     * bad nodes pruned (1.7.50), one per affected profile.
+     */
+    val pruneMessages: List<String> = emptyList(),
 )
 
 /**
@@ -357,6 +362,7 @@ suspend fun restoreBackupJson(
     var prefsRestored = false
     var serviceRestored = false
     var privateDirectProfiles = 0
+    val pruneMessages = mutableListOf<String>()
     var privacyRestored = false
     val fetchViaProxy = ServiceStore(context).privacyFetchViaProxy
 
@@ -487,7 +493,11 @@ suspend fun restoreBackupJson(
                 if (directOnce) {
                     context.grantFetchDirectOnce(listOf(uuid))
                 }
-                profileManager.commit(uuid, null)
+                profileManager.commit(uuid, null)?.let { message ->
+                    if (message.isNotBlank()) {
+                        pruneMessages += message
+                    }
+                }
             }.isSuccess
             // Even a failed commit leaves the pending profile (and
             // its uuid) in place, so its rules still belong to it.
@@ -803,6 +813,7 @@ suspend fun restoreBackupJson(
         serviceRestored = serviceRestored,
         privateDirectProfiles = privateDirectProfiles,
         privacyRestored = privacyRestored,
+        pruneMessages = pruneMessages,
     )
 }
 

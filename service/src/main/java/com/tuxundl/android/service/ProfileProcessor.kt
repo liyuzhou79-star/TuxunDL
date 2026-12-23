@@ -52,12 +52,20 @@ object ProfileProcessor {
     private val fetchGrantLock = Any()
 
     /**
-     * Apply a pending profile. Returns true when the fetch went
-     * direct because the target host is a private IP while
-     * fetch-via-proxy is on (1.7.22), so callers can note it in
-     * the result.
+     * What a successful apply/update has to tell the user besides
+     * "done": [privateDirect] when the fetch went direct because
+     * the target host is a private IP while fetch-via-proxy is on
+     * (1.7.22), and [pruneMessage] when bad nodes were skipped
+     * during validation (1.7.50, the core's ready-made summary).
+     * Callers surface both; neither is ever silently dropped.
      */
-    suspend fun apply(context: Context, uuid: UUID, callback: IFetchObserver? = null): Boolean {
+    class Outcome(
+        val privateDirect: Boolean,
+        val pruneMessage: String?,
+    )
+
+    /** Apply a pending profile; see [Outcome] for the return value. */
+    suspend fun apply(context: Context, uuid: UUID, callback: IFetchObserver? = null): Outcome {
         return withContext(NonCancellable) {
             processLock.withLock {
                 // #71: snapshot stays the raw Pending row (the
@@ -171,13 +179,13 @@ object ProfileProcessor {
                     }
                 }
 
-                fetched.privateDirect
+                Outcome(fetched.privateDirect, fetched.pruneMessage)
             }
         }
     }
 
-    /** Update an imported profile; see [apply] for the return value. */
-    suspend fun update(context: Context, uuid: UUID, callback: IFetchObserver?): Boolean {
+    /** Update an imported profile; see [Outcome] for the return value. */
+    suspend fun update(context: Context, uuid: UUID, callback: IFetchObserver?): Outcome {
         return withContext(NonCancellable) {
             processLock.withLock {
                 // #71: same raw-snapshot discipline as apply():
@@ -266,7 +274,7 @@ object ProfileProcessor {
                     context.sendProfileChanged(snapshot.uuid)
                 }
 
-                fetched.privateDirect
+                Outcome(fetched.privateDirect, fetched.pruneMessage)
             }
         }
     }
@@ -274,6 +282,7 @@ object ProfileProcessor {
     private class Fetched(
         val subscriptionInfo: FetchStatus?,
         val privateDirect: Boolean,
+        val pruneMessage: String?,
     )
 
     /**
@@ -296,6 +305,7 @@ object ProfileProcessor {
         callback: IFetchObserver?,
     ): Fetched {
         var subscriptionInfo: FetchStatus? = null
+        var pruneMessage: String? = null
         var cb = callback
 
         // 1.7.22: decide direct vs via-proxy here, in the process
@@ -328,6 +338,18 @@ object ProfileProcessor {
                 return@fetchAndValid
             }
 
+            // 1.7.50: the core emits this only after a successful
+            // validation, carrying the skip summary. Intercept it
+            // like SubscriptionInfo and hand it to the caller in
+            // the Outcome; it is not a progress step for the
+            // observer dialog.
+            if (it.action == FetchStatus.Action.PruneReport) {
+                pruneMessage = it.args.firstOrNull()?.takeIf { message ->
+                    message.isNotBlank()
+                }
+                return@fetchAndValid
+            }
+
             try {
                 cb?.updateStatus(it)
             } catch (e: Exception) {
@@ -340,7 +362,7 @@ object ProfileProcessor {
         // A completed fetch settles any deferred auto-update mark.
         clearFetchWaiting(context, uuid)
 
-        return Fetched(subscriptionInfo, privateDirect)
+        return Fetched(subscriptionInfo, privateDirect, pruneMessage)
     }
 
     private class FetchRoute(

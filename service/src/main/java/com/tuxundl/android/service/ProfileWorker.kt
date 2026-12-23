@@ -166,12 +166,12 @@ class ProfileWorker : BaseService() {
             return
         }
 
-        val privateDirect = try {
-            var direct = false
+        val outcome = try {
+            var result: ProfileProcessor.Outcome? = null
             processing(imported.name) {
-                direct = ProfileProcessor.update(this, imported.uuid, null)
+                result = ProfileProcessor.update(this, imported.uuid, null)
             }
-            direct
+            result
         } catch (e: CancellationException) {
             // #28: cancellation (service stopping) is not a failed
             // update — no failure notification, no retry alarm.
@@ -211,7 +211,7 @@ class ProfileWorker : BaseService() {
         // #28: the update itself succeeded; notification/scheduling
         // trouble after this point must not re-report it as failed.
         try {
-            completed(imported.uuid, imported.name, privateDirect)
+            completed(imported.uuid, imported.name, outcome?.privateDirect ?: false, outcome?.pruneMessage)
 
             ProfileReceiver.scheduleNext(this, imported)
         } catch (e: CancellationException) {
@@ -327,13 +327,18 @@ class ProfileWorker : BaseService() {
             }
     }
 
-    private fun completed(uuid: UUID, name: String, privateDirect: Boolean = false) {
+    private fun completed(
+        uuid: UUID,
+        name: String,
+        privateDirect: Boolean = false,
+        pruneMessage: String? = null,
+    ) {
         val id = UndefinedIds.next()
 
         // 1.7.22: a private-IP subscription fetched direct on
         // purpose; say so in the result instead of implying it
         // went through the proxy.
-        val text = getString(
+        var text = getString(
             if (privateDirect) {
                 R.string.format_update_complete_private_direct
             } else {
@@ -342,15 +347,23 @@ class ProfileWorker : BaseService() {
             displayName(name),
         )
 
+        // 1.7.50: bad nodes skipped by this update are said out
+        // loud here (background auto-update has no snackbar) and
+        // in the broadcast the profiles screen turns into one.
+        if (!pruneMessage.isNullOrBlank()) {
+            text += "\n" + pruneMessage
+        }
+
         val notification = resultBuilder(id, uuid)
             .setContentTitle(getString(R.string.update_successfully))
             .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .build()
 
         NotificationManagerCompat.from(this)
             .notify(id, notification)
 
-        sendProfileUpdateCompleted(uuid)
+        sendProfileUpdateCompleted(uuid, pruneMessage)
     }
 
     private fun failed(uuid: UUID, name: String, reason: String) {

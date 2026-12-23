@@ -446,6 +446,10 @@ class BackupActivity : BaseActivity<AppSettingsDesign>() {
             )
         }
 
+        // 1.7.50: restored profiles that imported with bad nodes
+        // skipped say so in the result, one line each.
+        lines += result.pruneMessages
+
         uiState.resultLines = lines
     }
 

@@ -252,7 +252,7 @@ abstract class BaseActivity<D : Design<*>> : AppCompatActivity(),
         events.trySend(Event.ProfileChanged)
     }
 
-    override fun onProfileUpdateCompleted(uuid: UUID?) {
+    override fun onProfileUpdateCompleted(uuid: UUID?, pruneMessage: String?) {
         events.trySend(Event.ProfileUpdateCompleted)
     }
 

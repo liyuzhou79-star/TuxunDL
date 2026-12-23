@@ -5,6 +5,8 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	P "path"
 	"strings"
@@ -482,5 +484,236 @@ rules:
 	}
 	if _, err := config.ParseRawConfig(cfg); err != nil {
 		t.Fatalf("ParseRawConfig after prune: %v", err)
+	}
+}
+
+// First import: the provider file does not exist when process()
+// prunes, it is fetched afterwards. The fetched-file pass must
+// skip its bad node before the first Parse, and the merged report
+// must carry the message FetchAndValid forwards to the user.
+func TestPruneFetchedProviderFirstImport(t *testing.T) {
+	dir := t.TempDir()
+	providerPath := P.Join(dir, "providers", "airport.yaml")
+
+	cfg := mustRawConfig(t, `
+proxy-providers:
+  airport:
+    type: http
+    url: https://example.com/provider.yaml
+    path: `+providerPath+`
+proxy-groups:
+  - name: Main
+    type: select
+    use: [airport]
+rules:
+  - MATCH,Main
+`)
+
+	// process() pass: no file yet, nothing pruned, no message.
+	if err := patchPruneBadProxies(cfg, dir); err != nil {
+		t.Fatalf("patchPruneBadProxies: %v", err)
+	}
+	if got := LastPruneReport(); got.Message != "" {
+		t.Fatalf("report before fetch = %+v, want no message", got)
+	}
+
+	// The fetch lands a file carrying one good and one bad node.
+	if err := os.MkdirAll(P.Dir(providerPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	err := os.WriteFile(providerPath, []byte(`
+proxies:
+  - name: from-provider
+    type: ss
+    server: example.com
+    port: 8388
+    cipher: aes-128-gcm
+    password: test-password
+  - name: bad
+    type: future-protocol
+    server: example.com
+    port: 443
+`), 0o600)
+	if err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	report, err := pruneFetchedProviderFiles(cfg, dir)
+	if err != nil {
+		t.Fatalf("pruneFetchedProviderFiles: %v", err)
+	}
+	if report.ProviderSkippedProxies != 1 {
+		t.Fatalf("ProviderSkippedProxies = %d, want 1", report.ProviderSkippedProxies)
+	}
+	if !strings.Contains(report.Message, "已跳过 1 个无法识别的节点") ||
+		!strings.Contains(report.Message, "其余正常导入") {
+		t.Fatalf("report.Message = %q, want the user-facing skip summary", report.Message)
+	}
+	rewritten, err := os.ReadFile(providerPath)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	if strings.Contains(string(rewritten), "future-protocol") ||
+		!strings.Contains(string(rewritten), "from-provider") {
+		t.Fatalf("fetched provider file not pruned in place:\n%s", rewritten)
+	}
+	C.SetHomeDir(dir)
+	if _, err := config.ParseRawConfig(cfg); err != nil {
+		t.Fatalf("ParseRawConfig after fetched prune: %v", err)
+	}
+}
+
+// A fetched provider whose every node is bad is dropped and its
+// group `use` stripped; the inline node keeps the import alive.
+func TestPruneFetchedProviderAllBadKeepsRest(t *testing.T) {
+	dir := t.TempDir()
+	providerPath := P.Join(dir, "airport.yaml")
+	err := os.WriteFile(providerPath, []byte(`
+proxies:
+  - name: bad
+    type: future-protocol
+    server: example.com
+    port: 443
+`), 0o600)
+	if err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	cfg := mustRawConfig(t, `
+proxies:
+`+goodSS+`
+proxy-providers:
+  airport:
+    type: http
+    url: https://example.com/provider.yaml
+    path: `+providerPath+`
+proxy-groups:
+  - name: Main
+    type: select
+    proxies: [good]
+    use: [airport]
+rules:
+  - MATCH,Main
+`)
+	// Simulate the process() pass having run before the fetch
+	// landed the file: start from a clean stored report.
+	storePruneReport(PruneReport{}, dir)
+
+	report, err := pruneFetchedProviderFiles(cfg, dir)
+	if err != nil {
+		t.Fatalf("pruneFetchedProviderFiles: %v", err)
+	}
+	if report.SkippedProviders != 1 || len(cfg.ProxyProvider) != 0 {
+		t.Fatalf("SkippedProviders = %d providers = %v, want the all-bad provider dropped",
+			report.SkippedProviders, cfg.ProxyProvider)
+	}
+	use, _ := stringList(cfg.ProxyGroup[0]["use"])
+	if len(use) != 0 {
+		t.Fatalf("group use = %v, want stripped of the dropped provider", use)
+	}
+	C.SetHomeDir(dir)
+	if _, err := config.ParseRawConfig(cfg); err != nil {
+		t.Fatalf("ParseRawConfig after dropping all-bad provider: %v", err)
+	}
+}
+
+// The all-bad provider was the only node source: the fetched pass
+// fails the import with the human reason instead of leaving an
+// empty config for Parse to reject in English.
+func TestPruneFetchedProviderAllBadOnlySourceFails(t *testing.T) {
+	dir := t.TempDir()
+	providerPath := P.Join(dir, "airport.yaml")
+	err := os.WriteFile(providerPath, []byte(`
+proxies:
+  - name: bad
+    type: future-protocol
+    server: example.com
+    port: 443
+`), 0o600)
+	if err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	cfg := mustRawConfig(t, `
+proxy-providers:
+  airport:
+    type: http
+    url: https://example.com/provider.yaml
+    path: `+providerPath+`
+proxy-groups:
+  - name: Main
+    type: select
+    use: [airport]
+rules:
+  - MATCH,Main
+`)
+	storePruneReport(PruneReport{}, dir)
+
+	if _, err := pruneFetchedProviderFiles(cfg, dir); err == nil ||
+		!strings.Contains(err.Error(), "没有可用的节点") {
+		t.Fatalf("pruneFetchedProviderFiles err = %v, want human all-bad error", err)
+	}
+}
+
+// End to end over a local HTTP server: first import of a
+// subscription whose provider file carries a bad node succeeds,
+// and the skip summary is forwarded as a PruneReport status.
+func TestFetchAndValidFirstImportPruneStatus(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/provider.yaml", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`
+proxies:
+  - name: from-provider
+    type: ss
+    server: example.com
+    port: 8388
+    cipher: aes-128-gcm
+    password: test-password
+  - name: bad
+    type: future-protocol
+    server: example.com
+    port: 443
+`))
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	mux.HandleFunc("/sub.yaml", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`
+proxy-providers:
+  airport:
+    type: http
+    url: ` + server.URL + `/provider.yaml
+    path: ./providers/airport.yaml
+proxy-groups:
+  - name: Main
+    type: select
+    use: [airport]
+rules:
+  - MATCH,Main
+`))
+	})
+
+	dir := t.TempDir()
+	C.SetHomeDir(dir)
+	var statuses []Status
+	err := FetchAndValid(dir, server.URL+"/sub.yaml", true, 0, "", func(text string) {
+		var status Status
+		if err := json.Unmarshal([]byte(text), &status); err == nil {
+			statuses = append(statuses, status)
+		}
+	})
+	if err != nil {
+		t.Fatalf("FetchAndValid first import: %v", err)
+	}
+
+	var pruneMessages []string
+	for _, status := range statuses {
+		if status.Action == "PruneReport" {
+			pruneMessages = append(pruneMessages, status.Args...)
+		}
+	}
+	if len(pruneMessages) != 1 ||
+		!strings.Contains(pruneMessages[0], "已跳过 1 个无法识别的节点") {
+		t.Fatalf("PruneReport statuses = %v, want one skip summary", pruneMessages)
 	}
 }

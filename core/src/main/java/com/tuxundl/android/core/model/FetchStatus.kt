@@ -22,6 +22,15 @@ data class FetchStatus(
         FetchProviders,
         SubscriptionInfo,
         Verifying,
+
+        /**
+         * Bad nodes were skipped during import/update validation
+         * (1.7.50); args[0] is the ready-made human summary
+         * ("已跳过 N 个无法识别的节点，其余正常导入"). Emitted by
+         * the core only after a successful FetchAndValid, never on
+         * load, so it cannot re-pop on every start.
+         */
+        PruneReport,
     }
 
     override fun describeContents(): Int {

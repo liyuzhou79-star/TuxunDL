@@ -17,11 +17,22 @@ import java.util.UUID
  * thread (broadcast callbacks and the activities' event loops).
  */
 class UpdateAllTracker(
-    private val onFinished: (succeeded: Int, failedNames: List<String>) -> Unit,
+    private val onFinished: (
+        succeeded: Int,
+        failedNames: List<String>,
+        pruneMessages: List<String>,
+    ) -> Unit,
 ) {
     private var pending: MutableSet<UUID>? = null
     private var succeeded = 0
     private val failedNames = mutableListOf<String>()
+
+    /**
+     * Skip summaries from batch members that imported with bad
+     * nodes pruned (1.7.50); folded into the one summary snackbar
+     * instead of popping one per profile.
+     */
+    private val pruneMessages = mutableListOf<String>()
 
     /**
      * Failed batch members whose display name is still being looked
@@ -48,6 +59,7 @@ class UpdateAllTracker(
         pending = targets.toMutableSet()
         succeeded = 0
         failedNames.clear()
+        pruneMessages.clear()
         awaitingNames.clear()
     }
 
@@ -58,10 +70,13 @@ class UpdateAllTracker(
     }
 
     /** Feed a successful update; true when [uuid] was a batch member. */
-    fun onCompleted(uuid: UUID): Boolean {
+    fun onCompleted(uuid: UUID, pruneMessage: String? = null): Boolean {
         if (pending?.remove(uuid) != true) return false
 
         succeeded++
+        if (!pruneMessage.isNullOrBlank()) {
+            pruneMessages += pruneMessage
+        }
         finishIfDone()
         return true
     }
@@ -96,9 +111,11 @@ class UpdateAllTracker(
         pending = null
         val done = succeeded
         val failed = failedNames.toList()
+        val pruned = pruneMessages.toList()
         succeeded = 0
         failedNames.clear()
+        pruneMessages.clear()
 
-        onFinished(done, failed)
+        onFinished(done, failed, pruned)
     }
 }

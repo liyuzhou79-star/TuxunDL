@@ -138,9 +138,9 @@ class MainActivity : BaseActivity<MainDesign>() {
     // circle's long-press quick menu (1.4.1): the same tracker the
     // profiles screen uses, so a batch fired from home produces the
     // same one-line summary when the last profile reports back.
-    private val updateAllTracker = UpdateAllTracker { succeeded, failedNames ->
+    private val updateAllTracker = UpdateAllTracker { succeeded, failedNames, pruneMessages ->
         launch {
-            val message = if (failedNames.isEmpty()) {
+            var message = if (failedNames.isEmpty()) {
                 getString(DesignR.string.toast_update_all_done, succeeded)
             } else {
                 getString(
@@ -149,6 +149,11 @@ class MainActivity : BaseActivity<MainDesign>() {
                     failedNames.size,
                     failedNames.joinToString(", "),
                 )
+            }
+            // 1.7.50: skipped-node summaries ride along in the
+            // batch summary instead of popping per profile.
+            if (pruneMessages.isNotEmpty()) {
+                message += "\n" + pruneMessages.joinToString("\n")
             }
             uiState.snackbarHostState.showSnackbar(
                 message = message,
@@ -1290,11 +1295,11 @@ class MainActivity : BaseActivity<MainDesign>() {
      * calls keep the base class's event flow untouched; updates that
      * are not batch members change nothing here.
      */
-    override fun onProfileUpdateCompleted(uuid: UUID?) {
-        super.onProfileUpdateCompleted(uuid)
+    override fun onProfileUpdateCompleted(uuid: UUID?, pruneMessage: String?) {
+        super.onProfileUpdateCompleted(uuid, pruneMessage)
 
         if (uuid != null) {
-            updateAllTracker.onCompleted(uuid)
+            updateAllTracker.onCompleted(uuid, pruneMessage)
         }
     }
 
@@ -1365,7 +1370,18 @@ class MainActivity : BaseActivity<MainDesign>() {
                 // that was never imported, so onboarding profiles
                 // stayed pending forever and the main screen demanded
                 // a re-edit + save before they could be used (1.4.0).
-                withProfile { commit(uuid) }
+                val pruneMessage = withProfile { commit(uuid) }
+                // 1.7.50: bad nodes were skipped; the snackbar
+                // host lives on the main screen onboarding is
+                // about to land on, so queue it there.
+                if (!pruneMessage.isNullOrBlank()) {
+                    launch {
+                        uiState.snackbarHostState.showSnackbar(
+                            message = pruneMessage,
+                            duration = SnackbarDuration.Long,
+                        )
+                    }
+                }
             } catch (e: Exception) {
                 // Fetch/validation failed: drop the pending profile so
                 // a retry does not pile up half-created entries.
