@@ -35,6 +35,7 @@ var processors = []processor{
 	patchListeners,
 	patchCnDirectProviders, // before patchProviders: its paths get rewritten like any provider's
 	patchProviders,
+	patchPruneBadProxies, // after patchProviders: provider paths are clamped, CN rules/providers exist
 	validConfig,
 }
 
@@ -860,7 +861,7 @@ func patchProviders(cfg *config.RawConfig, profileDir string) error {
 
 func validConfig(cfg *config.RawConfig, _ string) error {
 	if len(cfg.Proxy) == 0 && len(cfg.ProxyProvider) == 0 {
-		return errors.New("profile does not contain `proxies` or `proxy-providers`")
+		return errors.New("这个订阅里没有节点（缺少 proxies 或 proxy-providers），链接可能不对或已过期，请到机场后台重新复制订阅链接再试")
 	}
 
 	if _, err := regexp2.Compile(cfg.ClashForAndroid.UiSubtitlePattern, 0); err != nil {
