@@ -1,6 +1,8 @@
 package config
 
 import (
+	stdbytes "bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,6 +19,7 @@ import (
 	"time"
 
 	"cfa/native/app"
+	"cfa/native/common"
 
 	"github.com/metacubex/mihomo/adapter/provider"
 	"github.com/metacubex/mihomo/common/yaml"
@@ -66,6 +69,44 @@ func isPrivateIpHost(host string) bool {
 		ip.IsUnspecified()
 }
 
+// subscriptionUserAgent identifies us to panels as a clash.meta
+// client (1.7.50): many panels only serve Clash YAML to UA
+// strings they recognize and default everyone else to a base64
+// node string. The app version stays in the string. Whatever
+// format comes back, normalizeSubscription sniffs it, so the
+// user's URL is never rewritten (flag/target params pass through
+// untouched).
+func subscriptionUserAgent() string {
+	return "clash.meta/" + app.VersionName()
+}
+
+// maybeGunzip wraps a response body when the server used gzip.
+// We ask for "Accept-Encoding: gzip" explicitly (so panels never
+// force brotli/deflate bodies we cannot read), and an explicitly
+// requested encoding is not auto-decoded by net/http, hence the
+// manual wrap.
+func maybeGunzip(body io.ReadCloser, contentEncoding string) (io.ReadCloser, error) {
+	if !strings.Contains(strings.ToLower(contentEncoding), "gzip") {
+		return body, nil
+	}
+	reader, err := gzip.NewReader(body)
+	if err != nil {
+		_ = body.Close()
+		return nil, fmt.Errorf("下载订阅失败：服务器返回的压缩内容损坏，无法解开，请稍后重试（%s）", common.ScrubURLs(err.Error()))
+	}
+	return &gzipReadCloser{Reader: reader, body: body}, nil
+}
+
+type gzipReadCloser struct {
+	*gzip.Reader
+	body io.ReadCloser
+}
+
+func (g *gzipReadCloser) Close() error {
+	_ = g.Reader.Close()
+	return g.body.Close()
+}
+
 // openUrl fetches url. proxyPort > 0 dials through
 // http://127.0.0.1:<proxyPort> (the running core's mixed listener,
 // 1.7.22) and any proxy failure is returned as an error — it never
@@ -109,7 +150,8 @@ func openUrl(ctx context.Context, url string, proxyPort int, proxyAuth string) (
 		if err != nil {
 			return nil, fetchHeader{}, err
 		}
-		request.Header.Set("User-Agent", "ClashMetaForAndroid/"+app.VersionName())
+		request.Header.Set("User-Agent", subscriptionUserAgent())
+		request.Header.Set("Accept-Encoding", "gzip")
 
 		response, err := client.Do(request)
 		if err != nil {
@@ -120,29 +162,57 @@ func openUrl(ctx context.Context, url string, proxyPort int, proxyAuth string) (
 			if errors.As(err, &urlErr) {
 				err = urlErr.Err
 			}
-			return nil, fetchHeader{}, fmt.Errorf("经代理拉取订阅失败：%w", err)
+			return nil, fetchHeader{}, humanizeFetchError(err, "经代理拉取订阅失败")
 		}
 
 		if response.StatusCode != http.StatusOK {
 			_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
 			_ = response.Body.Close()
-			return nil, fetchHeader{}, fmt.Errorf("经代理拉取订阅失败：HTTP %d", response.StatusCode)
+			return nil, fetchHeader{}, httpStatusError(response.StatusCode, true)
 		}
 
-		return response.Body, fetchHeader{
+		body, err := maybeGunzip(response.Body, response.Header.Get("Content-Encoding"))
+		if err != nil {
+			return nil, fetchHeader{}, err
+		}
+
+		return body, fetchHeader{
 			SubscriptionUserInfo:  response.Header.Get("subscription-userinfo"),
 			ProfileUpdateInterval: response.Header.Get("profile-update-interval"),
 			ContentLength:         response.ContentLength,
 		}, nil
 	}
 
-	response, err := clashHttp.HttpRequest(ctx, url, http.MethodGet, http.Header{"User-Agent": {"ClashMetaForAndroid/" + app.VersionName()}}, nil)
+	response, err := clashHttp.HttpRequest(ctx, url, http.MethodGet, http.Header{
+		"User-Agent":      {subscriptionUserAgent()},
+		"Accept-Encoding": {"gzip"},
+	}, nil)
 
+	if err != nil {
+		// Same unwrapping as the proxy branch: *url.Error carries
+		// the full subscription URL, token included (#12).
+		var urlErr *U.Error
+		if errors.As(err, &urlErr) {
+			err = urlErr.Err
+		}
+		return nil, fetchHeader{}, humanizeFetchError(err, "下载订阅失败")
+	}
+
+	// The direct branch used to skip the status check the proxy
+	// branch had (1.7.50): 401/403/404/500 error pages were
+	// written to config.yaml and failed later as YAML errors.
+	if response.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
+		_ = response.Body.Close()
+		return nil, fetchHeader{}, httpStatusError(response.StatusCode, false)
+	}
+
+	body, err := maybeGunzip(response.Body, response.Header.Get("Content-Encoding"))
 	if err != nil {
 		return nil, fetchHeader{}, err
 	}
 
-	return response.Body, fetchHeader{
+	return body, fetchHeader{
 		SubscriptionUserInfo:  response.Header.Get("subscription-userinfo"),
 		ProfileUpdateInterval: response.Header.Get("profile-update-interval"),
 		ContentLength:         response.ContentLength,
@@ -175,7 +245,7 @@ func fetch(url *U.URL, file string, proxyPort int, proxyAuth string, limit int64
 	case "content":
 		reader, err = openContent(url.String())
 	default:
-		err = fmt.Errorf("unsupported scheme %s of %s", url.Scheme, url.Host)
+		err = fmt.Errorf("不支持这种链接（%s://），订阅链接应该是 http:// 或 https:// 开头的", url.Scheme)
 	}
 
 	if err != nil {
@@ -351,9 +421,30 @@ func FetchAndValid(
 
 		reportStatus(string(bytes))
 
-		header, err := fetch(url, configPath, proxyPort, proxyAuth, maxConfigBytes)
+		// Download beside config.yaml and only replace it after
+		// the body sniffed/converted cleanly (1.7.50), so a
+		// failed update — HTML error page, unrecognized format,
+		// zero nodes — leaves the previous config untouched.
+		downloadPath := configPath + ".download"
+		header, err := fetch(url, downloadPath, proxyPort, proxyAuth, maxConfigBytes)
+		if err != nil {
+			_ = os.Remove(downloadPath)
+			return err
+		}
+
+		downloaded, err := os.ReadFile(downloadPath)
+		_ = os.Remove(downloadPath)
+		if err != nil {
+			return fmt.Errorf("读取下载到的订阅失败：%s", common.ScrubURLs(err.Error()))
+		}
+
+		normalized, _, err := normalizeSubscription(downloaded)
 		if err != nil {
 			return err
+		}
+
+		if err := writeFile(configPath, stdbytes.NewReader(normalized), maxConfigBytes); err != nil {
+			return fmt.Errorf("保存订阅失败：%s", common.ScrubURLs(err.Error()))
 		}
 
 		reportSubscriptionInfo(header, reportStatus)
@@ -413,7 +504,7 @@ func FetchAndValid(
 			if prefix == RULES {
 				kind = "规则"
 			}
-			failed = append(failed, name+"（"+kind+"）")
+			failed = append(failed, name+"（"+kind+"）：链接格式不对，无法下载")
 			return
 		}
 
@@ -452,7 +543,9 @@ func FetchAndValid(
 			if prefix == RULES {
 				kind = "规则"
 			}
-			failed = append(failed, name+"（"+kind+"）")
+			// Carry the (scrubbed, humanized) underlying cause so
+			// the user can tell a dead link from a network hiccup.
+			failed = append(failed, name+"（"+kind+"）："+humanizeFetchError(err, "").Error())
 		}
 	})
 

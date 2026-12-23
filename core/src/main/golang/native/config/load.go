@@ -53,16 +53,16 @@ func UnmarshalAndPatch(profilePath string) (*config.RawConfig, error) {
 
 	configData, err := os.ReadFile(configPath)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("读取配置文件失败：%s", common.ScrubURLs(err.Error()))
 	}
 
 	rawConfig, err := config.UnmarshalRawConfig(configData)
 	if err != nil {
-		return nil, err
+		return nil, humanizeConfigError(err)
 	}
 
 	if err := process(rawConfig, profilePath); err != nil {
-		return nil, err
+		return nil, humanizeConfigError(err)
 	}
 
 	return rawConfig, nil
@@ -71,7 +71,7 @@ func UnmarshalAndPatch(profilePath string) (*config.RawConfig, error) {
 func Parse(rawConfig *config.RawConfig) (*config.Config, error) {
 	cfg, err := config.ParseRawConfig(rawConfig)
 	if err != nil {
-		return nil, err
+		return nil, humanizeConfigError(err)
 	}
 
 	return cfg, nil
